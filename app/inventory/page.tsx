@@ -1,0 +1,1110 @@
+'use client'
+
+/**
+ * Inventory Management Page
+ * 
+ * RLS Testing:
+ * - Superadmin: Can view all inventory and perform full CRUD (test only)
+ * - Operations Admin: Can view inventory and insert/update (test only)
+ * - Finance Admin: Can view inventory (read-only)
+ * - MIS Admin: Can view inventory (read-only)
+ * - Read-only Admin: Can view inventory (read-only)
+ * 
+ * Features:
+ * - Category-based filtering
+ * - Product-based stock adjustment
+ * - Grouped display by category
+ * - Hide legacy/unmapped items by default
+ */
+
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
+import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
+import { useTheme } from '@/lib/theme-context'
+import { supabase } from '@/lib/supabase'
+import {
+  fetchProductCategories,
+  fetchProducts,
+  fetchInventoryItems,
+  buildInventoryBySkuMap,
+  buildInventoryIdBySkuMap,
+  getOrCreateInventoryItemBySku,
+  getProductConversions,
+  type ProductCategory,
+  type Product,
+  type InventoryItem
+} from '@/lib/product-data'
+import { Sidebar } from '../components/dashboard/Sidebar'
+import { Header } from '../components/dashboard/Header'
+import {
+  Package,
+  Plus,
+  Search,
+  Filter,
+  AlertCircle,
+  CheckCircle,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Ban,
+  Trash2,
+  CheckSquare,
+  Layers,
+  ArrowRight
+} from 'lucide-react'
+
+interface InventoryWithProduct extends InventoryItem {
+  product?: Product
+  category?: ProductCategory
+}
+
+export default function InventoryPage() {
+  const { user, profile, loading: authLoading, error: authError } = useAuth()
+  const { resolvedTheme } = useTheme()
+  const router = useRouter()
+  const [inventory, setInventory] = useState<InventoryWithProduct[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+
+  // Catalog data
+  const [categories, setCategories] = useState<ProductCategory[]>([])
+  const [products, setProducts] = useState<Product[]>([])
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [inventoryBySku, setInventoryBySku] = useState<Record<string, number>>({})
+  const [inventoryIdBySku, setInventoryIdBySku] = useState<Record<string, string>>({})
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
+
+  // UOM conversions cache
+  const [uomConversions, setUomConversions] = useState<Record<string, {
+    jar_per_carton?: number;
+    pcs_per_jar?: number;
+  }>>({}) // product_id -> conversions
+
+  // Filters
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('')
+  const [showLegacyItems, setShowLegacyItems] = useState(false)
+  const [productSearchFilter, setProductSearchFilter] = useState('')
+
+  // Stock adjustment form - Multi-product selection
+  const [showStockForm, setShowStockForm] = useState(false)
+  const [currentCategoryId, setCurrentCategoryId] = useState('')
+  const [selectedProductsForAdjustment, setSelectedProductsForAdjustment] = useState<Array<{
+    product_id: string;
+    product_sku: string;
+    product_name: string;
+    current_stock: number;
+    adjustment_type: 'set' | 'add' | 'subtract';
+    quantity: number;
+  }>>([])
+  const [adjustingStock, setAdjustingStock] = useState(false)
+  const [productSearchInForm, setProductSearchInForm] = useState('')
+
+  // Expanded categories
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
+
+  // Refs - use refs to avoid dependency issues
+  const fetchingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const conversionsFetchingRef = useRef(false)
+  const fetchedProductIdsRef = useRef<Set<string>>(new Set())
+  const conversionsCacheRef = useRef<Record<string, { jar_per_carton?: number; pcs_per_jar?: number; _loading?: boolean }>>({})
+  const productsRef = useRef<Product[]>([])
+  const categoriesRef = useRef<ProductCategory[]>([])
+  const catalogLoadedRef = useRef(false)
+  const initialFetchDoneRef = useRef(false)
+
+  // Keep refs in sync with state
+  useEffect(() => {
+    productsRef.current = products
+    categoriesRef.current = categories
+    catalogLoadedRef.current = catalogLoaded
+  }, [products, categories, catalogLoaded])
+
+  // Memoize role checks
+  const canModifyInventory = useMemo(() =>
+    profile?.role === 'operations_admin' || profile?.role === 'superadmin',
+    [profile?.role]
+  )
+
+  const canViewInventory = useMemo(() =>
+    profile?.role === 'superadmin' ||
+    profile?.role === 'operations_admin' ||
+    profile?.role === 'finance_admin' ||
+    profile?.role === 'mis_admin' ||
+    profile?.role === 'readonly_admin',
+    [profile?.role]
+  )
+
+  // Sign out handler
+  const handleSignOut = async () => {
+    await signOut()
+    router.push('/login')
+  }
+
+  // Toggle category expansion
+  const toggleCategory = (categoryId: string) => {
+    setExpandedCategories(prev => ({ ...prev, [categoryId]: !prev[categoryId] }))
+  }
+
+  // Fetch conversions for a product (with error handling and loading state)
+  const fetchConversionsForProduct = useCallback(async (productId: string) => {
+    if (!productId || !mountedRef.current) return { jar_per_carton: undefined, pcs_per_jar: undefined }
+
+    // Check ref cache first
+    const cached = conversionsCacheRef.current[productId]
+    if (cached && !cached._loading) {
+      return cached
+    }
+
+    // If already loading, return empty to prevent duplicate requests
+    if (cached?._loading) {
+      return { jar_per_carton: undefined, pcs_per_jar: undefined }
+    }
+
+    // Mark as loading in ref only (avoid state updates during render)
+    conversionsCacheRef.current[productId] = { jar_per_carton: undefined, pcs_per_jar: undefined, _loading: true }
+
+    try {
+      const result = await getProductConversions(productId)
+      if (mountedRef.current) {
+        conversionsCacheRef.current[productId] = result
+        setUomConversions(prev => ({ ...prev, [productId]: result }))
+      }
+      return result
+    } catch (err) {
+      if (mountedRef.current) {
+        const emptyResult = { jar_per_carton: undefined, pcs_per_jar: undefined }
+        conversionsCacheRef.current[productId] = emptyResult
+      }
+      return { jar_per_carton: undefined, pcs_per_jar: undefined }
+    }
+  }, [])
+
+  // Fetch product catalog - stable reference
+  const fetchProductCatalog = useCallback(async () => {
+    if (!mountedRef.current || catalogLoadedRef.current) return
+
+    try {
+      const [categoriesData, productsData, inventoryData] = await Promise.all([
+        fetchProductCategories(),
+        fetchProducts(false),
+        fetchInventoryItems()
+      ])
+
+      if (mountedRef.current) {
+        setCategories(categoriesData)
+        setProducts(productsData)
+        setInventoryItems(inventoryData)
+        setInventoryBySku(buildInventoryBySkuMap(inventoryData))
+        setInventoryIdBySku(buildInventoryIdBySkuMap(inventoryData))
+        setCatalogLoaded(true)
+        catalogLoadedRef.current = true
+        productsRef.current = productsData
+        categoriesRef.current = categoriesData
+
+        // Initialize all categories as expanded
+        const expanded: Record<string, boolean> = {}
+        categoriesData.forEach(cat => { expanded[cat.id] = true })
+        setExpandedCategories(expanded)
+      }
+    } catch (err: any) {
+      console.error('Error fetching product catalog:', err)
+      if (mountedRef.current) {
+        setError('Failed to load product catalog')
+      }
+    }
+  }, [])
+
+  // Fetch and process inventory - use refs to avoid recreating
+  const fetchInventory = useCallback(async () => {
+    if (!supabase || !user || fetchingRef.current || !catalogLoadedRef.current) return
+
+    fetchingRef.current = true
+    setLoading(true)
+    setError(null)
+
+    try {
+      const { data, error: fetchError } = await supabase
+        .from('inventory_items')
+        .select('*')
+        .order('product_name', { ascending: true })
+
+      if (fetchError) {
+        console.error('Error fetching inventory:', fetchError)
+        setError(`Failed to fetch inventory: ${fetchError.message}`)
+        setLoading(false)
+        fetchingRef.current = false
+        return
+      }
+
+      // Use refs for products and categories to avoid dependency
+      const currentProducts = productsRef.current
+      const currentCategories = categoriesRef.current
+
+      const inventoryWithProducts: InventoryWithProduct[] = (data || []).map((item: any) => {
+        const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
+        const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
+
+        return {
+          ...item,
+          product,
+          category
+        }
+      })
+
+      if (mountedRef.current) {
+        setInventory(inventoryWithProducts)
+        initialFetchDoneRef.current = true
+      }
+    } catch (err: any) {
+      console.error('Error in fetchInventory:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to fetch inventory')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false)
+      }
+      fetchingRef.current = false
+    }
+  }, [user]) // Only depend on user, use refs for products/categories
+
+  // Initial load effect
+  useEffect(() => {
+    mountedRef.current = true
+
+    if (!authLoading && !user) {
+      router.push('/login')
+      return
+    }
+
+    if (!authLoading && profile && profile.status === 'inactive') {
+      router.push('/login?error=inactive')
+      return
+    }
+
+    if (!authLoading && user && profile && canViewInventory && !catalogLoadedRef.current) {
+      fetchProductCatalog()
+    }
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [user, profile, authLoading, canViewInventory, router, fetchProductCatalog])
+
+  // Fetch inventory ONCE after catalog is loaded
+  useEffect(() => {
+    if (catalogLoaded && user && !initialFetchDoneRef.current && !fetchingRef.current) {
+      fetchInventory()
+    }
+  }, [catalogLoaded, user, fetchInventory])
+
+  // Batch fetch conversions - only once
+  useEffect(() => {
+    if (!catalogLoaded || !products.length || inventory.length === 0 || !mountedRef.current || conversionsFetchingRef.current) return
+
+    const productIdsToFetch = new Set<string>()
+    inventory.forEach(item => {
+      if (item.product && !fetchedProductIdsRef.current.has(item.product.id)) {
+        productIdsToFetch.add(item.product.id)
+        fetchedProductIdsRef.current.add(item.product.id)
+      }
+    })
+
+    if (productIdsToFetch.size > 0 && mountedRef.current) {
+      conversionsFetchingRef.current = true
+
+      const timeoutId = setTimeout(() => {
+        if (!mountedRef.current) {
+          conversionsFetchingRef.current = false
+          return
+        }
+
+        const fetchPromises = Array.from(productIdsToFetch).map(productId => {
+          if (mountedRef.current) {
+            return fetchConversionsForProduct(productId).catch(() => { })
+          }
+          return Promise.resolve()
+        })
+
+        Promise.all(fetchPromises).finally(() => {
+          if (mountedRef.current) {
+            conversionsFetchingRef.current = false
+          }
+        })
+      }, 500)
+
+      return () => {
+        clearTimeout(timeoutId)
+        conversionsFetchingRef.current = false
+      }
+    }
+  }, [inventory, products, catalogLoaded, fetchConversionsForProduct])
+
+  // Filter inventory
+  const filteredInventory = useMemo(() => {
+    let filtered = inventory
+
+    if (selectedCategoryId) {
+      filtered = filtered.filter(item => item.category?.id === selectedCategoryId)
+    }
+
+    if (!showLegacyItems) {
+      filtered = filtered.filter(item => {
+        if (!item.product) return false
+        return item.product.is_active === true
+      })
+    }
+
+    if (productSearchFilter) {
+      const searchLower = productSearchFilter.toLowerCase()
+      filtered = filtered.filter(item =>
+        item.product_name.toLowerCase().includes(searchLower) ||
+        (item.sku && item.sku.toLowerCase().includes(searchLower)) ||
+        (item.product?.product_name.toLowerCase().includes(searchLower))
+      )
+    }
+
+    return filtered
+  }, [inventory, selectedCategoryId, showLegacyItems, productSearchFilter])
+
+  // Group inventory by category
+  const groupedInventory = useMemo(() => {
+    const grouped: Record<string, InventoryWithProduct[]> = {}
+    const unmapped: InventoryWithProduct[] = []
+
+    filteredInventory.forEach(item => {
+      if (item.category) {
+        const categoryId = item.category.id
+        if (!grouped[categoryId]) {
+          grouped[categoryId] = []
+        }
+        grouped[categoryId].push(item)
+      } else {
+        unmapped.push(item)
+      }
+    })
+
+    return { grouped, unmapped }
+  }, [filteredInventory])
+
+  // Get products filtered by category for the form
+  const categoryProducts = useMemo(() => {
+    if (!currentCategoryId) return []
+    let filtered = products.filter(p => p.category_id === currentCategoryId && p.is_active)
+
+    // Apply search filter
+    if (productSearchInForm) {
+      const searchLower = productSearchInForm.toLowerCase()
+      filtered = filtered.filter(p =>
+        p.product_name.toLowerCase().includes(searchLower) ||
+        p.sku.toLowerCase().includes(searchLower)
+      )
+    }
+
+    // Exclude already selected products
+    const selectedIds = selectedProductsForAdjustment.map(sp => sp.product_id)
+    filtered = filtered.filter(p => !selectedIds.includes(p.id))
+
+    return filtered
+  }, [products, currentCategoryId, productSearchInForm, selectedProductsForAdjustment])
+
+  // Add product to selection
+  const addProductToSelection = (productId: string) => {
+    const product = products.find(p => p.id === productId)
+    if (!product) return
+
+    const currentStock = inventoryBySku[product.sku] ?? 0
+
+    setSelectedProductsForAdjustment(prev => [
+      ...prev,
+      {
+        product_id: product.id,
+        product_sku: product.sku,
+        product_name: product.product_name,
+        current_stock: currentStock,
+        adjustment_type: 'set',
+        quantity: currentStock
+      }
+    ])
+  }
+
+  // Remove product from selection
+  const removeProductFromSelection = (productId: string) => {
+    setSelectedProductsForAdjustment(prev => prev.filter(p => p.product_id !== productId))
+  }
+
+  // Update product in selection
+  const updateProductInSelection = (productId: string, updates: Partial<{
+    adjustment_type: 'set' | 'add' | 'subtract';
+    quantity: number;
+  }>) => {
+    setSelectedProductsForAdjustment(prev => prev.map(p =>
+      p.product_id === productId ? { ...p, ...updates } : p
+    ))
+  }
+
+  // Calculate new quantity based on adjustment type
+  const calculateNewQuantity = (current: number, type: 'set' | 'add' | 'subtract', qty: number) => {
+    if (type === 'set') return qty
+    if (type === 'add') return current + qty
+    if (type === 'subtract') return Math.max(0, current - qty)
+    return current
+  }
+
+  // Handle bulk stock adjustment
+  const handleStockAdjustment = async () => {
+    if (!supabase || !canModifyInventory) {
+      setError('You do not have permission to adjust stock')
+      return
+    }
+
+    if (selectedProductsForAdjustment.length === 0) {
+      setError('Please select at least one product to adjust')
+      return
+    }
+
+    // Validate all products
+    for (const item of selectedProductsForAdjustment) {
+      if (item.quantity < 0) {
+        setError(`Quantity for ${item.product_name} must be >= 0`)
+        return
+      }
+    }
+
+    setAdjustingStock(true)
+    setError(null)
+    setSuccess(null)
+
+    let successCount = 0
+    let errorCount = 0
+    const errors: string[] = []
+
+    try {
+      for (const item of selectedProductsForAdjustment) {
+        try {
+          const product = products.find(p => p.id === item.product_id)
+          if (!product) {
+            errors.push(`Product ${item.product_name} not found`)
+            errorCount++
+            continue
+          }
+
+          let inventoryItemId = inventoryIdBySku[product.sku]
+
+          if (!inventoryItemId) {
+            const newInventoryId = await getOrCreateInventoryItemBySku(product.sku, product.product_name, product.id)
+            if (!newInventoryId) {
+              errors.push(`Failed to create inventory item for: ${product.product_name}`)
+              errorCount++
+              continue
+            }
+            inventoryItemId = newInventoryId
+            setInventoryIdBySku(prev => ({ ...prev, [product.sku]: newInventoryId }))
+          } else {
+            const existingItem = inventoryItems.find(invItem => invItem.id === inventoryItemId)
+            if (existingItem && !existingItem.product_id) {
+              await supabase
+                .from('inventory_items')
+                .update({ product_id: product.id })
+                .eq('id', inventoryItemId)
+            }
+          }
+
+          const newQuantity = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity)
+
+          const { error: updateError } = await supabase
+            .from('inventory_items')
+            .update({ quantity: newQuantity })
+            .eq('id', inventoryItemId)
+
+          if (updateError) {
+            errors.push(`Failed to update ${product.product_name}: ${updateError.message}`)
+            errorCount++
+          } else {
+            successCount++
+          }
+        } catch (err: any) {
+          errors.push(`Error with ${item.product_name}: ${err.message}`)
+          errorCount++
+        }
+      }
+
+      // Show results
+      if (successCount > 0 && errorCount === 0) {
+        setSuccess(`Successfully updated ${successCount} product(s)`)
+        setShowStockForm(false)
+        setSelectedProductsForAdjustment([])
+        setCurrentCategoryId('')
+        setProductSearchInForm('')
+      } else if (successCount > 0 && errorCount > 0) {
+        setSuccess(`Updated ${successCount} product(s). ${errorCount} failed: ${errors.join(', ')}`)
+      } else {
+        setError(`Failed to update products: ${errors.join(', ')}`)
+      }
+
+      // Refresh data
+      initialFetchDoneRef.current = false
+      await fetchInventoryItems()
+      await fetchInventory()
+    } catch (err: any) {
+      console.error('Error in handleStockAdjustment:', err)
+      setError(err.message || 'Failed to adjust stock')
+    } finally {
+      setAdjustingStock(false)
+    }
+  }
+
+  // Loading and error states with professional styling
+  if (!isSupabaseConfigured()) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="text-red-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Required</h1>
+          <p className="text-gray-500 mb-6">Supabase is not configured. Please check your .env.local file.</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (authLoading || loading || !catalogLoaded) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
+          <p className="text-gray-500">Loading inventory...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (authError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="text-red-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Authentication Error</h1>
+          <p className="text-gray-500 mb-6">{authError}</p>
+          <button onClick={() => router.push('/login')} className="btn btn-primary w-full">Back to Login</button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!user || !canViewInventory) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Ban className="text-yellow-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Access Denied</h1>
+          <p className="text-gray-500 mb-6">You do not have permission to view inventory.</p>
+          <button onClick={() => router.push('/dashboard')} className="btn btn-primary w-full">Back to Dashboard</button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <Sidebar userRole={profile?.role} />
+
+      <div className="md:ml-64 transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} />
+
+        <main className="p-6 md:p-8">
+          {/* Page Header */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+            <div>
+              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
+                <Package className="text-primary-600" size={28} />
+                Inventory Management
+              </h1>
+              <p className="text-gray-500 mt-1">
+                {canModifyInventory ? 'Manage stock levels and inventory' : 'View inventory levels (read-only)'}
+              </p>
+            </div>
+            <div className="flex gap-3">
+              {canModifyInventory && (
+                <button
+                  onClick={() => setShowStockForm(!showStockForm)}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${showStockForm
+                    ? 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                    : 'bg-primary-600 text-white hover:bg-primary-700'
+                    }`}
+                >
+                  {showStockForm ? (
+                    <>
+                      <X size={18} />
+                      Cancel
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={18} />
+                      Adjust Stock
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Status Messages */}
+          {error && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3">
+              <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
+              <div>
+                <p className="text-red-800 font-medium">Error</p>
+                <p className="text-red-600 text-sm">{error}</p>
+              </div>
+              <button onClick={() => setError(null)} className="ml-auto text-red-400 hover:text-red-600">
+                <X size={18} />
+              </button>
+            </div>
+          )}
+
+          {success && (
+            <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg flex items-start gap-3">
+              <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
+              <div>
+                <p className="text-green-800 font-medium">Success</p>
+                <p className="text-green-600 text-sm">{success}</p>
+              </div>
+              <button onClick={() => setSuccess(null)} className="ml-auto text-green-400 hover:text-green-600">
+                <X size={18} />
+              </button>
+            </div>
+          )}
+
+          {/* Stock Adjustment Form - Multi-Product Selection */}
+          {showStockForm && canModifyInventory && (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm mb-6 overflow-hidden">
+              {/* Header */}
+              <div className="bg-gradient-to-r from-primary-600 to-primary-700 px-6 py-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <Layers className="text-white" size={24} />
+                    <div>
+                      <h2 className="text-lg font-semibold text-white">Bulk Stock Adjustment</h2>
+                      <p className="text-primary-100 text-sm">Select multiple products to update inventory</p>
+                    </div>
+                  </div>
+                  {selectedProductsForAdjustment.length > 0 && (
+                    <span className="bg-white/20 text-white px-3 py-1 rounded-full text-sm font-medium">
+                      {selectedProductsForAdjustment.length} selected
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-6">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* Left Panel - Product Picker */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider flex items-center gap-2">
+                      <Plus size={16} />
+                      Add Products
+                    </h3>
+
+                    {/* Category Selector */}
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Category</label>
+                      <select
+                        value={currentCategoryId}
+                        onChange={(e) => {
+                          setCurrentCategoryId(e.target.value)
+                          setProductSearchInForm('')
+                        }}
+                        className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all"
+                        disabled={adjustingStock}
+                      >
+                        <option value="">Select a category...</option>
+                        {categories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>{cat.name}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Product Search */}
+                    {currentCategoryId && (
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                        <input
+                          type="text"
+                          placeholder="Search products by name or SKU..."
+                          value={productSearchInForm}
+                          onChange={(e) => setProductSearchInForm(e.target.value)}
+                          className="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all"
+                        />
+                      </div>
+                    )}
+
+                    {/* Product List */}
+                    {currentCategoryId && (
+                      <div className="border border-gray-200 rounded-lg max-h-[300px] overflow-y-auto">
+                        {categoryProducts.length === 0 ? (
+                          <div className="p-6 text-center text-gray-500">
+                            <Package size={32} className="mx-auto mb-2 opacity-50" />
+                            <p className="text-sm">No products available</p>
+                            <p className="text-xs mt-1">All products may already be selected</p>
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-gray-100">
+                            {categoryProducts.map((product) => {
+                              const stock = inventoryBySku[product.sku] ?? 0
+                              return (
+                                <button
+                                  key={product.id}
+                                  onClick={() => addProductToSelection(product.id)}
+                                  className="w-full px-4 py-3 flex items-center justify-between hover:bg-primary-50 transition-colors text-left group"
+                                >
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-medium text-gray-900 truncate group-hover:text-primary-700">
+                                      {product.product_name}
+                                    </div>
+                                    <div className="text-xs text-gray-500 font-mono">{product.sku}</div>
+                                  </div>
+                                  <div className="flex items-center gap-3 shrink-0">
+                                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${stock === 0 ? 'bg-red-100 text-red-700' :
+                                      stock < 10 ? 'bg-yellow-100 text-yellow-700' :
+                                        'bg-green-100 text-green-700'
+                                      }`}>
+                                      {stock} units
+                                    </span>
+                                    <Plus size={18} className="text-gray-400 group-hover:text-primary-600" />
+                                  </div>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Panel - Selected Products */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider flex items-center gap-2">
+                      <CheckSquare size={16} />
+                      Selected Products ({selectedProductsForAdjustment.length})
+                    </h3>
+
+                    {selectedProductsForAdjustment.length === 0 ? (
+                      <div className="border-2 border-dashed border-gray-200 rounded-lg p-8 text-center">
+                        <Layers size={40} className="mx-auto mb-3 text-gray-300" />
+                        <p className="text-gray-500 font-medium">No products selected</p>
+                        <p className="text-sm text-gray-400 mt-1">Click on products from the left to add them</p>
+                      </div>
+                    ) : (
+                      <div className="border border-gray-200 rounded-lg overflow-hidden">
+                        <div className="max-h-[300px] overflow-y-auto">
+                          <table className="w-full text-sm">
+                            <thead className="bg-gray-50 sticky top-0">
+                              <tr>
+                                <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
+                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">Current</th>
+                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">Type</th>
+                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">Qty</th>
+                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">New</th>
+                                <th className="px-3 py-2 w-10"></th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {selectedProductsForAdjustment.map((item) => {
+                                const newQty = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity)
+                                return (
+                                  <tr key={item.product_id} className="hover:bg-gray-50">
+                                    <td className="px-3 py-2">
+                                      <div className="font-medium text-gray-900 truncate max-w-[150px]" title={item.product_name}>
+                                        {item.product_name}
+                                      </div>
+                                      <div className="text-xs text-gray-500 font-mono">{item.product_sku}</div>
+                                    </td>
+                                    <td className="px-3 py-2 text-center">
+                                      <span className="text-gray-600 font-medium">{item.current_stock}</span>
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <select
+                                        value={item.adjustment_type}
+                                        onChange={(e) => updateProductInSelection(item.product_id, {
+                                          adjustment_type: e.target.value as 'set' | 'add' | 'subtract'
+                                        })}
+                                        className="w-full px-1 py-1 text-xs border border-gray-200 rounded focus:ring-1 focus:ring-primary-500"
+                                      >
+                                        <option value="set">=</option>
+                                        <option value="add">+</option>
+                                        <option value="subtract">-</option>
+                                      </select>
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={item.quantity}
+                                        onChange={(e) => updateProductInSelection(item.product_id, {
+                                          quantity: parseInt(e.target.value) || 0
+                                        })}
+                                        className="w-full px-2 py-1 text-center border border-gray-200 rounded focus:ring-1 focus:ring-primary-500 text-sm"
+                                      />
+                                    </td>
+                                    <td className="px-3 py-2 text-center">
+                                      <span className={`font-bold ${newQty > item.current_stock ? 'text-green-600' :
+                                        newQty < item.current_stock ? 'text-red-600' :
+                                          'text-gray-600'
+                                        }`}>
+                                        {newQty}
+                                      </span>
+                                    </td>
+                                    <td className="px-2 py-2">
+                                      <button
+                                        onClick={() => removeProductFromSelection(item.product_id)}
+                                        className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+                                        title="Remove"
+                                      >
+                                        <Trash2 size={16} />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Apply Button */}
+                        <div className="bg-gray-50 px-4 py-3 border-t border-gray-200 flex items-center justify-between">
+                          <button
+                            onClick={() => setSelectedProductsForAdjustment([])}
+                            className="text-sm text-gray-500 hover:text-gray-700"
+                          >
+                            Clear all
+                          </button>
+                          <button
+                            onClick={handleStockAdjustment}
+                            disabled={adjustingStock || selectedProductsForAdjustment.length === 0}
+                            className="flex items-center gap-2 px-5 py-2.5 bg-primary-600 text-white rounded-lg font-medium hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                          >
+                            {adjustingStock ? (
+                              <>
+                                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                Updating...
+                              </>
+                            ) : (
+                              <>
+                                <ArrowRight size={18} />
+                                Apply {selectedProductsForAdjustment.length} Change{selectedProductsForAdjustment.length !== 1 ? 's' : ''}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Filters */}
+          <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm mb-6">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2 text-gray-500">
+                <Filter size={18} />
+                <span className="font-medium">Filters:</span>
+              </div>
+
+              <div className="flex-1 min-w-[200px] max-w-[300px]">
+                <select
+                  value={selectedCategoryId}
+                  onChange={(e) => setSelectedCategoryId(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 text-sm"
+                >
+                  <option value="">All Categories</option>
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>{cat.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex-1 min-w-[200px] max-w-[300px] relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                <input
+                  type="text"
+                  placeholder="Search products..."
+                  value={productSearchFilter}
+                  onChange={(e) => setProductSearchFilter(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 text-sm"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showLegacyItems}
+                  onChange={(e) => setShowLegacyItems(e.target.checked)}
+                  className="w-4 h-4 text-primary-600 rounded focus:ring-primary-500"
+                />
+                Show legacy items
+              </label>
+
+              <div className="ml-auto text-sm text-gray-500">
+                {filteredInventory.length} items
+              </div>
+            </div>
+          </div>
+
+          {/* Inventory List */}
+          <div className="space-y-4">
+            {filteredInventory.length === 0 ? (
+              <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
+                <Package className="mx-auto text-gray-300 mb-4" size={48} />
+                <h3 className="text-lg font-medium text-gray-900 mb-1">No inventory items found</h3>
+                <p className="text-gray-500">Try adjusting your filters or add some stock.</p>
+              </div>
+            ) : (
+              <>
+                {/* Grouped by Category */}
+                {Object.entries(groupedInventory.grouped).map(([categoryId, items]) => {
+                  const category = categories.find(c => c.id === categoryId)
+                  const isExpanded = expandedCategories[categoryId] !== false
+
+                  return (
+                    <div key={categoryId} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                      <button
+                        onClick={() => toggleCategory(categoryId)}
+                        className="w-full px-6 py-4 flex items-center justify-between bg-gray-50 hover:bg-gray-100 transition-colors"
+                      >
+                        <div className="flex items-center gap-3">
+                          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                            {category?.name || 'Unknown Category'}
+                          </h3>
+                          <span className={`${resolvedTheme === 'dark' ? 'bg-primary-600 text-white' : 'bg-primary-100 text-primary-700'} px-2.5 py-0.5 text-sm font-medium rounded-full`}>
+                            {items.length} items
+                          </span>
+                        </div>
+                        {isExpanded ? <ChevronUp size={20} className="dark:text-gray-400" /> : <ChevronDown size={20} className="dark:text-gray-400" />}
+                      </button>
+
+                      {isExpanded && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full table-fixed">
+                            <thead className="bg-gray-50 border-t border-gray-200">
+                              <tr>
+                                <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>
+                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Product Name</th>
+                                <th className="w-[12%] px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Quantity</th>
+                                <th className="w-[15%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200">
+                              {items.map((item) => {
+                                const conversions = item.product ? uomConversions[item.product.id] : null
+
+                                return (
+                                  <tr key={item.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 text-sm font-mono text-gray-600 truncate">
+                                      {item.sku || '-'}
+                                    </td>
+                                    <td className="px-6 py-4">
+                                      <div className="text-sm font-medium text-gray-900 truncate">
+                                        {item.product?.product_name || item.product_name}
+                                      </div>
+                                      {conversions && (conversions.jar_per_carton || conversions.pcs_per_jar) && (
+                                        <div className="text-xs text-gray-500 mt-1">
+                                          {conversions.jar_per_carton && `${conversions.jar_per_carton} JAR/CARTON`}
+                                          {conversions.jar_per_carton && conversions.pcs_per_jar && ' • '}
+                                          {conversions.pcs_per_jar && `${conversions.pcs_per_jar} PCS/JAR`}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-6 py-4 text-center">
+                                      <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
+                                        ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                        : item.quantity < 10
+                                          ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                          : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                        }`}>
+                                        {item.quantity}
+                                      </span>
+                                    </td>
+                                    <td className="px-6 py-4 text-sm text-gray-500">
+                                      {new Date((item as any).updated_at || (item as any).created_at || Date.now()).toLocaleDateString()}
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+
+                {/* Unmapped/Legacy Items */}
+                {groupedInventory.unmapped.length > 0 && (
+                  <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                    <div className="px-6 py-4 bg-gray-100 border-b border-gray-200">
+                      <div className="flex items-center gap-3">
+                        <h3 className="text-lg font-semibold text-gray-500">
+                          Unmapped/Legacy Items
+                        </h3>
+                        <span className="px-2.5 py-0.5 bg-gray-200 text-gray-600 text-sm font-medium rounded-full">
+                          {groupedInventory.unmapped.length} items
+                        </span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full table-fixed">
+                        <thead className="bg-gray-50">
+                          <tr>
+                            <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>
+                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Product Name</th>
+                            <th className="w-[12%] px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Quantity</th>
+                            <th className="w-[15%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200">
+                          {groupedInventory.unmapped.map((item) => (
+                            <tr key={item.id} className="hover:bg-gray-50">
+                              <td className="px-6 py-4 text-sm font-mono text-gray-600 truncate">
+                                {item.sku || '-'}
+                              </td>
+                              <td className="px-6 py-4 text-sm text-gray-900 truncate">
+                                {item.product_name}
+                              </td>
+                              <td className="px-6 py-4 text-center">
+                                <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
+                                    ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                    : item.quantity < 10
+                                      ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                      : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                  }`}>
+                                  {item.quantity}
+                                </span>
+                              </td>
+                              <td className="px-6 py-4 text-sm text-gray-500">
+                                {new Date((item as any).updated_at || (item as any).created_at || Date.now()).toLocaleDateString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}

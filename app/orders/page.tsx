@@ -1,0 +1,3303 @@
+﻿'use client'
+
+/**
+ * Orders Management Page
+ * 
+ * RLS Testing:
+ * - Superadmin: Can view all orders and order items (full access)
+ * - Operations Admin: Can view, create, and update orders and order items
+ * - Finance Admin: Can view orders and order items (read-only)
+ * - MIS Admin: Can view orders and order items (read-only)
+ * - Read-only Admin: Can view orders and order items (read-only)
+ * 
+ * TEST CHECKLIST:
+ * 1) Create or pick customer with level+default price list
+ * 2) Select category -> product -> quantity -> Add Item
+ * 3) Verify unit_price pulled from DB based on customer level
+ * 4) Verify stock shown from inventory and dispatch still works
+ */
+
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
+import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
+import { useTheme } from '@/lib/theme-context'
+import { supabase } from '@/lib/supabase'
+import type { Order, OrderItem, OrderWithItems, Payment } from '@/lib/types'
+import {
+  fetchProductCategories,
+  fetchProducts,
+  fetchInventoryItems,
+  buildInventoryBySkuMap,
+  buildInventoryIdBySkuMap,
+  getOrCreateInventoryItemBySku,
+  type ProductCategory,
+  type Product,
+  type InventoryItem
+} from '@/lib/product-data'
+import { Sidebar } from '../components/dashboard/Sidebar'
+import { Header } from '../components/dashboard/Header'
+import {
+  ShoppingCart,
+  Plus,
+  ArrowLeft,
+  AlertCircle,
+  CheckCircle,
+  Clock,
+  Package,
+  FileText,
+  CreditCard,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Truck,
+  Ban,
+  FilePlus,
+  RotateCcw,
+  ChevronRight,
+  Search,
+  Trash2
+} from 'lucide-react'
+
+// Global error handler to catch and suppress extension-related errors
+if (typeof window !== 'undefined') {
+  const originalError = window.onerror
+  window.onerror = function (message, source, lineno, colno, error) {
+    // Suppress "disconnected port object" errors (usually from browser extensions like React DevTools)
+    if (typeof message === 'string' && (
+      message.includes('disconnected port') ||
+      message.includes('proxy.js') ||
+      message.includes('backendManager.js') ||
+      message.includes('react_devtools')
+    )) {
+      // Silently suppress - these are extension-related and not application errors
+      return true // Suppress the error
+    }
+    // Call original error handler if it exists
+    if (originalError) {
+      return originalError.call(this, message, source, lineno, colno, error)
+    }
+    return false
+  }
+
+  // Also catch unhandled promise rejections
+  const unhandledRejectionHandler = (event: PromiseRejectionEvent) => {
+    const reason = event.reason
+    if (reason) {
+      const message = String(reason?.message || reason || '')
+      if (
+        message.includes('disconnected port') ||
+        message.includes('proxy.js') ||
+        message.includes('backendManager.js') ||
+        message.includes('react_devtools')
+      ) {
+        // Silently suppress - these are extension-related
+        event.preventDefault()
+        return
+      }
+    }
+  }
+
+  window.addEventListener('unhandledrejection', unhandledRejectionHandler)
+
+  // Also catch errors from React DevTools
+  const originalConsoleError = console.error
+  console.error = function (...args: any[]) {
+    const message = args.join(' ')
+    if (
+      typeof message === 'string' && (
+        message.includes('disconnected port') ||
+        message.includes('proxy.js') ||
+        message.includes('backendManager.js') ||
+        message.includes('react_devtools')
+      )
+    ) {
+      // Silently suppress extension-related console errors
+      return
+    }
+    originalConsoleError.apply(console, args)
+  }
+}
+
+// Extract subcategory from product name/SKU for Confectionery category
+// Returns null for products that should be excluded from all subcategories
+const getSubcategory = (productName: string, sku?: string): string | null => {
+  const name = productName.toLowerCase()
+  const skuLower = (sku || '').toLowerCase()
+
+  // Eclairs - only specific SKUs (exclude CHOCO-ECLAIRS and TEST-CHOCO)
+  if (skuLower === 'conf-choco-eclairs' || skuLower === 'conf-milk-eclairs' || skuLower === 'confo-milk-eclairs') {
+    return 'Eclairs'
+  }
+  // Exclude other eclair variants (CHOCO-ECLAIRS, TEST-CHOCO)
+  if (name.includes('eclair')) {
+    return null // Hide from all subcategories
+  }
+
+  // Jelly - exclude CONF-JELLY-300
+  if (skuLower === 'conf-jelly-300') {
+    return null // Hide from all subcategories
+  }
+  if (name.startsWith('jelly')) return 'Jelly'
+
+  // Candies - includes Imli Goli, Hearties, and all candy products
+  if (name.endsWith('candy') || name.includes(' candy') ||
+    name.includes('imli goli') || name.includes('hearties')) {
+    return 'Candies'
+  }
+
+  // Enrich products
+  if (name.startsWith('enrich')) return 'Enrich'
+
+  // Lollipop - but not jelly lollipop (already handled above)
+  if (name.includes('lollipop')) return 'Lollipop'
+
+  // Toffees - specific products (removed hearties - now in Candies)
+  if (['coco bite', 'coffee time', 'juicy', 'mint ball', 'fruit ball', 'mix fruit'].some(t => name.includes(t))) {
+    return 'Toffees'
+  }
+
+  return null // No subcategory match - will be hidden when subcategory is selected
+}
+
+export default function OrdersPage() {
+  const { user, profile, loading: authLoading, error: authError } = useAuth()
+  const { resolvedTheme } = useTheme()
+  const router = useRouter()
+  const [orders, setOrders] = useState<OrderWithItems[]>([])
+  const [payments, setPayments] = useState<Record<string, Payment[]>>({}) // order_id -> payments[]
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+
+  // Create order form state
+  const [showCreateForm, setShowCreateForm] = useState(false)
+  const [customerName, setCustomerName] = useState('')
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
+  const [selectedPriceListId, setSelectedPriceListId] = useState<string | null>(null)
+  const [newOrderItems, setNewOrderItems] = useState<Array<{
+    category_id: string;
+    product_id: string;
+    order_uom: string; // 'CARTON' | 'JAR' | 'PCS'
+    quantity: number; // quantity in order_uom
+    product_sku?: string;
+    product_name?: string;
+  }>>([
+    { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+  ])
+
+  // Product catalog state
+  const [categories, setCategories] = useState<ProductCategory[]>([])
+  const [products, setProducts] = useState<Product[]>([])
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [inventoryBySku, setInventoryBySku] = useState<Record<string, number>>({})
+  const [inventoryIdBySku, setInventoryIdBySku] = useState<Record<string, string>>({})
+  const [productSearchFilter, setProductSearchFilter] = useState<Record<number, string>>({}) // index -> search term
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
+
+  // Legacy inventory items map (for display)
+  const [inventoryItemsMap, setInventoryItemsMap] = useState<Record<string, string>>({})
+
+  // Customers state
+  const [customers, setCustomers] = useState<Array<{
+    id: string;
+    name: string;
+    phone: string | null;
+    status: string;
+    customer_level?: string | null;
+    default_price_list_id?: string | null;
+  }>>([])
+  const [customersLoaded, setCustomersLoaded] = useState(false)
+  const [customerSearchFilter, setCustomerSearchFilter] = useState('')
+  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false)
+  const [newCustomerData, setNewCustomerData] = useState({ name: '', phone: '', customer_level: '' })
+  const [addingCustomer, setAddingCustomer] = useState(false)
+
+  // Price lists state (for display)
+  const [priceLists, setPriceLists] = useState<Array<{ id: string; name: string }>>([])
+
+  // Universal Price List - Margin selection for new orders (5%, 7%, 8%)
+  const [selectedMargin, setSelectedMargin] = useState<5 | 7 | 8>(5)
+
+  // Priceable products per order from v_order_priceable_products view
+  const [priceableProducts, setPriceableProducts] = useState<Record<string, Array<{
+    sku: string;
+    product_name: string;
+    category_name: string;
+    price_uom: string;
+  }>>>({})
+  const [loadingPriceableProducts, setLoadingPriceableProducts] = useState<Record<string, boolean>>({})
+
+  // Add item to existing order state
+  const [showAddItemForm, setShowAddItemForm] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [addItemData, setAddItemData] = useState<Record<string, {
+    category_id: string;
+    product_id: string;
+    order_uom: string;
+    quantity: number;
+  }>>({}) // order_id -> form data
+  const [addItemProductSearch, setAddItemProductSearch] = useState<Record<string, string>>({}) // order_id -> search term
+  const [addingItem, setAddingItem] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
+  // Note: Order item editing removed - prices are managed by DB pricing engine
+
+  // Add payment form state
+  const [showPaymentForm, setShowPaymentForm] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [paymentFormData, setPaymentFormData] = useState<Record<string, { amount: number; payment_mode: string; reference_note: string }>>({}) // order_id -> form data
+
+  // Reverse dispatch modal state
+  const [showReverseDispatchModal, setShowReverseDispatchModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [dispatches, setDispatches] = useState<Record<string, Array<{ id: string; inventory_item_id: string; quantity: number; created_at: string; is_reversed: boolean }>>>({}) // order_id -> dispatches[]
+  const [reverseDispatchData, setReverseDispatchData] = useState<Record<string, { dispatchId: string; reason: string }>>({}) // order_id -> { dispatchId, reason }
+  const [reverseDispatchLoading, setReverseDispatchLoading] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
+  // Cancel order modal state
+  const [showCancelOrderModal, setShowCancelOrderModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [cancelOrderData, setCancelOrderData] = useState<Record<string, { reason: string }>>({}) // order_id -> { reason }
+  const [cancelOrderLoading, setCancelOrderLoading] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
+  // Delete order modal state (superadmin only)
+  const [showDeleteOrderModal, setShowDeleteOrderModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [deleteOrderData, setDeleteOrderData] = useState<Record<string, { reason: string }>>({}) // order_id -> { reason }
+  const [deleteOrderLoading, setDeleteOrderLoading] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
+  // Invoice generation state
+  const [generatingInvoice, setGeneratingInvoice] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [invoices, setInvoices] = useState<Record<string, { id: string; invoice_number: string }>>({}) // order_id -> invoice info
+
+  // Expanded orders state for UI
+  const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({})
+
+  // Customer search filter for orders list
+  const [orderCustomerSearchFilter, setOrderCustomerSearchFilter] = useState('')
+
+  // Order margins state - tracks the currently selected margin for each order (order_id -> margin%)
+  const [orderMargins, setOrderMargins] = useState<Record<string, 5 | 7 | 8>>({})
+
+  // Subcategory selection for product filtering (index -> subcategory)
+  const [selectedSubcategory, setSelectedSubcategory] = useState<Record<number, string>>({})
+
+  // Refs to prevent duplicate fetches
+  const fetchingRef = useRef(false)
+  const lastProfileRoleRef = useRef<string | undefined>(undefined)
+  const openingReverseDispatchRef = useRef<Record<string, boolean>>({}) // order_id -> boolean
+  const mountedRef = useRef(true) // Track if component is mounted
+
+  // Memoize role checks to prevent unnecessary re-renders
+  const canModifyOrders = useMemo(() =>
+    profile?.role === 'operations_admin' || profile?.role === 'superadmin',
+    [profile?.role]
+  )
+
+  const canViewOrders = useMemo(() =>
+    profile?.role === 'superadmin' ||
+    profile?.role === 'operations_admin' ||
+    profile?.role === 'finance_admin' ||
+    profile?.role === 'mis_admin' ||
+    profile?.role === 'readonly_admin',
+    [profile?.role]
+  )
+
+  // Superadmin check for delete functionality
+  const isSuperadmin = useMemo(() => profile?.role === 'superadmin', [profile?.role])
+
+  // Filter orders by customer name search
+  const filteredOrders = useMemo(() => {
+    if (!orderCustomerSearchFilter.trim()) {
+      return orders
+    }
+    const searchTerm = orderCustomerSearchFilter.toLowerCase().trim()
+    return orders.filter(order =>
+      (order as any).customer_name?.toLowerCase().includes(searchTerm)
+    )
+  }, [orders, orderCustomerSearchFilter])
+
+  // Fetch product catalog (categories, products, inventory)
+  const fetchProductCatalog = useCallback(async () => {
+    if (!mountedRef.current || catalogLoaded) return
+
+    try {
+      const [categoriesData, productsData, inventoryData] = await Promise.all([
+        fetchProductCategories(),
+        fetchProducts(true), // active only
+        fetchInventoryItems()
+      ])
+
+      if (mountedRef.current) {
+        setCategories(categoriesData)
+        setProducts(productsData)
+        setInventoryItems(inventoryData)
+
+        // Build maps
+        setInventoryBySku(buildInventoryBySkuMap(inventoryData))
+        setInventoryIdBySku(buildInventoryIdBySkuMap(inventoryData))
+
+        // Build legacy inventory map for display
+        const inventoryMap = Object.fromEntries(
+          inventoryData.map((i: any) => [
+            i.id,
+            i.sku ? `${i.sku} - ${i.product_name} (stock: ${i.quantity})` : `${i.product_name} (stock: ${i.quantity})`
+          ])
+        )
+        setInventoryItemsMap(inventoryMap)
+        setCatalogLoaded(true)
+      }
+    } catch (err: any) {
+      console.error('Error fetching product catalog:', err)
+      if (mountedRef.current) {
+        setError('Failed to load product catalog')
+      }
+    }
+  }, [catalogLoaded])
+  const fetchCustomers = useCallback(async () => {
+    if (!supabase || !mountedRef.current) return
+
+    try {
+      // Try to fetch with customer_level and default_price_list_id
+      let query = supabase
+        .from('customers')
+        .select('id, name, phone, status, customer_level, default_price_list_id')
+        .eq('status', 'active')
+        .order('name')
+
+      const { data, error } = await query
+
+      if (error) {
+        // Fallback if columns don't exist
+        if (error.message.includes('column') && error.message.includes('does not exist')) {
+          const { data: fallbackData, error: fallbackError } = await supabase
+            .from('customers')
+            .select('id, name, phone, status')
+            .eq('status', 'active')
+            .order('name')
+
+          if (fallbackError) {
+            console.error('Error fetching customers:', fallbackError)
+            if (mountedRef.current) {
+              setError(`Failed to fetch customers: ${fallbackError.message}`)
+            }
+            return
+          }
+
+          if (mountedRef.current) {
+            setCustomers(fallbackData || [])
+            setCustomersLoaded(true)
+          }
+          return
+        }
+
+        console.error('Error fetching customers:', error)
+        if (mountedRef.current) {
+          setError(`Failed to fetch customers: ${error.message}`)
+        }
+        return
+      }
+
+      if (mountedRef.current) {
+        setCustomers(data || [])
+        setCustomersLoaded(true)
+      }
+    } catch (err: any) {
+      console.error('Error in fetchCustomers:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to fetch customers')
+      }
+    }
+  }, [])
+
+  // Fetch price lists for display (filter by Confectionery or show all active)
+  const fetchPriceLists = useCallback(async () => {
+    if (!supabase || !mountedRef.current) return
+
+    try {
+      let query = supabase
+        .from('price_lists')
+        .select('id, name')
+        .eq('is_active', true)
+
+      // Filter to Confectionery price lists (or show all if none found)
+      query = query.ilike('name', '%Confectionery%')
+
+      const { data, error } = await query.order('name')
+
+      if (error) {
+        // If table doesn't exist, just continue without price lists
+        if (error.code === 'PGRST116' || error.message.includes('does not exist')) {
+          return
+        }
+        console.error('Error fetching price lists:', error)
+        return
+      }
+
+      // If no Confectionery lists found, fetch all active lists
+      if (!data || data.length === 0) {
+        const { data: allData, error: allError } = await supabase
+          .from('price_lists')
+          .select('id, name')
+          .eq('is_active', true)
+          .order('name')
+
+        if (!allError && allData) {
+          if (mountedRef.current) {
+            setPriceLists(allData || [])
+          }
+        }
+      } else {
+        if (mountedRef.current) {
+          setPriceLists(data || [])
+        }
+      }
+    } catch (err: any) {
+      console.error('Error in fetchPriceLists:', err)
+    }
+  }, [])
+
+  // Memoize fetchOrders to prevent recreation on every render
+  const fetchOrders = useCallback(async () => {
+    if (!supabase || !user || fetchingRef.current) return
+
+    fetchingRef.current = true
+    setLoading(true)
+    setError(null)
+
+    try {
+      // Ensure catalog is loaded for display
+      if (!catalogLoaded) {
+        await fetchProductCatalog()
+      }
+
+      // Fetch orders with order_items using join query
+      const { data: ordersData, error: ordersError } = await supabase
+        .from('orders')
+        .select('*, order_items(*)')
+        .order('created_at', { ascending: false })
+
+      if (ordersError) {
+        console.error('Error fetching orders:', ordersError)
+        setError(`Failed to fetch orders: ${ordersError.message}`)
+        setLoading(false)
+        fetchingRef.current = false
+        return
+      }
+
+      const ordersWithItems: OrderWithItems[] = []
+      const paymentsMap: Record<string, Payment[]> = {}
+
+      // Process orders first
+      const orderIds = (ordersData || []).map(o => o.id)
+
+      for (const order of ordersData || []) {
+        const itemsData = (order as any).order_items || []
+        const totalQuantity = itemsData.reduce((sum: number, item: any) => sum + (item.quantity || 0), 0)
+
+        ordersWithItems.push({
+          ...order,
+          order_items: itemsData,
+          total_quantity: totalQuantity
+        })
+      }
+
+      // Fetch ALL payments in parallel (only for Finance Admin and Superadmin)
+      if ((profile?.role === 'finance_admin' || profile?.role === 'superadmin') && orderIds.length > 0) {
+        // Try order_payments first
+        const { data: orderPaymentsData, error: orderPaymentsError } = await supabase
+          .from('order_payments')
+          .select('*')
+          .in('order_id', orderIds)
+          .order('created_at', { ascending: true })
+
+        if (!orderPaymentsError && orderPaymentsData) {
+          // Group payments by order_id
+          orderPaymentsData.forEach((payment: any) => {
+            if (!paymentsMap[payment.order_id]) {
+              paymentsMap[payment.order_id] = []
+            }
+            paymentsMap[payment.order_id].push(payment)
+          })
+        } else {
+          // Fallback to payments table
+          const { data: paymentsData, error: paymentsError } = await supabase
+            .from('payments')
+            .select('*')
+            .in('order_id', orderIds)
+            .order('created_at', { ascending: true })
+
+          if (!paymentsError && paymentsData) {
+            paymentsData.forEach((payment: any) => {
+              if (!paymentsMap[payment.order_id]) {
+                paymentsMap[payment.order_id] = []
+              }
+              paymentsMap[payment.order_id].push(payment)
+            })
+          } else {
+            console.error('Error fetching payments:', orderPaymentsError || paymentsError)
+          }
+        }
+      }
+
+      // Fetch invoice info for orders that have invoices
+      const invoicedOrders = ordersWithItems.filter(o =>
+        (o as any).invoice_status === 'invoiced' && (o as any).invoice_id
+      )
+
+      if (invoicedOrders.length > 0) {
+        const orderIdsForInvoices = invoicedOrders.map(o => o.id)
+        const { data: invoicesData, error: invoicesError } = await supabase
+          .from('invoices')
+          .select('id, invoice_number, order_id')
+          .in('order_id', orderIdsForInvoices)
+
+        if (!invoicesError && invoicesData) {
+          const invoicesMap: Record<string, { id: string; invoice_number: string }> = {}
+          invoicesData.forEach((inv: any) => {
+            invoicesMap[inv.order_id] = { id: inv.id, invoice_number: inv.invoice_number }
+          })
+          if (mountedRef.current) {
+            setInvoices(invoicesMap)
+          }
+        } else if (invoicesError) {
+          console.error('Error fetching invoices:', invoicesError)
+        }
+      }
+
+      if (mountedRef.current) {
+        setOrders(ordersWithItems)
+        setPayments(paymentsMap)
+        lastProfileRoleRef.current = profile?.role
+
+        // Initialize orderMargins from order data if margin_percent exists
+        const marginsFromOrders: Record<string, 5 | 7 | 8> = {}
+        ordersWithItems.forEach(order => {
+          const marginPercent = (order as any).margin_percent
+          if (marginPercent === 5 || marginPercent === 7 || marginPercent === 8) {
+            marginsFromOrders[order.id] = marginPercent
+          }
+        })
+        if (Object.keys(marginsFromOrders).length > 0) {
+          setOrderMargins(prev => ({ ...prev, ...marginsFromOrders }))
+        }
+      }
+    } catch (err: any) {
+      console.error('Error in fetchOrders:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to fetch orders')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false)
+      }
+      fetchingRef.current = false
+    }
+  }, [user, profile?.role, fetchProductCatalog, catalogLoaded])
+
+  // Use ref to avoid dependency issues
+  const fetchOrdersRef = useRef(fetchOrders)
+  fetchOrdersRef.current = fetchOrders
+
+  useEffect(() => {
+    mountedRef.current = true
+
+    if (!authLoading && !user) {
+      router.push('/login')
+      return
+    }
+
+    if (!authLoading && profile && profile.status === 'inactive') {
+      router.push('/login?error=inactive')
+      return
+    }
+
+    // Fetch when user and profile are ready, or when role changes
+    const roleChanged = lastProfileRoleRef.current !== profile?.role
+    if (!authLoading && user && profile && canViewOrders && (roleChanged || !lastProfileRoleRef.current) && !fetchingRef.current) {
+      fetchOrdersRef.current()
+    }
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [user, profile, authLoading, canViewOrders, router])
+
+  // Load product catalog on mount (once)
+  useEffect(() => {
+    if (!catalogLoaded && user) {
+      fetchProductCatalog()
+    }
+  }, [catalogLoaded, user, fetchProductCatalog])
+
+  // Fetch catalog when form opens (refresh if needed)
+  useEffect(() => {
+    if (showCreateForm && canModifyOrders && !catalogLoaded) {
+      fetchProductCatalog()
+    }
+  }, [showCreateForm, canModifyOrders, catalogLoaded, fetchProductCatalog])
+
+  // Fetch customers on mount or when form opens
+  useEffect(() => {
+    if (!customersLoaded && supabase && user) {
+      fetchCustomers()
+    }
+  }, [customersLoaded, supabase, user, fetchCustomers])
+
+  // Fetch customers when form opens (refresh if needed)
+  useEffect(() => {
+    if (showCreateForm && canModifyOrders && !customersLoaded) {
+      fetchCustomers()
+    }
+  }, [showCreateForm, canModifyOrders, customersLoaded, fetchCustomers])
+
+  // Fetch price lists on mount
+  useEffect(() => {
+    if (supabase && user) {
+      fetchPriceLists()
+    }
+  }, [supabase, user, fetchPriceLists])
+
+  // Fetch priceable products for an order from v_order_priceable_products view
+  const fetchPriceableProducts = useCallback(async (orderId: string) => {
+    if (!supabase || !orderId) return
+
+    if (loadingPriceableProducts[orderId]) return // Already loading
+
+    setLoadingPriceableProducts(prev => ({ ...prev, [orderId]: true }))
+
+    try {
+      const { data, error } = await supabase
+        .from('v_order_priceable_products')
+        .select('sku, product_name, category_name, price_uom')
+        .eq('order_id', orderId)
+        .order('category_name')
+        .order('product_name')
+
+      if (error) {
+        console.error('Error fetching priceable products:', error)
+        // Fallback: if view doesn't exist, use all products
+        if (error.code === 'PGRST204' || error.message?.includes('does not exist')) {
+          console.warn('v_order_priceable_products view not found, using fallback')
+        }
+        return
+      }
+
+      if (data && mountedRef.current) {
+        setPriceableProducts(prev => ({ ...prev, [orderId]: data }))
+      }
+    } catch (err: any) {
+      console.error('Error in fetchPriceableProducts:', err)
+    } finally {
+      if (mountedRef.current) {
+        setLoadingPriceableProducts(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }, [supabase, loadingPriceableProducts])
+
+  // Set order's universal margin via RPC (5%, 7%, or 8%)
+  const setOrderMargin = useCallback(async (orderId: string, marginPercent: 5 | 7 | 8) => {
+    if (!supabase || !orderId) return false
+
+    try {
+      const { error } = await supabase.rpc('set_order_universal_margin', {
+        p_order_id: orderId,
+        p_margin_percent: marginPercent
+      })
+
+      if (error) {
+        console.error('Error setting order margin:', error)
+        // If RPC doesn't exist, it's fine - DB default will apply
+        if (error.code === 'PGRST202' || error.message?.includes('does not exist')) {
+          console.warn('set_order_universal_margin RPC not found, using DB default')
+          return true // Proceed anyway
+        }
+        setError(`Failed to set margin: ${error.message}`)
+        return false
+      }
+
+      // Refresh priceable products after margin change
+      await fetchPriceableProducts(orderId)
+      return true
+    } catch (err: any) {
+      console.error('Error in setOrderMargin:', err)
+      setError(err.message || 'Failed to set margin')
+      return false
+    }
+  }, [supabase, fetchPriceableProducts])
+
+  const handleCreateOrder = async () => {
+    if (!supabase || !user || !canModifyOrders) {
+      setError('You do not have permission to create orders')
+      return
+    }
+
+    // Validate form - customer_name is required
+    if (!customerName.trim()) {
+      if (mountedRef.current) {
+        setError('Customer name is required')
+      }
+      return
+    }
+
+    // Check if order has Confectionery/Vinsa items (for margin application)
+    const hasMarginCategories = newOrderItems.some(item => {
+      const category = categories.find(c => c.id === item.category_id)
+      if (!category) return false
+      const name = category.name.toLowerCase()
+      return name.includes('confectionery') || name.includes('vinsa')
+    })
+
+    // Validate order items (no unit_price validation - DB pricing engine handles it)
+    const validItems = newOrderItems.filter(item =>
+      item.product_id && item.order_uom && item.quantity > 0
+    )
+
+    if (validItems.length === 0) {
+      if (mountedRef.current) {
+        setError('Please add at least one valid order item with a product and UOM selected')
+      }
+      return
+    }
+
+    // Additional validation: product, UOM, and quantity > 0
+    for (const item of validItems) {
+      if (!item.product_id) {
+        if (mountedRef.current) {
+          setError('Please select a product for all order items')
+        }
+        return
+      }
+      if (!item.order_uom) {
+        if (mountedRef.current) {
+          setError('Please select a UOM for all order items')
+        }
+        return
+      }
+      if (item.quantity <= 0) {
+        if (mountedRef.current) {
+          setError('Quantity must be greater than 0')
+        }
+        return
+      }
+    }
+
+    setError(null)
+    setSuccess(null)
+
+    try {
+      // Get customer level snapshot if customer is selected
+      const selectedCustomer = selectedCustomerId ? customers.find(c => c.id === selectedCustomerId) : null
+      const customerLevelSnapshot = selectedCustomer?.customer_level || null
+
+      // Step 1: Create order - DO NOT send price_list_id, let DB default to Universal 5%
+      // Database will handle: id, order_number (trigger), created_at, created_by, payment_status, dispatch_status
+      // status defaults to 'draft', price_list_id defaults to Universal 5% in database
+      const orderPayload: {
+        customer_name: string;
+        customer_id?: string | null;
+        customer_level_snapshot?: string | null;
+      } = {
+        customer_name: customerName.trim()
+      }
+
+      // Include customer_id if a customer is selected
+      if (selectedCustomerId) {
+        orderPayload.customer_id = selectedCustomerId
+      }
+
+      // Include customer_level_snapshot if available
+      if (customerLevelSnapshot) {
+        orderPayload.customer_level_snapshot = customerLevelSnapshot
+      }
+
+      if (!mountedRef.current) return
+
+      const { data: orderData, error: orderError } = await supabase
+        .from('orders')
+        .insert(orderPayload)
+        .select()
+        .single()
+
+      if (!mountedRef.current) return
+
+      if (orderError) {
+        console.error('Error creating order:', orderError)
+        if (mountedRef.current) {
+          setError(`Failed to create order: ${orderError.message}`)
+        }
+        return
+      }
+
+      if (!orderData || !orderData.id) {
+        if (mountedRef.current) {
+          setError('Order was created but no ID was returned')
+        }
+        return
+      }
+
+      // Step 1.5: If user selected 7% or 8% margin AND has Confectionery/Vinsa items, update via RPC
+      if (hasMarginCategories && selectedMargin !== 5) {
+        await setOrderMargin(orderData.id, selectedMargin)
+      }
+
+      if (!mountedRef.current) return
+
+      // Step 2: Map products to inventory_item_id and create order items using DB pricing engine (RPC)
+      // Database will set unit_price based on customer level and price list
+
+      await createOrderItems(orderData.id, validItems)
+    } catch (err: any) {
+      // Silently handle extension-related errors
+      if (err?.message && (
+        err.message.includes('disconnected port') ||
+        err.message.includes('proxy.js') ||
+        err.message.includes('backendManager.js')
+      )) {
+        // Extension error, ignore but continue
+        return
+      }
+
+      console.error('Error in handleCreateOrder:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to create order')
+      }
+    }
+  }
+
+  const createOrderItems = async (orderId: string, validItems: Array<{
+    product_id: string;
+    order_uom: string;
+    quantity: number;
+    product_sku?: string;
+    product_name?: string;
+  }>) => {
+    if (!supabase) return
+
+    // Create order items using new RPC add_order_item_priced_v2
+    let itemsError: any = null
+
+    for (const item of validItems) {
+      const product = products.find(p => p.id === item.product_id)
+      if (!product) {
+        if (mountedRef.current) {
+          setError(`Product not found for item: ${item.product_name || item.product_id}`)
+        }
+        return
+      }
+
+      // Try new RPC function first (v2 with UOM support)
+      try {
+        const { error: rpcError } = await supabase.rpc('add_order_item_priced_v2', {
+          p_order_id: orderId,
+          p_product_sku: product.sku,
+          p_order_uom_code: item.order_uom,
+          p_order_qty: item.quantity
+        })
+
+        if (rpcError) {
+          // If new RPC doesn't exist (PGRST202 = function not found, PGRST204 = no rows), try old one as fallback
+          if (rpcError.code === 'PGRST202' || rpcError.code === 'PGRST204' ||
+            rpcError.message?.includes('does not exist') ||
+            rpcError.message?.includes('Could not find the function') ||
+            rpcError.message?.includes('no matches were found in the schema cache')) {
+            console.warn('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
+
+            // Fallback to old RPC (requires inventory_item_id, no UOM support)
+            let inventoryItemId = inventoryIdBySku[product.sku]
+
+            if (!inventoryItemId) {
+              const newInventoryId = await getOrCreateInventoryItemBySku(product.sku, product.product_name, product.id)
+              if (!newInventoryId) {
+                itemsError = new Error(`Failed to create inventory item for product: ${product.product_name} (SKU: ${product.sku})`)
+                break
+              }
+              inventoryItemId = newInventoryId
+              setInventoryIdBySku(prev => ({ ...prev, [product.sku]: newInventoryId }))
+            }
+
+            // Try old RPC (quantity is in base UOM, typically JAR)
+            // Note: Old RPC expects INTEGER quantity, so we round it
+            const { error: oldRpcError } = await supabase.rpc('add_order_item_priced', {
+              p_order_id: orderId,
+              p_inventory_item_id: inventoryItemId,
+              p_quantity: Math.round(item.quantity) // Convert to integer for legacy RPC
+            })
+
+            if (oldRpcError) {
+              itemsError = oldRpcError
+              break
+            }
+          } else {
+            // Other error (pricing, RLS, etc.)
+            itemsError = rpcError
+            break
+          }
+        }
+      } catch (err: any) {
+        itemsError = err
+        break
+      }
+    }
+
+    if (itemsError) {
+      // Silently handle extension-related errors
+      if (itemsError?.message && (
+        itemsError.message.includes('disconnected port') ||
+        itemsError.message.includes('proxy.js') ||
+        itemsError.message.includes('backendManager.js')
+      )) {
+        // Extension error, ignore but continue
+        if (mountedRef.current) {
+          await fetchOrders()
+        }
+        return
+      }
+
+      console.error('Error creating order items:', itemsError)
+      if (mountedRef.current) {
+        // Extract clean error message from RPC error
+        let errorMessage = 'Failed to add order item'
+
+        // Supabase RPC errors have the message in itemsError.message
+        const errorMsg = itemsError?.message || itemsError?.error?.message || String(itemsError)
+
+        if (errorMsg) {
+          // Handle price list errors (most common)
+          if (errorMsg.includes('not in price list') || errorMsg.includes('price list')) {
+            // Extract product name and price list info if available
+            const productMatch = errorMsg.match(/Product\s+([^\s]+)/i)
+            const productName = productMatch ? productMatch[1] : 'the selected product'
+            errorMessage = `Product "${productName}" is not available in the customer's price list. Please check the product configuration or assign a different price list to the customer.`
+          } else if (errorMsg.includes('price list') || errorMsg.includes('pricing')) {
+            errorMessage = 'Pricing error: ' + errorMsg
+          } else if (errorMsg.includes('stock') || errorMsg.includes('inventory') || errorMsg.includes('insufficient')) {
+            errorMessage = 'Inventory error: ' + errorMsg
+          } else if (errorMsg.includes('customer') || errorMsg.includes('level')) {
+            errorMessage = 'Customer configuration error: ' + errorMsg
+          } else if (errorMsg.includes('not found') || errorMsg.includes('does not exist')) {
+            errorMessage = 'Product not found: ' + errorMsg
+          } else {
+            errorMessage = errorMsg
+          }
+        }
+
+        setError(`Order created but failed to add items: ${errorMessage}`)
+      }
+      if (mountedRef.current) {
+        await fetchOrders()
+      }
+      return
+    }
+
+    if (mountedRef.current) {
+      setSuccess('Order created successfully with priced items')
+      setShowCreateForm(false)
+      setCustomerName('')
+      setSelectedCustomerId(null)
+      setSelectedMargin(5)
+      setNewOrderItems([{ category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])
+    }
+
+    if (mountedRef.current) {
+      await fetchOrders()
+    }
+  }
+
+  // Add item to existing order using pricing engine
+  const handleAddOrderItem = async (orderId: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to add order items')
+      return
+    }
+
+    const itemData = addItemData[orderId]
+    if (!itemData || !itemData.product_id || !itemData.order_uom || itemData.quantity <= 0) {
+      setError('Please select a product, UOM, and enter a valid quantity')
+      return
+    }
+
+    if (mountedRef.current) {
+      setAddingItem(prev => ({ ...prev, [orderId]: true }))
+      setError(null)
+      setSuccess(null)
+    }
+
+    try {
+      // itemData.product_id now contains the SKU directly (from v_order_priceable_products view)
+      const productSku = itemData.product_id
+
+      // Call RPC with SKU directly
+      try {
+        const { error: rpcError } = await supabase.rpc('add_order_item_priced_v2', {
+          p_order_id: orderId,
+          p_product_sku: productSku,
+          p_order_uom_code: itemData.order_uom,
+          p_order_qty: itemData.quantity
+        })
+
+        if (rpcError) {
+          // If new RPC doesn't exist (PGRST202 = function not found, PGRST204 = no rows), try old one as fallback
+          if (rpcError.code === 'PGRST202' || rpcError.code === 'PGRST204' ||
+            rpcError.message?.includes('does not exist') ||
+            rpcError.message?.includes('Could not find the function') ||
+            rpcError.message?.includes('no matches were found in the schema cache')) {
+            console.warn('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
+
+            // Fallback to old RPC (requires inventory_item_id, no UOM support)
+            let inventoryItemId = inventoryIdBySku[productSku]
+
+            if (!inventoryItemId) {
+              // Look up product from priceable products or products array
+              const priceableProduct = priceableProducts[orderId]?.find(p => p.sku === productSku)
+              const catalogProduct = products.find(p => p.sku === productSku)
+              const productName = priceableProduct?.product_name || catalogProduct?.product_name || productSku
+              const productId = catalogProduct?.id || ''
+
+              const newInventoryId = await getOrCreateInventoryItemBySku(productSku, productName, productId)
+              if (!newInventoryId) {
+                throw new Error(`Failed to create inventory item for product: ${productName} (SKU: ${productSku})`)
+              }
+              inventoryItemId = newInventoryId
+              setInventoryIdBySku(prev => ({ ...prev, [productSku]: newInventoryId }))
+            }
+
+            // Try old RPC (quantity is in base UOM, typically JAR)
+            // Note: Old RPC expects INTEGER quantity, so we round it
+            const { error: oldRpcError } = await supabase.rpc('add_order_item_priced', {
+              p_order_id: orderId,
+              p_inventory_item_id: inventoryItemId,
+              p_quantity: Math.round(itemData.quantity) // Convert to integer for legacy RPC
+            })
+
+            if (oldRpcError) {
+              throw oldRpcError
+            }
+          } else {
+            // Other error (pricing, RLS, etc.)
+            throw rpcError
+          }
+        }
+      } catch (err: any) {
+        throw err
+      }
+
+      if (mountedRef.current) {
+        setSuccess('Order item added successfully with pricing')
+        setShowAddItemForm(prev => ({ ...prev, [orderId]: false }))
+        setAddItemData(prev => ({
+          ...prev,
+          [orderId]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+        }))
+        setAddItemProductSearch(prev => ({ ...prev, [orderId]: '' }))
+      }
+
+      // Refresh orders to show updated totals
+      await fetchOrders()
+    } catch (err: any) {
+      console.error('Error adding order item:', err)
+      if (mountedRef.current) {
+        // Extract clean error message from RPC error
+        let errorMessage = 'Failed to add order item'
+
+        // Supabase RPC errors have the message in err.message
+        const errorMsg = err?.message || err?.error?.message || String(err)
+
+        if (errorMsg) {
+          // Handle price list errors (most common)
+          if (errorMsg.includes('not in price list') || errorMsg.includes('price list')) {
+            // Extract product SKU from error message
+            const skuMatch = errorMsg.match(/Product\s+([^\s]+)/i)
+            const productSku = skuMatch ? skuMatch[1] : 'the selected product'
+            errorMessage = `Product "${productSku}" is not configured in the customer's price list for the selected UOM (${itemData.order_uom}). To fix this:\n• Add this product/UOM to the customer's price list in the database, OR\n• Select a different UOM that has pricing configured, OR\n• Assign a different price list to this customer.`
+          } else if (errorMsg.includes('price list') || errorMsg.includes('pricing')) {
+            errorMessage = 'Pricing error: ' + errorMsg
+          } else if (errorMsg.includes('stock') || errorMsg.includes('inventory') || errorMsg.includes('insufficient')) {
+            errorMessage = 'Inventory error: ' + errorMsg
+          } else if (errorMsg.includes('customer') || errorMsg.includes('level')) {
+            errorMessage = 'Customer configuration error: ' + errorMsg
+          } else if (errorMsg.includes('not found') || errorMsg.includes('does not exist')) {
+            errorMessage = 'Product not found: ' + errorMsg
+          } else {
+            errorMessage = errorMsg
+          }
+        }
+
+        setError(errorMessage)
+      }
+    } finally {
+      if (mountedRef.current) {
+        setAddingItem(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
+
+  const handleAddCustomer = async () => {
+    if (!supabase || !canModifyOrders) {
+      if (mountedRef.current) {
+        setError('You do not have permission to add customers')
+      }
+      return
+    }
+
+    if (!newCustomerData.name.trim()) {
+      if (mountedRef.current) {
+        setError('Customer name is required')
+      }
+      return
+    }
+
+    if (!newCustomerData.customer_level) {
+      if (mountedRef.current) {
+        setError('Customer level is required')
+      }
+      return
+    }
+
+    if (mountedRef.current) {
+      setAddingCustomer(true)
+      setError(null)
+    }
+
+    try {
+      const { data, error: insertError } = await supabase
+        .from('customers')
+        .insert({
+          name: newCustomerData.name.trim(),
+          phone: newCustomerData.phone.trim() || null,
+          status: 'active',
+          customer_level: newCustomerData.customer_level
+        })
+        .select()
+        .single()
+
+      if (insertError) {
+        console.error('Error creating customer:', insertError, {
+          payload: {
+            name: newCustomerData.name.trim(),
+            phone: newCustomerData.phone.trim() || null,
+            status: 'active',
+            customer_level: newCustomerData.customer_level
+          }
+        })
+        if (mountedRef.current) {
+          setError(`Failed to create customer: ${insertError.message}`)
+        }
+        return
+      }
+
+      // Refresh customers list
+      await fetchCustomers()
+
+      // Auto-select the newly created customer
+      if (mountedRef.current && data) {
+        setSelectedCustomerId(data.id)
+        setCustomerName(data.name)
+        setShowAddCustomerModal(false)
+        setNewCustomerData({ name: '', phone: '', customer_level: '' })
+        setSuccess('Customer added successfully')
+      }
+    } catch (err: any) {
+      console.error('Error in handleAddCustomer:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to add customer')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setAddingCustomer(false)
+      }
+    }
+  }
+
+  // Handle customer selection - auto-fill customer_name and preselect price list
+  const handleCustomerSelect = (customerId: string) => {
+    if (customerId === '') {
+      setSelectedCustomerId(null)
+      setCustomerName('')
+      setSelectedPriceListId(null)
+      return
+    }
+
+    const customer = customers.find(c => c.id === customerId)
+    if (customer) {
+      setSelectedCustomerId(customerId)
+      setCustomerName(customer.name)
+      // Preselect customer's default price list if available
+      if (customer.default_price_list_id) {
+        setSelectedPriceListId(customer.default_price_list_id)
+      } else {
+        setSelectedPriceListId(null)
+      }
+    }
+  }
+
+  // Filter customers based on search
+  const filteredCustomers = customers.filter(customer =>
+    customer.name.toLowerCase().includes(customerSearchFilter.toLowerCase())
+  )
+
+  // Handle delete order (superadmin only)
+  const handleDeleteOrder = async (orderId: string, reason: string) => {
+    if (!supabase || !isSuperadmin) {
+      setError('Only superadmins can delete orders')
+      return
+    }
+
+    if (!reason.trim()) {
+      setError('Please provide a reason for deleting this order')
+      return
+    }
+
+    setDeleteOrderLoading(prev => ({ ...prev, [orderId]: true }))
+    setError(null)
+
+    try {
+      // First, delete all order items associated with this order
+      const { error: itemsDeleteError } = await supabase
+        .from('order_items')
+        .delete()
+        .eq('order_id', orderId)
+
+      if (itemsDeleteError) {
+        console.error('Error deleting order items:', itemsDeleteError)
+        setError(`Failed to delete order items: ${itemsDeleteError.message}`)
+        return
+      }
+
+      // Delete any payments associated with this order
+      const { error: paymentsDeleteError } = await supabase
+        .from('order_payments')
+        .delete()
+        .eq('order_id', orderId)
+
+      // Ignore payment deletion errors (table might not exist or no payments)
+      if (paymentsDeleteError && !paymentsDeleteError.message.includes('does not exist')) {
+        console.warn('Warning deleting payments:', paymentsDeleteError)
+      }
+
+      // Delete any dispatches associated with this order
+      const { error: dispatchDeleteError } = await supabase
+        .from('dispatches')
+        .delete()
+        .eq('order_id', orderId)
+
+      // Ignore dispatch deletion errors
+      if (dispatchDeleteError && !dispatchDeleteError.message.includes('does not exist')) {
+        console.warn('Warning deleting dispatches:', dispatchDeleteError)
+      }
+
+      // Now delete the order itself
+      const { error: orderDeleteError } = await supabase
+        .from('orders')
+        .delete()
+        .eq('id', orderId)
+
+      if (orderDeleteError) {
+        console.error('Error deleting order:', orderDeleteError)
+        setError(`Failed to delete order: ${orderDeleteError.message}`)
+        return
+      }
+
+      // Verify order was actually deleted
+      const { data: verifyData } = await supabase
+        .from('orders')
+        .select('id')
+        .eq('id', orderId)
+        .maybeSingle()
+
+      if (verifyData) {
+        setError('Order could not be deleted. It may have associated records that prevent deletion.')
+        return
+      }
+
+      // Log the deletion reason (could be sent to an audit log table if needed)
+      console.log(`Order ${orderId} deleted by superadmin. Reason: ${reason}`)
+
+      if (mountedRef.current) {
+        setSuccess('Order deleted successfully')
+        setShowDeleteOrderModal(prev => ({ ...prev, [orderId]: false }))
+        setDeleteOrderData(prev => ({ ...prev, [orderId]: { reason: '' } }))
+      }
+
+      // Refresh orders list
+      await fetchOrders()
+    } catch (err: any) {
+      console.error('Error in handleDeleteOrder:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to delete order')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setDeleteOrderLoading(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
+
+  // Note: Order item editing removed - prices are managed by DB pricing engine
+  // Users can only add new items via RPC, not edit existing prices
+
+  const handleAddPayment = async (orderId: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to add payments')
+      return
+    }
+
+    const formData = paymentFormData[orderId]
+    if (!formData) {
+      setError('Payment form data is missing')
+      return
+    }
+
+    // Validate form
+    if (!formData.amount || formData.amount <= 0) {
+      setError('Amount must be greater than 0')
+      return
+    }
+
+    if (!formData.payment_mode) {
+      setError('Payment mode is required')
+      return
+    }
+
+    setError(null)
+    setSuccess(null)
+
+    try {
+      // Insert into order_payments table
+      const { error: insertError } = await supabase
+        .from('order_payments')
+        .insert({
+          order_id: orderId,
+          amount: formData.amount,
+          payment_mode: formData.payment_mode,
+          reference_note: formData.reference_note?.trim() || null
+        })
+
+      if (insertError) {
+        console.error('Error adding payment:', insertError)
+        setError(`Failed to add payment: ${insertError.message}`)
+        return
+      }
+
+      setSuccess('Payment added successfully')
+
+      // Reset form
+      setShowPaymentForm(prev => ({ ...prev, [orderId]: false }))
+      setPaymentFormData(prev => ({
+        ...prev,
+        [orderId]: { amount: 0, payment_mode: '', reference_note: '' }
+      }))
+
+      // Re-fetch orders to show new payment
+      await fetchOrders()
+    } catch (err: any) {
+      console.error('Error in handleAddPayment:', err)
+      setError(err.message || 'Failed to add payment')
+    }
+  }
+
+  const fetchDispatchesForOrder = useCallback(async (orderId: string) => {
+    if (!supabase || !mountedRef.current) return
+
+    try {
+      const { data, error } = await supabase
+        .from('order_dispatches')
+        .select('id, inventory_item_id, quantity, created_at, is_reversed')
+        .eq('order_id', orderId)
+        .order('created_at', { ascending: false })
+
+      if (error) {
+        console.error('Error fetching dispatches:', error)
+        if (mountedRef.current) {
+          setError(`Failed to fetch dispatches: ${error.message}`)
+        }
+        return
+      }
+
+      if (mountedRef.current) {
+        setDispatches(prev => ({
+          ...prev,
+          [orderId]: data || []
+        }))
+      }
+    } catch (err: any) {
+      console.error('Error in fetchDispatchesForOrder:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to fetch dispatches')
+      }
+    }
+  }, [])
+
+  const handleReverseDispatch = async (orderId: string, dispatchId: string, reason: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to reverse dispatches')
+      return
+    }
+
+    if (!reason.trim()) {
+      setError('Reason is required')
+      return
+    }
+
+    setReverseDispatchLoading(prev => ({ ...prev, [orderId]: true }))
+    setError(null)
+    setSuccess(null)
+
+    try {
+      // Call RPC function
+      const { data, error: rpcError } = await supabase.rpc('reverse_dispatch', {
+        p_dispatch_id: dispatchId,
+        p_reason: reason.trim()
+      })
+
+      if (rpcError) {
+        console.error('Error reversing dispatch:', rpcError)
+        if (mountedRef.current) {
+          setError(`Failed to reverse dispatch: ${rpcError.message}`)
+          setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
+        }
+        return
+      }
+
+      if (mountedRef.current) {
+        setSuccess('Dispatch reversed successfully')
+
+        // Reset form
+        setReverseDispatchData(prev => ({
+          ...prev,
+          [orderId]: { dispatchId: '', reason: '' }
+        }))
+
+        // Close modal
+        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: false }))
+        openingReverseDispatchRef.current[orderId] = false
+      }
+
+      // Re-fetch orders, inventory, and dispatches to reflect backend changes
+      await fetchInventoryItems()
+      await fetchOrders()
+      await fetchDispatchesForOrder(orderId)
+
+      setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
+    } catch (err: any) {
+      console.error('Error in handleReverseDispatch:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to reverse dispatch')
+        setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
+
+  const handleOpenReverseDispatchModal = useCallback(async (orderId: string) => {
+    // Prevent multiple simultaneous calls using ref
+    if (openingReverseDispatchRef.current[orderId] || !mountedRef.current) {
+      return
+    }
+
+    openingReverseDispatchRef.current[orderId] = true
+
+    try {
+      // Set modal state first
+      if (mountedRef.current) {
+        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: true }))
+
+        setReverseDispatchData(prev => ({
+          ...prev,
+          [orderId]: { dispatchId: '', reason: '' }
+        }))
+      }
+
+      // Then fetch dispatches
+      await fetchDispatchesForOrder(orderId)
+    } catch (err: any) {
+      console.error('Error opening reverse dispatch modal:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to open reverse dispatch modal')
+        // Close modal on error
+        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: false }))
+      }
+    } finally {
+      openingReverseDispatchRef.current[orderId] = false
+    }
+  }, [fetchDispatchesForOrder])
+
+  const handleCancelOrder = async (orderId: string, reason: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to cancel orders')
+      return
+    }
+
+    if (!reason.trim()) {
+      setError('Cancel reason is required')
+      return
+    }
+
+    if (mountedRef.current) {
+      setCancelOrderLoading(prev => ({ ...prev, [orderId]: true }))
+      setError(null)
+      setSuccess(null)
+    }
+
+    try {
+      // Call RPC function
+      const { data, error: rpcError } = await supabase.rpc('cancel_order', {
+        p_order_id: orderId,
+        p_reason: reason.trim()
+      })
+
+      if (rpcError) {
+        console.error('Error cancelling order:', rpcError)
+        if (mountedRef.current) {
+          setError(`Failed to cancel order: ${rpcError.message}`)
+          setCancelOrderLoading(prev => ({ ...prev, [orderId]: false }))
+        }
+        return
+      }
+
+      setSuccess('Order cancelled successfully')
+
+      // Reset form
+      setCancelOrderData(prev => ({
+        ...prev,
+        [orderId]: { reason: '' }
+      }))
+
+      // Close modal
+      setShowCancelOrderModal(prev => ({ ...prev, [orderId]: false }))
+
+      // Re-fetch orders to reflect backend changes
+      await fetchOrders()
+
+      setCancelOrderLoading(prev => ({ ...prev, [orderId]: false }))
+    } catch (err: any) {
+      console.error('Error in handleCancelOrder:', err)
+      setError(err.message || 'Failed to cancel order')
+      setCancelOrderLoading(prev => ({ ...prev, [orderId]: false }))
+    }
+  }
+
+  const handleGenerateInvoice = async (orderId: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to generate invoices')
+      return
+    }
+
+    setError(null)
+    setSuccess(null)
+    setGeneratingInvoice(prev => ({ ...prev, [orderId]: true }))
+
+    try {
+      // Call RPC to generate invoice
+      const { data, error: rpcError } = await supabase.rpc('generate_invoice_for_order', {
+        p_order_id: orderId
+      })
+
+      if (rpcError) {
+        console.error('Error generating invoice:', rpcError)
+        setError(`Failed to generate invoice: ${rpcError.message}`)
+        setGeneratingInvoice(prev => ({ ...prev, [orderId]: false }))
+        return
+      }
+
+      if (mountedRef.current) {
+        setSuccess('Invoice generated successfully')
+      }
+
+      // Re-fetch orders to get updated invoice_status and invoice_id
+      if (mountedRef.current) {
+        await fetchOrders()
+        // Fetch invoice info for the newly created invoice
+        if (data) {
+          await fetchInvoiceForOrder(orderId)
+        }
+      }
+    } catch (err: any) {
+      console.error('Error in handleGenerateInvoice:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to generate invoice')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setGeneratingInvoice(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
+
+  const fetchInvoiceForOrder = useCallback(async (orderId: string) => {
+    if (!supabase) return
+
+    try {
+      const { data, error } = await supabase
+        .from('invoices')
+        .select('id, invoice_number')
+        .eq('order_id', orderId)
+        .single()
+
+      if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
+        console.error('Error fetching invoice:', error)
+        return
+      }
+
+      if (data && mountedRef.current) {
+        setInvoices(prev => ({ ...prev, [orderId]: data }))
+      }
+    } catch (err: any) {
+      console.error('Error in fetchInvoiceForOrder:', err)
+    }
+  }, [supabase])
+
+  const handleDispatchOrder = async (orderId: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to dispatch orders')
+      return
+    }
+
+    setError(null)
+    setSuccess(null)
+
+    try {
+      // Get the order to check invoice and payment status
+      const order = orders.find(o => o.id === orderId)
+      if (!order) {
+        setError('Order not found')
+        return
+      }
+
+      // Dispatch gating: require invoice_status == 'invoiced' AND payment_status IN ('partial', 'paid')
+      const invoiceStatus = (order as any).invoice_status
+      const paymentStatus = (order as any).payment_status
+
+      if (invoiceStatus !== 'invoiced') {
+        setError('Generate invoice and record payment before dispatch.')
+        return
+      }
+
+      if (paymentStatus !== 'partial' && paymentStatus !== 'paid') {
+        setError('Generate invoice and record payment before dispatch.')
+        return
+      }
+
+      const orderItems = order.order_items || []
+      if (orderItems.length === 0) {
+        setError('Order has no items to dispatch')
+        return
+      }
+
+      // Build dispatch records for each order item
+      // Each dispatch record needs: order_id, inventory_item_id, quantity
+      const dispatchRecords = orderItems.map((item: any) => {
+        if (!item.inventory_item_id) {
+          throw new Error(`Order item ${item.id} is missing inventory_item_id`)
+        }
+        return {
+          order_id: orderId,
+          inventory_item_id: item.inventory_item_id,
+          quantity: item.quantity
+        }
+      })
+
+      // Insert dispatch records into order_dispatches
+      // Backend triggers will handle:
+      // - inventory_items.quantity deduction
+      // - orders.dispatched_quantity
+      // - orders.dispatch_status
+      const { error: dispatchError } = await supabase
+        .from('order_dispatches')
+        .insert(dispatchRecords)
+
+      if (dispatchError) {
+        console.error('Error creating order dispatches:', dispatchError)
+        setError(`Failed to create dispatch records: ${dispatchError.message}`)
+        return
+      }
+
+      if (mountedRef.current) {
+        setSuccess('Order dispatched successfully')
+      }
+
+      // Re-fetch orders, order_items, and inventory_items to reflect backend changes
+      if (mountedRef.current) {
+        await fetchInventoryItems()
+        await fetchOrders()
+      }
+    } catch (err: any) {
+      console.error('Error in handleDispatchOrder:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to dispatch order')
+      }
+    }
+  }
+
+  // Sign out handler
+  const handleSignOut = async () => {
+    await signOut()
+    router.push('/login')
+  }
+
+  // Toggle order expansion
+  const toggleOrderExpanded = (orderId: string) => {
+    setExpandedOrders(prev => ({ ...prev, [orderId]: !prev[orderId] }))
+  }
+
+  if (!isSupabaseConfigured()) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="text-red-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Required</h1>
+          <p className="text-gray-500 mb-6">Supabase is not configured. Please check your .env.local file.</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (authLoading || loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
+          <p className="text-gray-500">Loading orders...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (authError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="text-red-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Authentication Error</h1>
+          <p className="text-gray-500 mb-6">{authError}</p>
+          <button onClick={() => router.push('/login')} className="btn btn-primary w-full">Back to Login</button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!user || !canViewOrders) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+          <div className="w-16 h-16 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Ban className="text-yellow-600" size={32} />
+          </div>
+          <h1 className="text-xl font-bold text-gray-900 mb-2">Access Denied</h1>
+          <p className="text-gray-500 mb-6">You do not have permission to view orders.</p>
+          <button onClick={() => router.push('/dashboard')} className="btn btn-primary w-full">Back to Dashboard</button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <Sidebar userRole={profile?.role} />
+
+      <div className="md:ml-64 transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} />
+
+        <main className="p-6 md:p-8 w-full max-w-[1920px] mx-auto">
+          {/* Page Header */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+            <div>
+              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
+                <ShoppingCart className="text-primary-600" size={28} />
+                Orders Management
+              </h1>
+              <p className="text-gray-500 mt-1">
+                {canModifyOrders ? 'Create and manage your orders' : 'View order history (read-only)'}
+              </p>
+            </div>
+            <div className="flex gap-3">
+              {canModifyOrders && (
+                <button
+                  onClick={() => setShowCreateForm(!showCreateForm)}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${showCreateForm
+                    ? 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                    : 'bg-primary-600 text-white hover:bg-primary-700'
+                    }`}
+                >
+                  {showCreateForm ? (
+                    <>
+                      <X size={18} />
+                      Cancel
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={18} />
+                      Create New Order
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Status Messages */}
+          {error && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3">
+              <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
+              <div>
+                <p className="text-red-800 font-medium">Error</p>
+                <p className="text-red-600 text-sm">{error}</p>
+              </div>
+              <button onClick={() => setError(null)} className="ml-auto text-red-400 hover:text-red-600">
+                <X size={18} />
+              </button>
+            </div>
+          )}
+
+          {success && (
+            <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg flex items-start gap-3">
+              <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
+              <div>
+                <p className="text-green-800 font-medium">Success</p>
+                <p className="text-green-600 text-sm">{success}</p>
+              </div>
+              <button onClick={() => setSuccess(null)} className="ml-auto text-green-400 hover:text-green-600">
+                <X size={18} />
+              </button>
+            </div>
+          )}
+
+
+          {/* Create Order Form */}
+          {/* Create Order Form */}
+          {showCreateForm && canModifyOrders && (
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8 transition-all duration-300 animate-in fade-in slide-in-from-top-4">
+              <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+                <div>
+                  <h2 className="text-lg font-semibold text-gray-900">Create New Order</h2>
+                  <p className="text-sm text-gray-500">Enter customer details and add items to the order</p>
+                </div>
+                {/* Close button optional since we have Cancel at top */}
+              </div>
+
+              <div className="p-6 space-y-8">
+                {/* Customer & Pricing Section */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* Customer Selection */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <label className="text-sm font-medium text-gray-700">Customer Details *</label>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddCustomerModal(true)}
+                        className="text-sm text-primary-600 hover:text-primary-700 font-medium flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={16} />
+                        New Customer
+                      </button>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="relative">
+                        <select
+                          value={selectedCustomerId || ''}
+                          onChange={(e) => handleCustomerSelect(e.target.value)}
+                          className="w-full h-11 pl-3 pr-8 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm transition-shadow shadow-sm outline-none cursor-pointer"
+                        >
+                          <option value="">Select existing customer...</option>
+                          {filteredCustomers.map((customer) => (
+                            <option key={customer.id} value={customer.id}>
+                              {customer.name} {customer.phone ? `(${customer.phone})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Search Filter for Customers - Only show if many customers */}
+                      {customers.length > 5 && (
+                        <div className="relative">
+                          <input
+                            type="text"
+                            placeholder="Filter customers..."
+                            value={customerSearchFilter}
+                            onChange={(e) => setCustomerSearchFilter(e.target.value)}
+                            className="w-full h-9 px-3 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white transition-all outline-none"
+                          />
+                        </div>
+                      )}
+
+                      <div className="relative pt-2">
+                        <div className="absolute top-0 left-0 pl-1 flex items-center pointer-events-none">
+                          <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Or Guest</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={customerName}
+                          onChange={(e) => {
+                            setCustomerName(e.target.value)
+                            if (selectedCustomerId) {
+                              setSelectedCustomerId(null)
+                              setSelectedPriceListId(null)
+                            }
+                          }}
+                          placeholder="Enter guest customer name manually"
+                          className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {/* Selected Customer Info Card */}
+                    {selectedCustomerId && (() => {
+                      const selectedCustomer = customers.find(c => c.id === selectedCustomerId)
+                      if (selectedCustomer && (selectedCustomer.customer_level || selectedCustomer.default_price_list_id)) {
+                        return (
+                          <div className="mt-3 p-3 bg-blue-50/50 border border-blue-100 rounded-lg text-sm space-y-1 animate-in fade-in slide-in-from-top-1">
+                            {selectedCustomer.customer_level && (
+                              <div className="flex items-center gap-2 text-blue-900">
+                                <span className="font-semibold text-xs uppercase tracking-wider text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">Level</span>
+                                <span>{selectedCustomer.customer_level.toUpperCase()}</span>
+                              </div>
+                            )}
+                            {selectedCustomer.default_price_list_id && (
+                              <div className="flex items-center gap-2 text-blue-900">
+                                <span className="font-semibold text-xs uppercase tracking-wider text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">Price List</span>
+                                <span>{priceLists.find(pl => pl.id === selectedCustomer.default_price_list_id)?.name || 'Unknown'}</span>
+                              </div>
+                            )}
+                            <div className="text-xs text-blue-600/80 pt-1 flex items-center gap-1">
+                              <CheckCircle size={12} />
+                              Prices applied automatically
+                            </div>
+                          </div>
+                        )
+                      }
+                      return null
+                    })()}
+                  </div>
+
+                  {/* Universal Margin Selector (5%, 7%, 8%) */}
+                  <div className="space-y-4">
+                    <label className="text-sm font-medium text-gray-700">Margin Selection</label>
+                    <div className={`p-5 rounded-xl border space-y-3 h-full flex flex-col justify-center transition-colors ${(() => {
+                      const isMarginApplicable = newOrderItems.some(item => {
+                        const category = categories.find(c => c.id === item.category_id)
+                        if (!category) return false
+                        const name = category.name.toLowerCase()
+                        return name.includes('confectionery') || name.includes('vinsa')
+                      })
+                      return isMarginApplicable ? 'bg-gray-50 border-gray-200' : 'bg-gray-100 border-gray-200 opacity-75'
+                    })()
+                      }`}>
+                      {(() => {
+                        const isMarginApplicable = newOrderItems.some(item => {
+                          const category = categories.find(c => c.id === item.category_id)
+                          if (!category) return false
+                          const name = category.name.toLowerCase()
+                          return name.includes('confectionery') || name.includes('vinsa')
+                        })
+
+                        return (
+                          <>
+                            <div className={`flex gap-3 ${!isMarginApplicable ? 'opacity-50 pointer-events-none' : ''}`}>
+                              {[5, 7, 8].map((margin) => (
+                                <label
+                                  key={margin}
+                                  className={`flex-1 flex items-center justify-center gap-2 p-3 rounded-lg border-2 cursor-pointer transition-all ${selectedMargin === margin
+                                    ? 'border-primary-500 bg-primary-50 text-primary-700'
+                                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
+                                    }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name="margin"
+                                    value={margin}
+                                    checked={selectedMargin === margin}
+                                    onChange={() => setSelectedMargin(margin as 5 | 7 | 8)}
+                                    disabled={!isMarginApplicable}
+                                    className="sr-only"
+                                  />
+                                  <span className="text-lg font-bold">{margin}%</span>
+                                </label>
+                              ))}
+                            </div>
+                            <div className="min-h-[20px]">
+                              {isMarginApplicable ? (
+                                <p className="text-xs text-gray-500 animate-in fade-in">
+                                  Selected: <span className="font-medium text-gray-900">Universal Price List - {selectedMargin}%</span>
+                                </p>
+                              ) : (
+                                <p className="text-xs text-gray-500 italic flex items-center gap-1">
+                                  <Ban size={12} /> Margin selection applies only to Confectionery/Vinsa items. Default (5%) will be used.
+                                </p>
+                              )}
+                            </div>
+                          </>
+                        )
+                      })()}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-gray-100 my-6"></div>
+
+                {/* Order Items Section */}
+                <div className="space-y-5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-medium text-gray-900">Order Items</h3>
+                    <div className="text-xs font-medium text-blue-700 bg-blue-50 px-3 py-1 rounded-full border border-blue-100">
+                      {newOrderItems.length} {newOrderItems.length === 1 ? 'item' : 'items'}
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    {newOrderItems.map((item, index) => {
+                      // Logic for filtering
+                      const categoryProducts = item.category_id
+                        ? products.filter(p => p.category_id === item.category_id && p.is_active)
+                        : []
+                      const searchTerm = productSearchFilter[index] || ''
+                      const searchFilteredProducts = searchTerm
+                        ? categoryProducts.filter(p =>
+                          p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          p.sku.toLowerCase().includes(searchTerm.toLowerCase())
+                        )
+                        : categoryProducts
+
+                      // Check if category is Confectionery for subcategory chips
+                      const selectedCategory = item.category_id ? categories.find(c => c.id === item.category_id) : null
+                      const isConfectionery = selectedCategory?.name.toLowerCase().includes('confectionery') || false
+
+                      // Get available subcategories from products (filter out null values)
+                      const availableSubcategories = isConfectionery
+                        ? Array.from(new Set(searchFilteredProducts.map(p => getSubcategory(p.product_name, p.sku)).filter(s => s !== null))).sort() as string[]
+                        : []
+
+                      // Apply subcategory filter
+                      const currentSubcategory = selectedSubcategory[index] || 'All'
+                      const filteredProducts = (isConfectionery && currentSubcategory !== 'All')
+                        ? searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === currentSubcategory)
+                        : searchFilteredProducts
+
+                      const selectedProduct = item.product_id ? products.find(p => p.id === item.product_id) : null
+                      const stockQuantity = selectedProduct ? (inventoryBySku[selectedProduct.sku] ?? 0) : 0
+
+                      return (
+                        <div key={index} className="p-5 bg-white rounded-xl border border-gray-200 relative group transition-all hover:border-gray-300 shadow-sm hover:shadow-md">
+                          {newOrderItems.length > 1 && (
+                            <button
+                              onClick={() => {
+                                setNewOrderItems(newOrderItems.filter((_, i) => i !== index))
+                                setProductSearchFilter(prev => {
+                                  const updated = { ...prev }
+                                  delete updated[index]
+                                  return updated
+                                })
+                              }}
+                              className="absolute top-4 right-4 p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors opacity-100 md:opacity-0 group-hover:opacity-100 z-10"
+                              title="Remove Item"
+                            >
+                              <X size={18} />
+                            </button>
+                          )}
+
+                          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-end">
+                            {/* Category */}
+                            <div className="md:col-span-3 space-y-1.5">
+                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Category</label>
+                              <select
+                                value={item.category_id}
+                                onChange={(e) => {
+                                  const updated = [...newOrderItems]
+                                  updated[index].category_id = e.target.value
+                                  updated[index].product_id = ''
+                                  setNewOrderItems(updated)
+                                  setProductSearchFilter(prev => ({ ...prev, [index]: '' }))
+                                  setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
+                                }}
+                                className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer"
+                                required
+                              >
+                                <option value="">Select Category</option>
+                                {categories.map((cat) => (
+                                  <option key={cat.id} value={cat.id}>{cat.name}</option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {/* Subcategory Chips - Only show for Confectionery */}
+                            {isConfectionery && availableSubcategories.length > 0 && (
+                              <div className="md:col-span-9 space-y-1.5">
+                                <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Mini Category</label>
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
+                                      // Clear product selection when subcategory changes
+                                      const updated = [...newOrderItems]
+                                      updated[index].product_id = ''
+                                      setNewOrderItems(updated)
+                                    }}
+                                    className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === 'All'
+                                      ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                      : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
+                                      }`}
+                                  >
+                                    All ({searchFilteredProducts.length})
+                                  </button>
+                                  {['Candies', 'Toffees', 'Enrich', 'Lollipop', 'Eclairs', 'Jelly']
+                                    .filter(sub => availableSubcategories.includes(sub))
+                                    .map(sub => {
+                                      const count = searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === sub).length
+                                      return (
+                                        <button
+                                          key={sub}
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedSubcategory(prev => ({ ...prev, [index]: sub }))
+                                            // Clear product selection when subcategory changes
+                                            const updated = [...newOrderItems]
+                                            updated[index].product_id = ''
+                                            setNewOrderItems(updated)
+                                          }}
+                                          className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === sub
+                                            ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                            : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
+                                            }`}
+                                        >
+                                          {sub} ({count})
+                                        </button>
+                                      )
+                                    })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Product */}
+                            <div className="md:col-span-5 space-y-1.5">
+                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Product</label>
+                              <div className="space-y-2">
+                                {item.category_id && (
+                                  <div className="relative">
+                                    <input
+                                      type="text"
+                                      placeholder="Filter product..."
+                                      value={productSearchFilter[index] || ''}
+                                      onChange={(e) => setProductSearchFilter(prev => ({ ...prev, [index]: e.target.value }))}
+                                      className="w-full h-8 px-2 bg-gray-50 border-b border-gray-200 text-xs focus:ring-0 focus:border-primary-500 text-gray-700 rounded-t-lg outline-none"
+                                    />
+                                  </div>
+                                )}
+                                <select
+                                  value={item.product_id}
+                                  onChange={(e) => {
+                                    const updated = [...newOrderItems]
+                                    const product = products.find(p => p.id === e.target.value)
+                                    updated[index].product_id = e.target.value
+                                    updated[index].product_sku = product?.sku
+                                    updated[index].product_name = product?.product_name
+                                    setNewOrderItems(updated)
+                                  }}
+                                  className={`w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer ${item.category_id ? 'rounded-t-none mt-0 border-t-0' : ''}`}
+                                  required
+                                  disabled={!item.category_id}
+                                >
+                                  <option value="">Select Product</option>
+                                  {filteredProducts.map((p) => (
+                                    <option key={p.id} value={p.id}>{p.product_name} ({p.sku})</option>
+                                  ))}
+                                </select>
+                                {selectedProduct && (
+                                  <div className="text-xs flex items-center gap-1.5 pt-1">
+                                    <span className={`w-2 h-2 rounded-full ${stockQuantity > 0 ? 'bg-green-500' : 'bg-red-500'}`}></span>
+                                    <span className="text-gray-500">Available Stock:</span>
+                                    <span className="font-medium text-gray-900">{stockQuantity} units</span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* UOM */}
+                            <div className="md:col-span-2 space-y-1.5">
+                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">UOM</label>
+                              <div className="h-10 px-3 flex items-center bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-500 cursor-not-allowed font-medium shadow-sm">
+                                CARTON
+                              </div>
+                            </div>
+
+                            {/* Quantity */}
+                            <div className="md:col-span-2 space-y-1.5">
+                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Qty (Cartons)</label>
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={item.quantity}
+                                onChange={(e) => {
+                                  const updated = [...newOrderItems]
+                                  updated[index].quantity = parseFloat(e.target.value) || 0
+                                  setNewOrderItems(updated)
+                                }}
+                                className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm font-medium text-right shadow-sm outline-none"
+                                required
+                                disabled={!item.product_id}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  <button
+                    onClick={() => setNewOrderItems([...newOrderItems, { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])}
+                    className="w-full py-4 border-2 border-dashed border-gray-300 rounded-xl text-gray-500 font-medium hover:border-primary-500 hover:text-primary-600 hover:bg-primary-50/50 transition-all flex items-center justify-center gap-2 group"
+                  >
+                    <div className="p-1 bg-gray-200 rounded-full group-hover:bg-primary-100 transition-colors">
+                      <Plus size={16} />
+                    </div>
+                    Add Another Item
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-8 py-6 bg-gray-50 border-t border-gray-200 flex flex-col md:flex-row items-center justify-between gap-6">
+                <div className="text-xs text-gray-500 flex items-start gap-2 max-w-lg bg-blue-50/50 p-3 rounded-lg border border-blue-100">
+                  <div className="mt-0.5"><AlertCircle size={14} className="text-blue-500" /></div>
+                  <p>Prices are taxable (GST excluded). Final tax calculations will be applied during invoice generation. Please ensure all details are correct.</p>
+                </div>
+
+                <div className="flex gap-3 w-full md:w-auto">
+                  <button
+                    onClick={() => setShowCreateForm(false)}
+                    className="flex-1 md:flex-none px-6 py-2.5 border border-gray-300 shadow-sm text-gray-700 bg-white hover:bg-gray-50 font-medium rounded-lg transition-colors text-sm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      handleCreateOrder()
+                    }}
+                    className="flex-1 md:flex-none px-8 py-2.5 bg-primary-600 shadow-md text-white font-medium rounded-lg hover:bg-primary-700 transform hover:-translate-y-0.5 transition-all text-sm flex items-center justify-center gap-2"
+                  >
+                    <CheckCircle size={18} />
+                    Create Order
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Add Customer Modal */}
+          {showAddCustomerModal && (
+            <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                  <h3 className="text-lg font-semibold text-gray-900">Add New Customer</h3>
+                  <button onClick={() => setShowAddCustomerModal(false)} className="text-gray-400 hover:text-gray-500 transition-colors bg-white rounded-lg p-1 hover:bg-gray-100"><X size={20} /></button>
+                </div>
+
+                <div className="p-6 space-y-5">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700">Customer Name *</label>
+                    <input
+                      type="text"
+                      value={newCustomerData.name}
+                      onChange={(e) => setNewCustomerData({ ...newCustomerData, name: e.target.value })}
+                      placeholder="Enter customer name"
+                      className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
+                      required
+                      disabled={addingCustomer}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700">Phone (Optional)</label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={newCustomerData.phone}
+                        onChange={(e) => setNewCustomerData({ ...newCustomerData, phone: e.target.value })}
+                        placeholder="Enter phone number"
+                        className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
+                        disabled={addingCustomer}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700">Customer Level *</label>
+                    <select
+                      value={newCustomerData.customer_level}
+                      onChange={(e) => setNewCustomerData({ ...newCustomerData, customer_level: e.target.value })}
+                      className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none cursor-pointer"
+                      required
+                      disabled={addingCustomer}
+                    >
+                      <option value="">Select customer level...</option>
+                      <option value="cf">CF</option>
+                      <option value="ss">SS</option>
+                      <option value="dbr">DBR</option>
+                      <option value="retailer">Retailer</option>
+                    </select>
+                  </div>
+
+
+                </div>
+
+                <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex gap-3 justify-end">
+                  <button
+                    onClick={() => {
+                      setShowAddCustomerModal(false)
+                      setNewCustomerData({ name: '', phone: '', customer_level: '' })
+                      setError(null)
+                    }}
+                    className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 shadow-sm transition-colors"
+                    disabled={addingCustomer}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleAddCustomer}
+                    className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 shadow-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                    disabled={addingCustomer || !newCustomerData.name.trim() || !newCustomerData.customer_level}
+                  >
+                    {addingCustomer ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                        Adding...
+                      </>
+                    ) : (
+                      'Add Customer'
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Orders List Data Table */}
+          <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-gray-50">
+              <h2 className="font-semibold text-gray-900">Orders List</h2>
+              <div className="flex items-center gap-3">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                  <input
+                    type="text"
+                    placeholder="Search by customer name..."
+                    value={orderCustomerSearchFilter}
+                    onChange={(e) => setOrderCustomerSearchFilter(e.target.value)}
+                    className="w-64 h-9 pl-9 pr-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-600 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all outline-none"
+                  />
+                </div>
+                <span className="text-xs text-gray-500 bg-white px-2 py-1 rounded border border-gray-200">{filteredOrders.length} Records</span>
+              </div>
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <div className="p-12 text-center text-gray-500">
+                <ShoppingCart className="mx-auto text-gray-300 mb-3" size={48} />
+                <p>No orders found.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-gray-50/50 border-b border-gray-200 text-xs uppercase tracking-wider text-gray-500 font-semibold">
+                      <th className="px-6 py-4 w-10"></th>
+                      <th className="px-6 py-4">Order Details</th>
+                      <th className="px-6 py-4">Customer</th>
+                      <th className="px-6 py-4 text-center">Status</th>
+                      <th className="px-6 py-4 text-center">Payment</th>
+                      <th className="px-6 py-4 text-right">Total</th>
+                      <th className="px-6 py-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredOrders.map((order) => {
+                      const isExpanded = expandedOrders[order.id]
+                      const paidAmount = ((payments[order.id] || [])
+                        .filter(p => (p as any).status === 'completed' || !(p as any).status)
+                        .reduce((sum, p) => sum + p.amount, 0))
+
+                      const orderTotal = (order.total_amount !== undefined && order.total_amount !== null)
+                        ? order.total_amount
+                        : order.order_items.reduce((sum: number, item: any) => sum + (item.total_price || 0), 0)
+
+                      // Helper for status colors
+                      const getStatusColor = (status: string) => {
+                        const isDark = resolvedTheme === 'dark';
+
+                        switch (status) {
+                          case 'completed': case 'paid': case 'invoiced':
+                            return isDark ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200';
+                          case 'processing': case 'partial':
+                            return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200';
+                          case 'cancelled': case 'unpaid':
+                            return isDark ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200';
+                          case 'dispatched':
+                            return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200';
+                          default:
+                            return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-700 border-gray-200';
+                        }
+                      }
+
+                      return (
+                        <React.Fragment key={order.id}>
+                          <tr className={`hover:bg-gray-50 transition-colors cursor-pointer ${isExpanded ? 'bg-gray-50' : ''}`}
+                            onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}>
+                            <td className="px-6 py-4">
+                              <div className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}>
+                                <ChevronRight size={16} className="text-gray-400" />
+                              </div>
+                            </td>
+                            <td className="px-6 py-4">
+                              <div className="flex flex-col">
+                                <span className="font-medium text-gray-900 text-sm">{(order as any).order_number || order.id.slice(0, 8)}</span>
+                                <span className="text-xs text-gray-500">{new Date(order.created_at).toLocaleDateString()}</span>
+                              </div>
+                            </td>
+                            <td className="px-6 py-4">
+                              <div className="flex flex-col">
+                                <span className="font-medium text-gray-900 text-sm">{(order as any).customer_name || 'Guest'}</span>
+                                <span className="text-xs text-gray-500">{(order as any).customer_level_snapshot || '-'} {(order as any).customer_phone ? `\u2022 ${(order as any).customer_phone}` : ''}</span>
+                              </div>
+                            </td>
+                            <td className="px-6 py-4 text-center">
+                              <div className="flex flex-col gap-1 items-center">
+                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
+                                  {order.status}
+                                </span>
+                                {(order as any).dispatch_status === 'dispatched' && (
+                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${expandedOrders[order.id] ? '' : ''} ${resolvedTheme === 'dark'
+                                      ? 'bg-purple-600 text-white border-purple-600'
+                                      : 'bg-purple-100 text-purple-700 border-purple-200'
+                                    }`}>
+                                    Dispatched
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-6 py-4 text-center">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
+                                {(order as any).payment_status || 'UNPAID'}
+                              </span>
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <div className="flex flex-col">
+                                <span className="font-bold text-gray-900">{'\u20B9'}{orderTotal.toFixed(2)}</span>
+                                {paidAmount > 0 && (
+                                  <span className="text-xs text-green-600 font-medium">Paid: {'\u20B9'}{paidAmount.toFixed(2)}</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <div className="flex justify-end items-center gap-2">
+                                {(order as any).invoice_status === 'invoiced' ? (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      router.push(`/orders/${order.id}/invoice`)
+                                    }}
+                                    className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors tooltip-trigger"
+                                    title="View Invoice"
+                                  >
+                                    <FileText size={18} />
+                                  </button>
+                                ) : (
+                                  canModifyOrders && order.status !== 'cancelled' && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        handleGenerateInvoice(order.id)
+                                      }}
+                                      disabled={generatingInvoice[order.id]}
+                                      className="p-2 text-gray-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+                                      title="Generate Invoice"
+                                    >
+                                      {generatingInvoice[order.id] ? <div className="w-4 h-4 border-2 border-gray-300 border-t-gray-500 rounded-full animate-spin"></div> : <FilePlus size={18} />}
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* EXPANDED DETAILS ROW */}
+                          {isExpanded && (
+                            <tr className="bg-gray-50/50">
+                              <td colSpan={7} className="px-6 py-6 border-t border-gray-100 shadow-inner">
+                                <div className="space-y-6 pl-10">
+                                  {/* Management Actions Bar */}
+                                  <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                                    <div className="flex items-center gap-3">
+                                      <h4 className="text-sm font-bold uppercase text-gray-500">Quick Actions</h4>
+                                      <div className="h-4 w-px bg-gray-300"></div>
+                                      {/* Status & Invoice Info */}
+                                      <div className="flex gap-4 text-sm">
+                                        {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
+                                          <div className="flex items-center gap-1.5 text-green-700 bg-green-50 px-2 py-1 rounded border border-green-100">
+                                            <FileText size={14} />
+                                            <span className="font-medium">Invoice: {invoices[order.id].invoice_number}</span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                      {/* Dispatch Action */}
+                                      {canModifyOrders && (order as any).dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
+                                        const invoiceStatus = (order as any).invoice_status
+                                        const paymentStatus = (order as any).payment_status
+                                        const canDispatch = invoiceStatus === 'invoiced' && (paymentStatus === 'partial' || paymentStatus === 'paid')
+
+                                        return (
+                                          <button
+                                            className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors ${canDispatch
+                                              ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-sm'
+                                              : 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                                              }`}
+                                            onClick={() => handleDispatchOrder(order.id)}
+                                            disabled={!canDispatch}
+                                            title={canDispatch ? 'Dispatch this order' : 'Invoice and Payment required to dispatch'}
+                                          >
+                                            <Truck size={16} />
+                                            Dispatch Order
+                                          </button>
+                                        )
+                                      })()}
+
+                                      {/* Reverse Dispatch */}
+                                      {canModifyOrders && (order as any).dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
+                                        <button
+                                          onClick={() => handleOpenReverseDispatchModal(order.id)}
+                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
+                                        >
+                                          <RotateCcw size={16} /> Reverse Dispatch
+                                        </button>
+                                      )}
+
+                                      {/* Cancel Action */}
+                                      {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (order as any).dispatch_status === 'not_dispatched' && (
+                                        <button
+                                          onClick={() => {
+                                            setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
+                                            setCancelOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
+                                          }}
+                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 hover:border-red-300 shadow-sm transition-colors"
+                                        >
+                                          Cancel Order
+                                        </button>
+                                      )}
+
+                                      {/* Delete Order - Superadmin Only */}
+                                      {isSuperadmin && (
+                                        <button
+                                          onClick={() => {
+                                            setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
+                                            setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
+                                          }}
+                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-600 text-white border border-red-600 rounded-lg hover:bg-red-700 shadow-sm transition-colors"
+                                        >
+                                          <Trash2 size={16} />
+                                          Delete Order
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
+                                    {/* Order Items Section */}
+                                    <div className="space-y-4">
+                                      <div className="flex items-center justify-between">
+                                        <h3 className="font-semibold text-gray-900 flex items-center gap-2">
+                                          <Package size={18} className="text-gray-400" />
+                                          Order Items
+                                        </h3>
+                                        {canModifyOrders && order.status !== 'cancelled' && (
+                                          <button
+                                            onClick={() => {
+                                              setShowAddItemForm(prev => ({ ...prev, [order.id]: !prev[order.id] }))
+                                              setAddItemData(prev => ({
+                                                ...prev,
+                                                [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+                                              }))
+                                            }}
+                                            className="text-sm font-medium text-primary-600 hover:text-primary-700"
+                                          >
+                                            {showAddItemForm[order.id] ? 'Cancel Adding' : '+ Add Item'}
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {/* Add Item Form (Inline) - Uses v_order_priceable_products view */}
+                                      {showAddItemForm[order.id] && (
+                                        <div className="bg-gray-50/80 border border-gray-200 rounded-lg p-5 mb-4 shadow-inner relative animate-in fade-in slide-in-from-top-2">
+                                          <div className="absolute left-0 top-4 bottom-4 w-1 bg-primary-500 rounded-r"></div>
+
+                                          <div className="pl-3">
+                                            {(() => {
+                                              // Fetch priceable products when form opens (if not already loaded)
+                                              const orderProducts = priceableProducts[order.id] || []
+                                              const isLoadingProducts = loadingPriceableProducts[order.id]
+
+                                              // Trigger fetch if not loaded
+                                              if (!orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
+                                                fetchPriceableProducts(order.id)
+                                              }
+
+                                              const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+
+                                              // Group products by category from the priceable products view
+                                              const categoryGroups = orderProducts.reduce((acc, p) => {
+                                                if (!acc[p.category_name]) {
+                                                  acc[p.category_name] = []
+                                                }
+                                                acc[p.category_name].push(p)
+                                                return acc
+                                              }, {} as Record<string, typeof orderProducts>)
+
+                                              const categoryNames = Object.keys(categoryGroups).sort()
+
+                                              // Get products for selected category
+                                              const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
+
+                                              // Filter products by search term
+                                              const searchTerm = addItemProductSearch[order.id] || ''
+                                              const filteredProducts = searchTerm
+                                                ? categoryProducts.filter(p => p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
+                                                : categoryProducts
+
+                                              // Get selected product (using SKU as ID)
+                                              const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
+
+                                              // Get available UOMs for selected product from view (or fallback)
+                                              const availableUoms = selectedProduct
+                                                ? [selectedProduct.price_uom]
+                                                : ['CARTON', 'JAR', 'PCS']
+
+                                              // Check if loading
+                                              if (isLoadingProducts) {
+                                                return (
+                                                  <div className="flex items-center justify-center py-8 text-gray-500">
+                                                    <div className="w-5 h-5 border-2 border-gray-300 border-t-primary-500 rounded-full animate-spin mr-3"></div>
+                                                    Loading available products...
+                                                  </div>
+                                                )
+                                              }
+
+                                              // Check if no products available
+                                              if (orderProducts.length === 0 && priceableProducts[order.id]) {
+                                                return (
+                                                  <div className="text-center py-8 text-gray-500">
+                                                    <Package size={32} className="mx-auto mb-2 opacity-50" />
+                                                    <p className="text-sm">No priceable products available for this order.</p>
+                                                    <p className="text-xs mt-1">Check that the order's price list has products configured.</p>
+                                                  </div>
+                                                )
+                                              }
+
+                                              return (
+                                                <div className="space-y-4">
+                                                  {/* Margin Selector for existing orders (Confectionery/Vinsa only) */}
+                                                  {(() => {
+                                                    const hasMarginItems = order.order_items?.some((item: any) => {
+                                                      const cat = item.category_name?.toLowerCase() || ''
+                                                      return cat.includes('confectionery') || cat.includes('vinsa')
+                                                    }) || categoryNames.some(c => c.toLowerCase().includes('confectionery') || c.toLowerCase().includes('vinsa'))
+
+                                                    if (!hasMarginItems) return null
+
+                                                    return (
+                                                      <div className="flex items-center gap-2 p-3 bg-blue-50 rounded-lg border border-blue-100">
+                                                        <span className="text-xs font-medium text-blue-700">Margin:</span>
+                                                        <div className="flex gap-1">
+                                                          {[5, 7, 8].map((margin) => (
+                                                            <button
+                                                              key={margin}
+                                                              onClick={async () => {
+                                                                const success = await setOrderMargin(order.id, margin as 5 | 7 | 8)
+                                                                if (success) {
+                                                                  // Update the local margin state immediately for UI feedback
+                                                                  setOrderMargins(prev => ({ ...prev, [order.id]: margin as 5 | 7 | 8 }))
+                                                                  setSuccess(`Margin updated to ${margin}%`)
+                                                                  await fetchOrders()
+                                                                }
+                                                              }}
+                                                              className={`px-3 py-1 text-xs font-bold rounded transition-all ${(orderMargins[order.id] || (order as any).margin_percent || 5) === margin ? 'bg-blue-600 text-white' : 'bg-white text-blue-600 border border-blue-200 hover:bg-blue-50'
+                                                                }`}
+                                                            >
+                                                              {margin}%
+                                                            </button>
+                                                          ))}
+                                                        </div>
+                                                        <span className="text-[10px] text-blue-600 ml-2">Click to change order's pricing tier</span>
+                                                      </div>
+                                                    )
+                                                  })()}
+
+                                                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                                                    {/* Category (from priceable products view) */}
+                                                    <div className="md:col-span-3 space-y-1.5">
+                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Category</label>
+                                                      <select
+                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none"
+                                                        value={itemData.category_id || ''}
+                                                        onChange={(e) => {
+                                                          setAddItemData(prev => ({ ...prev, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))
+                                                          setAddItemProductSearch(prev => ({ ...prev, [order.id]: '' }))
+                                                        }}
+                                                      >
+                                                        <option value="">Select Category...</option>
+                                                        {categoryNames.map(catName => <option key={catName} value={catName}>{catName}</option>)}
+                                                      </select>
+                                                    </div>
+
+                                                    {/* Product (from priceable products view) */}
+                                                    <div className="md:col-span-4 space-y-1.5">
+                                                      <div className="flex justify-between items-end">
+                                                        <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Product</label>
+                                                        {itemData.category_id && (
+                                                          <input
+                                                            type="text"
+                                                            className="w-24 h-5 text-[10px] rounded border-gray-200 bg-white px-2 focus:ring-1 focus:ring-primary-500 focus:border-primary-500 transition-all placeholder:text-gray-400"
+                                                            placeholder="Filter..."
+                                                            value={addItemProductSearch[order.id] || ''}
+                                                            onChange={e => setAddItemProductSearch(prev => ({ ...prev, [order.id]: e.target.value }))}
+                                                          />
+                                                        )}
+                                                      </div>
+                                                      <select
+                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none disabled:bg-gray-100 disabled:text-gray-400"
+                                                        value={itemData.product_id || ''}
+                                                        onChange={e => {
+                                                          const selectedSku = e.target.value
+                                                          const product = orderProducts.find(p => p.sku === selectedSku)
+                                                          setAddItemData(prev => ({
+                                                            ...prev,
+                                                            [order.id]: {
+                                                              ...prev[order.id],
+                                                              product_id: selectedSku,
+                                                              order_uom: product?.price_uom || 'CARTON'
+                                                            }
+                                                          }))
+                                                        }}
+                                                        disabled={!itemData.category_id}
+                                                      >
+                                                        <option value="">Select Product...</option>
+                                                        {filteredProducts.map(p => <option key={p.sku} value={p.sku}>{p.product_name} ({p.sku})</option>)}
+                                                      </select>
+                                                      {selectedProduct && (
+                                                        <div className="flex items-center gap-2 mt-1 animate-in fade-in">
+                                                          <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
+                                                          <span className="text-[10px] font-medium text-green-600">Pricing verified for {selectedProduct.price_uom}</span>
+                                                        </div>
+                                                      )}
+                                                    </div>
+
+                                                    {/* UOM (from priceable products view) */}
+                                                    <div className="md:col-span-2 space-y-1.5">
+                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">UOM</label>
+                                                      <select
+                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none disabled:bg-gray-100"
+                                                        value={itemData.order_uom || 'CARTON'}
+                                                        onChange={(e) => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], order_uom: e.target.value } }))}
+                                                        disabled={!selectedProduct}
+                                                      >
+                                                        {availableUoms.map(uom => (
+                                                          <option key={uom} value={uom}>{uom}</option>
+                                                        ))}
+                                                      </select>
+                                                    </div>
+
+                                                    {/* Quantity */}
+                                                    <div className="md:col-span-1 space-y-1.5">
+                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Qty</label>
+                                                      <input
+                                                        type="number"
+                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all shadow-sm outline-none text-right px-3"
+                                                        value={itemData.quantity}
+                                                        onChange={e => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], quantity: parseFloat(e.target.value) || 0 } }))}
+                                                      />
+                                                    </div>
+
+                                                    {/* Add Button */}
+                                                    <div className="md:col-span-2 flex items-end pt-6">
+                                                      <button
+                                                        onClick={() => handleAddOrderItem(order.id)}
+                                                        disabled={addingItem[order.id] || !itemData.product_id}
+                                                        className="w-full h-10 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed"
+                                                      >
+                                                        {addingItem[order.id] ? (
+                                                          <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                                        ) : (
+                                                          <>
+                                                            <Plus size={16} />
+                                                            <span>Add</span>
+                                                          </>
+                                                        )}
+                                                      </button>
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              )
+                                            })()}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {/* Items Table */}
+                                      <div className="border border-gray-200 rounded-lg overflow-hidden">
+                                        <table className="w-full text-sm text-left">
+                                          <thead className="bg-gray-50 text-xs text-gray-500 uppercase">
+                                            <tr>
+                                              <th className="px-4 py-3">Product</th>
+                                              <th className="px-4 py-3 text-right">Qty (Ctns)</th>
+                                              <th className="px-4 py-3 text-right">Price/Ctn</th>
+                                              <th className="px-4 py-3 text-right">Total</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-gray-100 bg-white">
+                                            {order.order_items.map((item: any) => {
+                                              const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
+                                              const productName = inventoryItem?.product_name || 'Item'
+                                              const productSku = inventoryItem?.sku || '-'
+                                              return (
+                                                <tr key={item.id}>
+                                                  <td className="px-4 py-3">
+                                                    <div className="font-medium text-gray-900">{productName}</div>
+                                                    <div className="text-xs text-gray-500">{productSku}</div>
+                                                  </td>
+                                                  <td className="px-4 py-3 text-right">{item.quantity}</td>
+                                                  <td className="px-4 py-3 text-right">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
+                                                  <td className="px-4 py-3 text-right font-medium">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
+                                                </tr>
+                                              )
+                                            })}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    </div>
+
+                                    {/* Payments Section */}
+                                    <div className="space-y-4">
+                                      <div className="flex items-center justify-between">
+                                        <h3 className="font-semibold text-gray-900 flex items-center gap-2">
+                                          <CreditCard size={18} className="text-gray-400" />
+                                          Payment History
+                                        </h3>
+                                        <div className="text-sm font-medium text-gray-900">
+                                          Paid: <span className="text-green-600">{'\u20B9'}{paidAmount.toFixed(2)}</span>
+                                          <span className="text-gray-300 mx-2">|</span>
+                                          Due: <span className="text-red-600">{'\u20B9'}{Math.max(0, orderTotal - paidAmount).toFixed(2)}</span>
+                                        </div>
+                                      </div>
+
+                                      <div className="bg-white border border-gray-200 rounded-lg p-4">
+                                        {/* Payment Form */}
+                                        {Math.max(0, orderTotal - paidAmount) > 1 && canModifyOrders && order.status !== 'cancelled' && (
+                                          <div className="mb-4 pb-4 border-b border-gray-100">
+                                            <h4 className="text-xs font-bold text-gray-500 uppercase mb-3">Record Payment</h4>
+                                            <div className="flex gap-2">
+                                              <input
+                                                type="number"
+                                                placeholder="Amount"
+                                                className="flex-1 h-9 rounded border-gray-300 text-sm px-2 border"
+                                                value={paymentFormData[order.id]?.amount || ''}
+                                                onChange={e => setPaymentFormData(prev => ({
+                                                  ...prev,
+                                                  [order.id]: {
+                                                    amount: parseFloat(e.target.value) || 0,
+                                                    payment_mode: prev[order.id]?.payment_mode || 'cash',
+                                                    reference_note: prev[order.id]?.reference_note || ''
+                                                  }
+                                                }))}
+                                              />
+                                              <select
+                                                className="flex-1 h-9 rounded border-gray-300 text-sm border"
+                                                value={paymentFormData[order.id]?.payment_mode || 'cash'}
+                                                onChange={e => setPaymentFormData(prev => ({
+                                                  ...prev,
+                                                  [order.id]: {
+                                                    amount: prev[order.id]?.amount || 0,
+                                                    payment_mode: e.target.value,
+                                                    reference_note: prev[order.id]?.reference_note || ''
+                                                  }
+                                                }))}
+                                              >
+                                                <option value="cash">Cash</option>
+                                                <option value="upi">UPI</option>
+                                                <option value="bank_transfer">Bank Transfer</option>
+                                                <option value="cheque">Cheque</option>
+                                              </select>
+                                              <input
+                                                type="text"
+                                                placeholder="Reference / Note"
+                                                className="flex-1 h-9 rounded border-gray-300 text-sm px-2 border"
+                                                value={paymentFormData[order.id]?.reference_note || ''}
+                                                onChange={e => setPaymentFormData(prev => ({
+                                                  ...prev,
+                                                  [order.id]: {
+                                                    amount: prev[order.id]?.amount || 0,
+                                                    payment_mode: prev[order.id]?.payment_mode || 'cash',
+                                                    reference_note: e.target.value
+                                                  }
+                                                }))}
+                                              />
+                                              <button
+                                                onClick={() => handleAddPayment(order.id)}
+                                                className="px-4 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 shadow-sm"
+                                              >
+                                                Record
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {/* History List */}
+                                        <div className="space-y-2">
+                                          {payments[order.id]?.length > 0 ? (
+                                            payments[order.id].map(payment => (
+                                              <div key={payment.id} className="flex justify-between items-center text-sm p-2 bg-gray-50 rounded border border-gray-100">
+                                                <div className="flex gap-2 items-center">
+                                                  <div className="w-2 h-2 rounded-full bg-green-500"></div>
+                                                  <span className="font-medium text-gray-700 capitalize">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
+                                                  <span className="text-gray-400 text-xs">{new Date(payment.created_at).toLocaleDateString()}</span>
+                                                </div>
+                                                <div className="font-bold text-gray-900">{'\u20B9'}{payment.amount.toFixed(2)}</div>
+                                              </div>
+                                            ))
+                                          ) : (
+                                            <div className="text-center text-gray-400 text-xs italic py-2">No payments recorded</div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Modals Section */}
+          {orders.map(order => (
+            <React.Fragment key={`modals-${order.id}`}>
+              {/* Cancel Order Modal */}
+              {showCancelOrderModal[order.id] && (
+                <div style={{
+                  position: 'fixed',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 1000
+                }}>
+                  <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                    <h2 className="text-xl font-bold mb-4 text-gray-900">Cancel Order</h2>
+
+                    <div className="mb-4 text-sm text-gray-600">
+                      <strong>Order ID:</strong> {order.id.substring(0, 8)}...
+                    </div>
+
+                    <div className="mb-4">
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Cancel Reason *</label>
+                      <textarea
+                        value={cancelOrderData[order.id]?.reason || ''}
+                        onChange={(e) => {
+                          setCancelOrderData(prev => ({
+                            ...prev,
+                            [order.id]: {
+                              reason: e.target.value
+                            }
+                          }))
+                        }}
+                        placeholder="Enter reason for cancelling this order"
+                        required
+                        rows={4}
+                        className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-3 mt-6">
+                      <button
+                        className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
+                        onClick={() => {
+                          setShowCancelOrderModal(prev => ({ ...prev, [order.id]: false }))
+                          setCancelOrderData(prev => ({
+                            ...prev,
+                            [order.id]: { reason: '' }
+                          }))
+                        }}
+                        disabled={cancelOrderLoading[order.id]}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50"
+                        onClick={() => handleCancelOrder(
+                          order.id,
+                          cancelOrderData[order.id]?.reason || ''
+                        )}
+                        disabled={cancelOrderLoading[order.id] || !cancelOrderData[order.id]?.reason.trim()}
+                      >
+                        {cancelOrderLoading[order.id] ? 'Cancelling...' : 'Confirm Cancel'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Delete Order Modal - Superadmin Only */}
+              {showDeleteOrderModal[order.id] && isSuperadmin && (
+                <div style={{
+                  position: 'fixed',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  backgroundColor: 'rgba(0, 0, 0, 0.6)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 1000
+                }}>
+                  <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                    <div className="flex items-center gap-3 mb-4">
+                      <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
+                        <Trash2 className="text-red-600" size={20} />
+                      </div>
+                      <h2 className="text-xl font-bold text-gray-900">Delete Order</h2>
+                    </div>
+
+                    <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                      <p className="text-sm text-red-800 font-medium">⚠️ Warning: This action cannot be undone!</p>
+                      <p className="text-xs text-red-600 mt-1">This will permanently delete the order and all associated items, payments, and dispatches from the database.</p>
+                    </div>
+
+                    <div className="mb-4 text-sm text-gray-600 flex flex-col gap-1">
+                      <div><strong>Order ID:</strong> {order.id.substring(0, 8)}...</div>
+                      <div><strong>Customer:</strong> {(order as any).customer_name || 'N/A'}</div>
+                      <div><strong>Items:</strong> {order.order_items?.length || 0}</div>
+                    </div>
+
+                    <div className="mb-4">
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Deletion *</label>
+                      <textarea
+                        value={deleteOrderData[order.id]?.reason || ''}
+                        onChange={(e) => {
+                          setDeleteOrderData(prev => ({
+                            ...prev,
+                            [order.id]: {
+                              reason: e.target.value
+                            }
+                          }))
+                        }}
+                        placeholder="Enter detailed reason for deleting this order (required)"
+                        required
+                        rows={4}
+                        className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-3 mt-6">
+                      <button
+                        className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
+                        onClick={() => {
+                          setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: false }))
+                          setDeleteOrderData(prev => ({
+                            ...prev,
+                            [order.id]: { reason: '' }
+                          }))
+                        }}
+                        disabled={deleteOrderLoading[order.id]}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50 flex items-center gap-2"
+                        onClick={() => handleDeleteOrder(
+                          order.id,
+                          deleteOrderData[order.id]?.reason || ''
+                        )}
+                        disabled={deleteOrderLoading[order.id] || !deleteOrderData[order.id]?.reason.trim()}
+                      >
+                        {deleteOrderLoading[order.id] ? (
+                          <>
+                            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                            Deleting...
+                          </>
+                        ) : (
+                          <>
+                            <Trash2 size={16} />
+                            Permanently Delete
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Reverse Dispatch Modal */}
+              {showReverseDispatchModal[order.id] && (
+                <div style={{
+                  position: 'fixed',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 1000
+                }}>
+                  <div className="bg-white p-6 rounded-lg max-w-[600px] w-[90%] maxHeight-[80vh] overflow-auto shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                    <h2 className="text-xl font-bold mb-4 text-gray-900">Reverse Dispatch</h2>
+
+                    {dispatches[order.id] ? (
+                      dispatches[order.id].length > 0 ? (
+                        (() => {
+                          const nonReversedDispatches = dispatches[order.id].filter(d => !d.is_reversed)
+                          return nonReversedDispatches.length > 0 ? (
+                            <div>
+                              <h3 className="font-semibold text-gray-700 mb-3">Dispatch Records:</h3>
+                              <div className="border rounded-lg overflow-hidden mb-5">
+                                <table className="w-full text-sm text-left">
+                                  <thead className="bg-gray-50 text-gray-500">
+                                    <tr>
+                                      <th className="px-3 py-2">ID</th>
+                                      <th className="px-3 py-2">Product</th>
+                                      <th className="px-3 py-2">Qty</th>
+                                      <th className="px-3 py-2">Action</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-gray-100">
+                                    {dispatches[order.id].map((dispatch) => (
+                                      !dispatch.is_reversed && (
+                                        <tr key={dispatch.id} className={reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'bg-blue-50' : ''}>
+                                          <td className="px-3 py-2 text-gray-600 font-mono text-xs">{dispatch.id.substring(0, 8)}...</td>
+                                          <td className="px-3 py-2 text-gray-900">{inventoryItemsMap[dispatch.inventory_item_id] || dispatch.inventory_item_id.substring(0, 8)}</td>
+                                          <td className="px-3 py-2 text-gray-900">{dispatch.quantity}</td>
+                                          <td className="px-3 py-2">
+                                            <button
+                                              className={`px-2 py-1 rounded text-xs font-medium border transition-colors ${reverseDispatchData[order.id]?.dispatchId === dispatch.id
+                                                ? 'bg-blue-600 text-white border-blue-600'
+                                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                                                }`}
+                                              onClick={() => {
+                                                setReverseDispatchData(prev => ({
+                                                  ...prev,
+                                                  [order.id]: {
+                                                    dispatchId: dispatch.id,
+                                                    reason: prev[order.id]?.reason || ''
+                                                  }
+                                                }))
+                                              }}
+                                            >
+                                              {reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'Selected' : 'Select'}
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      )
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {reverseDispatchData[order.id]?.dispatchId && (
+                                <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
+                                  <div className="mb-3">
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Reversal *</label>
+                                    <textarea
+                                      value={reverseDispatchData[order.id]?.reason || ''}
+                                      onChange={(e) => {
+                                        setReverseDispatchData(prev => ({
+                                          ...prev,
+                                          [order.id]: {
+                                            ...prev[order.id],
+                                            reason: e.target.value
+                                          }
+                                        }))
+                                      }}
+                                      placeholder="Enter reason for reversing this dispatch"
+                                      required
+                                      rows={2}
+                                      className="w-full p-2 border border-gray-300 rounded-sm text-sm"
+                                    />
+                                  </div>
+                                  <div className="flex gap-2">
+                                    <button
+                                      className="flex-1 bg-primary-600 text-white py-2 rounded text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
+                                      onClick={() => handleReverseDispatch(
+                                        order.id,
+                                        reverseDispatchData[order.id].dispatchId,
+                                        reverseDispatchData[order.id].reason
+                                      )}
+                                      disabled={reverseDispatchLoading[order.id] || !reverseDispatchData[order.id]?.reason.trim()}
+                                    >
+                                      {reverseDispatchLoading[order.id] ? 'Reversing...' : 'Confirm Reversal'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {!reverseDispatchData[order.id]?.dispatchId && (
+                                <p className="text-gray-500 text-sm italic">
+                                  Select a dispatch record above to reverse it.
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-center py-4">
+                              <p className="text-gray-500 italic mb-4">All dispatches for this order have already been reversed.</p>
+                              <button
+                                className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
+                                onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
+                              >
+                                Close
+                              </button>
+                            </div>
+                          )
+                        })()
+                      ) : (
+                        <div className="text-center py-4">
+                          <p className="text-gray-500 italic mb-4">No dispatch records found for this order.</p>
+                          <button
+                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
+                            onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
+                          >
+                            Close
+                          </button>
+                        </div>
+                      )
+                    ) : (
+                      <div className="p-4 flex justify-center">
+                        <div className="w-6 h-6 border-2 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
+                      </div>
+                    )}
+
+                    <button
+                      onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
+                      className="absolute top-4 right-4 text-gray-400 hover:text-gray-600"
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </React.Fragment>
+          ))}
+        </main>
+      </div>
+    </div>
+  )
+}
