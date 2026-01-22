@@ -1231,6 +1231,12 @@ export default function OrdersPage() {
   )
 
   // Handle delete order (superadmin only)
+  // When an invoice has been generated, deleting the order requires:
+  // 1. Delete invoice_items (references order_items via FK)
+  // 2. Delete invoices (references order via FK)
+  // 3. Delete order_items
+  // 4. Delete payments, dispatches
+  // 5. Delete the order
   const handleDeleteOrder = async (orderId: string, reason: string) => {
     if (!supabase || !isSuperadmin) {
       setError('Only superadmins can delete orders')
@@ -1246,7 +1252,47 @@ export default function OrdersPage() {
     setError(null)
 
     try {
-      // First, delete all order items associated with this order
+      // Step 1: Check if this order has an invoice
+      const { data: orderInvoices, error: invoiceFetchError } = await supabase
+        .from('invoices')
+        .select('id, invoice_number')
+        .eq('order_id', orderId)
+
+      if (invoiceFetchError && !invoiceFetchError.message.includes('does not exist')) {
+        console.warn('Warning fetching invoices:', invoiceFetchError)
+      }
+
+      // If the order has an invoice, stop and show a user-friendly message
+      // Industry best practice: Don't allow deleting orders with invoices directly
+      // User must delete the invoice first from the Reports page
+      if (orderInvoices && orderInvoices.length > 0) {
+        const invoiceNumbers = orderInvoices.map(inv => inv.invoice_number).join(', ')
+        setError(
+          `⚠️ This order has an associated invoice (${invoiceNumbers}) and cannot be deleted directly.\n\n` +
+          `To delete this order, please follow these steps:\n` +
+          `1. Go to Reports → Invoice Management\n` +
+          `2. Search for invoice "${invoiceNumbers}"\n` +
+          `3. Delete the invoice first\n` +
+          `4. Return here to delete the order\n\n` +
+          `This ensures proper accounting records are maintained.`
+        )
+        setShowDeleteOrderModal(prev => ({ ...prev, [orderId]: false }))
+        return
+      }
+
+      // Step 2: No invoice exists, proceed with normal deletion
+      // Check if invoice_id reference exists on the order (belt and suspenders check)
+      const { error: orderClearError } = await supabase
+        .from('orders')
+        .update({ invoice_id: null, invoice_status: 'pending' })
+        .eq('id', orderId)
+
+      if (orderClearError && !orderClearError.message.includes('does not exist') && !orderClearError.message.includes('column')) {
+        console.warn('Warning clearing invoice reference:', orderClearError)
+      }
+
+
+      // Step 3: Delete all order items associated with this order
       const { error: itemsDeleteError } = await supabase
         .from('order_items')
         .delete()
@@ -1258,7 +1304,7 @@ export default function OrdersPage() {
         return
       }
 
-      // Delete any payments associated with this order
+      // Step 4: Delete any payments associated with this order
       const { error: paymentsDeleteError } = await supabase
         .from('order_payments')
         .delete()
@@ -1269,7 +1315,7 @@ export default function OrdersPage() {
         console.warn('Warning deleting payments:', paymentsDeleteError)
       }
 
-      // Delete any dispatches associated with this order
+      // Step 5: Delete any dispatches associated with this order
       const { error: dispatchDeleteError } = await supabase
         .from('dispatches')
         .delete()
@@ -1280,7 +1326,18 @@ export default function OrdersPage() {
         console.warn('Warning deleting dispatches:', dispatchDeleteError)
       }
 
-      // Now delete the order itself
+      // Step 6: Delete any order_dispatches associated with this order
+      const { error: orderDispatchDeleteError } = await supabase
+        .from('order_dispatches')
+        .delete()
+        .eq('order_id', orderId)
+
+      // Ignore order_dispatch deletion errors
+      if (orderDispatchDeleteError && !orderDispatchDeleteError.message.includes('does not exist')) {
+        console.warn('Warning deleting order_dispatches:', orderDispatchDeleteError)
+      }
+
+      // Step 7: Finally delete the order itself
       const { error: orderDeleteError } = await supabase
         .from('orders')
         .delete()
@@ -2467,8 +2524,8 @@ export default function OrdersPage() {
                                 </span>
                                 {(order as any).dispatch_status === 'dispatched' && (
                                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${expandedOrders[order.id] ? '' : ''} ${resolvedTheme === 'dark'
-                                      ? 'bg-purple-600 text-white border-purple-600'
-                                      : 'bg-purple-100 text-purple-700 border-purple-200'
+                                    ? 'bg-purple-600 text-white border-purple-600'
+                                    : 'bg-purple-100 text-purple-700 border-purple-200'
                                     }`}>
                                     Dispatched
                                   </span>
