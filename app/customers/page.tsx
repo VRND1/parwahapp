@@ -74,6 +74,7 @@ interface Customer {
   status: string
   customer_level?: string | null
   default_price_list_id?: string | null
+  gstin?: string | null
   created_at?: string
   updated_at?: string
 }
@@ -91,6 +92,10 @@ const CUSTOMER_LEVELS = [
   { value: 'dbr', label: 'DBR', fullLabel: 'DBR (Distributor)' },
   { value: 'retailer', label: 'Retailer', fullLabel: 'Retailer' }
 ]
+
+// GSTIN validation regex - matches DB constraint
+// Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
 
 export default function CustomersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
@@ -115,8 +120,10 @@ export default function CustomersPage() {
     phone: '',
     address: '',
     customer_level: '' as string,
+    gstin: '',
     status: 'active' as 'active' | 'inactive'
   })
+  const [gstinError, setGstinError] = useState<string | null>(null)
   const [formLoading, setFormLoading] = useState(false)
 
   // Delete confirmation
@@ -147,7 +154,7 @@ export default function CustomersPage() {
     try {
       const { data, error } = await supabase
         .from('customers')
-        .select('id, name, phone, address, status, customer_level, default_price_list_id, created_at, updated_at')
+        .select('id, name, phone, address, status, customer_level, default_price_list_id, gstin, created_at, updated_at')
         .order('name')
 
       if (error) {
@@ -270,8 +277,10 @@ export default function CustomersPage() {
       phone: '',
       address: '',
       customer_level: '',
+      gstin: '',
       status: 'active'
     })
+    setGstinError(null)
     setShowForm(true)
     setError(null)
   }
@@ -283,8 +292,10 @@ export default function CustomersPage() {
       phone: customer.phone || '',
       address: customer.address || '',
       customer_level: customer.customer_level || '',
+      gstin: customer.gstin || '',
       status: customer.status as 'active' | 'inactive'
     })
+    setGstinError(null)
     setShowForm(true)
     setError(null)
   }
@@ -297,8 +308,10 @@ export default function CustomersPage() {
       phone: '',
       address: '',
       customer_level: '',
+      gstin: '',
       status: 'active'
     })
+    setGstinError(null)
     setError(null)
   }
 
@@ -319,6 +332,14 @@ export default function CustomersPage() {
       return
     }
 
+    // Validate GSTIN if provided
+    const gstinValue = formData.gstin.trim().toUpperCase()
+    if (gstinValue && !GSTIN_REGEX.test(gstinValue)) {
+      setGstinError('Invalid GST number format (e.g. 27ABCDE1234F2Z5)')
+      return
+    }
+    setGstinError(null)
+
     setFormLoading(true)
     setError(null)
     setSuccess(null)
@@ -329,6 +350,7 @@ export default function CustomersPage() {
         phone: formData.phone.trim() || null,
         address: formData.address.trim() || null,
         customer_level: formData.customer_level,
+        gstin: gstinValue || null,
         status: formData.status
       }
 
@@ -341,7 +363,12 @@ export default function CustomersPage() {
 
         if (updateError) {
           console.error('Error updating customer:', updateError)
-          setError(`Failed to update customer: ${updateError.message}`)
+          // Check for GSTIN constraint error
+          if (updateError.message.includes('gstin') || updateError.code === '23514') {
+            setGstinError('Invalid GST number. Please check and try again.')
+          } else {
+            setError(`Failed to update customer: ${updateError.message}`)
+          }
           return
         }
 
@@ -356,7 +383,12 @@ export default function CustomersPage() {
 
         if (insertError) {
           console.error('Error creating customer:', insertError)
-          setError(`Failed to create customer: ${insertError.message}`)
+          // Check for GSTIN constraint error
+          if (insertError.message.includes('gstin') || insertError.code === '23514') {
+            setGstinError('Invalid GST number. Please check and try again.')
+          } else {
+            setError(`Failed to create customer: ${insertError.message}`)
+          }
           return
         }
 
@@ -752,6 +784,38 @@ export default function CustomersPage() {
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700">GST Number</label>
+                    <div className="relative">
+                      <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                      <input
+                        type="text"
+                        value={formData.gstin}
+                        onChange={(e) => {
+                          // Auto-transform to uppercase while typing
+                          setFormData({ ...formData, gstin: e.target.value.toUpperCase() })
+                          // Clear error when user starts typing
+                          if (gstinError) setGstinError(null)
+                        }}
+                        onBlur={(e) => {
+                          // Trim spaces on blur
+                          setFormData({ ...formData, gstin: e.target.value.trim() })
+                        }}
+                        placeholder="27ABCDE1234F2Z5"
+                        className={`w-full h-11 pl-10 pr-3 bg-white border rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none uppercase ${gstinError ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500' : 'border-gray-300'
+                          }`}
+                        disabled={formLoading}
+                      />
+                    </div>
+                    {gstinError && (
+                      <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+                        <AlertCircle size={12} />
+                        {gstinError}
+                      </p>
+                    )}
+                    <p className="text-xs text-gray-400">Optional. Enter valid 15-character GSTIN.</p>
+                  </div>
+
                   {editingCustomer && (
                     <div className="space-y-2">
                       <label className="text-sm font-medium text-gray-700">Status</label>
@@ -943,6 +1007,7 @@ export default function CustomersPage() {
                     <tr className="bg-gray-50/50 dark:bg-slate-700 border-b border-gray-200 dark:border-slate-600 text-xs uppercase tracking-wider text-gray-500 dark:text-gray-300 font-semibold">
                       <th className="px-6 py-4 text-left">Customer</th>
                       <th className="px-6 py-4 text-left">Contact</th>
+                      <th className="px-6 py-4 text-left">GSTIN</th>
                       <th className="px-6 py-4 text-center">Level</th>
                       <th className="px-6 py-4 text-center">Status</th>
                       <th className="px-6 py-4 text-right">Actions</th>
@@ -972,6 +1037,15 @@ export default function CustomersPage() {
                             </div>
                           ) : (
                             <span className="text-sm text-gray-400">No phone</span>
+                          )}
+                        </td>
+                        <td className="px-6 py-4">
+                          {customer.gstin ? (
+                            <span className="text-sm font-mono text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-slate-600 px-2 py-1 rounded">
+                              {customer.gstin}
+                            </span>
+                          ) : (
+                            <span className="text-sm text-gray-400">—</span>
                           )}
                         </td>
                         <td className="px-6 py-4 text-center">

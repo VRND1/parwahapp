@@ -27,7 +27,9 @@ import {
     Search,
     CreditCard,
     Truck,
-    CheckCircle
+    CheckCircle,
+    Trash2,
+    X
 } from 'lucide-react'
 
 // View row type - EXACT match to v_invoice_register
@@ -67,6 +69,14 @@ export default function InvoiceRegisterPage() {
     const [search, setSearch] = useState('')
     const [paymentStatus, setPaymentStatus] = useState('')
 
+    // Delete state
+    const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+    const [deleteConfirmInvoice, setDeleteConfirmInvoice] = useState<string | null>(null)
+    const [deleteConfirmOrderId, setDeleteConfirmOrderId] = useState<string | null>(null)
+    const [deleting, setDeleting] = useState(false)
+    const [deleteError, setDeleteError] = useState<string | null>(null)
+    const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
     // Refs
     const fetchingRef = useRef(false)
     const mountedRef = useRef(true)
@@ -76,6 +86,9 @@ export default function InvoiceRegisterPage() {
         ['superadmin', 'mis_admin', 'admin', 'finance_admin'].includes(profile?.role || ''),
         [profile?.role]
     )
+
+    // Only superadmin can delete invoices
+    const canDeleteInvoices = useMemo(() => profile?.role === 'superadmin', [profile?.role])
 
     // Format currency
     const formatCurrency = (amount: number) => {
@@ -237,6 +250,89 @@ export default function InvoiceRegisterPage() {
         a.click()
     }
 
+    // Delete invoice handler - CASCADE DELETE (payments, reset dispatch, clear invoice reference)
+    const handleDeleteInvoice = async (invoiceId: string, orderId?: string) => {
+        if (!supabase || !canDeleteInvoices) {
+            setDeleteError('You do not have permission to delete invoices')
+            return
+        }
+
+        setDeleting(true)
+        setDeleteError(null)
+
+        try {
+            console.log('[Invoice Delete] Starting cascade delete for invoice:', invoiceId, 'order:', orderId)
+
+            // Step 1: Delete all payments linked to this invoice
+            const { error: paymentsError } = await supabase
+                .from('payments')
+                .delete()
+                .eq('invoice_id', invoiceId)
+
+            if (paymentsError) {
+                console.warn('[Invoice Delete] Warning deleting payments:', paymentsError.message)
+                // Continue even if no payments exist or there's a non-critical error
+            } else {
+                console.log('[Invoice Delete] Payments deleted successfully')
+            }
+
+            // Step 2: Clear invoice_id, reset invoice_status and dispatch status on the order
+            // This is REQUIRED because orders.invoice_id has a foreign key to invoices.id
+            // Also reset invoice_status so the Orders page shows "Generate Invoice" button again
+            if (orderId) {
+                const { error: orderUpdateError } = await supabase
+                    .from('orders')
+                    .update({
+                        invoice_id: null,
+                        invoice_status: 'pending',  // Reset so "Generate Invoice" button shows
+                        dispatch_status: 'not_dispatched'
+                    })
+                    .eq('id', orderId)
+
+                if (orderUpdateError) {
+                    console.error('[Invoice Delete] Error clearing invoice reference on order:', orderUpdateError.message)
+                    setDeleteError(`Failed to unlink invoice from order: ${orderUpdateError.message}`)
+                    return
+                } else {
+                    console.log('[Invoice Delete] Order invoice_id, invoice_status, and dispatch_status reset successfully')
+                }
+            }
+
+            // Step 3: Delete the invoice (now safe because order no longer references it)
+            const { error: deleteError } = await supabase
+                .from('invoices')
+                .delete()
+                .eq('id', invoiceId)
+
+            if (deleteError) {
+                console.error('Error deleting invoice:', deleteError)
+                if (deleteError.message.includes('foreign key') || deleteError.message.includes('violates') || deleteError.code === '23503') {
+                    setDeleteError('Cannot delete this invoice. There may be other records still linked to it.')
+                } else if (deleteError.message.includes('permission') || deleteError.message.includes('policy')) {
+                    setDeleteError('Permission denied. Database policies may be blocking this delete.')
+                } else {
+                    setDeleteError(`Failed to delete invoice: ${deleteError.message}`)
+                }
+                return
+            }
+
+            // Success - refresh data
+            setSuccessMessage('Invoice and all related records deleted successfully. You can now delete the order.')
+            setDeleteConfirmId(null)
+            setDeleteConfirmInvoice(null)
+            setDeleteConfirmOrderId(null)
+            await fetchData()
+
+            // Clear success message after 5 seconds
+            setTimeout(() => setSuccessMessage(null), 5000)
+        } catch (err: any) {
+            console.error('Error in handleDeleteInvoice:', err)
+            setDeleteError(err.message || 'Failed to delete invoice')
+        } finally {
+            setDeleting(false)
+        }
+    }
+
     // Initial load
     useEffect(() => {
         mountedRef.current = true
@@ -363,8 +459,29 @@ export default function InvoiceRegisterPage() {
             key: 'dispatch_status',
             header: 'Dispatch',
             render: (row) => getStatusBadge(row.dispatch_status, 'dispatch')
-        }
-    ], [])
+        },
+        // Actions column - only for superadmin
+        ...(canDeleteInvoices ? [{
+            key: 'actions' as keyof InvoiceRow,
+            header: 'Actions',
+            align: 'center' as const,
+            render: (row: InvoiceRow) => (
+                <button
+                    onClick={(e) => {
+                        e.stopPropagation()
+                        setDeleteConfirmId(row.invoice_id)
+                        setDeleteConfirmInvoice(row.invoice_number)
+                        setDeleteConfirmOrderId(row.order_id)
+                        setDeleteError(null)
+                    }}
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                    title="Delete Invoice (will also delete payments and reset dispatch)"
+                >
+                    <Trash2 size={16} />
+                </button>
+            )
+        }] : [])
+    ], [canDeleteInvoices])
 
     // Loading state
     if (!isSupabaseConfigured() || authLoading) {
@@ -412,6 +529,95 @@ export default function InvoiceRegisterPage() {
                         <div>
                             <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
                             <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Success Message */}
+            {successMessage && (
+                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+                    <div className="flex items-start gap-3">
+                        <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
+                        <div>
+                            <p className="text-green-800 dark:text-green-200 font-medium">{successMessage}</p>
+                        </div>
+                        <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-400 hover:text-green-600">
+                            <X size={18} />
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Delete Confirmation Modal */}
+            {deleteConfirmId && (
+                <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-red-50 dark:bg-red-900/20">
+                            <h3 className="text-lg font-semibold text-red-800 dark:text-red-200">Confirm Delete Invoice</h3>
+                            <button
+                                onClick={() => {
+                                    setDeleteConfirmId(null)
+                                    setDeleteConfirmInvoice(null)
+                                    setDeleteConfirmOrderId(null)
+                                    setDeleteError(null)
+                                }}
+                                className="text-red-400 hover:text-red-600 transition-colors"
+                            >
+                                <X size={20} />
+                            </button>
+                        </div>
+                        <div className="p-6">
+                            <p className="text-gray-700 dark:text-gray-300 mb-2">
+                                Are you sure you want to delete invoice <strong className="text-gray-900 dark:text-white">{deleteConfirmInvoice}</strong>?
+                            </p>
+                            <div className="text-sm text-gray-500 dark:text-gray-400 mb-4 space-y-1">
+                                <p className="font-medium text-gray-600 dark:text-gray-300">This will automatically:</p>
+                                <ul className="list-disc list-inside pl-2 space-y-0.5">
+                                    <li>Delete all payments linked to this invoice</li>
+                                    <li>Reset the order's dispatch status</li>
+                                    <li>Permanently remove the invoice</li>
+                                </ul>
+                                <p className="mt-2 text-xs italic">After deletion, you can delete the order from the Orders page.</p>
+                            </div>
+
+                            {deleteError && (
+                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+                                    <p className="text-red-600 dark:text-red-400 text-sm">{deleteError}</p>
+                                </div>
+                            )}
+
+                            <div className="flex gap-3 justify-end">
+                                <button
+                                    onClick={() => {
+                                        setDeleteConfirmId(null)
+                                        setDeleteConfirmInvoice(null)
+                                        setDeleteConfirmOrderId(null)
+                                        setDeleteError(null)
+                                    }}
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                    disabled={deleting}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={() => handleDeleteInvoice(deleteConfirmId, deleteConfirmOrderId || undefined)}
+                                    className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors flex items-center gap-2 disabled:opacity-50"
+                                    disabled={deleting}
+                                >
+                                    {deleting ? (
+                                        <>
+                                            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                            Deleting...
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Trash2 size={16} />
+                                            Delete Invoice
+                                        </>
+                                    )}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

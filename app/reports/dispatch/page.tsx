@@ -25,7 +25,9 @@ import {
     AlertTriangle,
     RefreshCw,
     Download,
-    Search
+    Search,
+    Trash2,
+    X
 } from 'lucide-react'
 
 // View row type - EXACT match to v_dispatch_register
@@ -54,6 +56,12 @@ export default function DispatchReportPage() {
     const [error, setError] = useState<string | null>(null)
     const [isPermissionError, setIsPermissionError] = useState(false)
 
+    // Delete state
+    const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+    const [deleting, setDeleting] = useState(false)
+    const [deleteError, setDeleteError] = useState<string | null>(null)
+    const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
     // Filters
     const [search, setSearch] = useState('')
     const [dispatchStatus, setDispatchStatus] = useState('')
@@ -67,6 +75,9 @@ export default function DispatchReportPage() {
         ['superadmin', 'mis_admin', 'admin', 'finance_admin'].includes(profile?.role || ''),
         [profile?.role]
     )
+
+    // Only superadmin can delete dispatches
+    const canDeleteDispatch = useMemo(() => profile?.role === 'superadmin', [profile?.role])
 
     // Format date
     const formatDate = (dateString: string | null) => {
@@ -232,6 +243,44 @@ export default function DispatchReportPage() {
         a.href = url
         a.download = `dispatch-${new Date().toISOString().split('T')[0]}.csv`
         a.click()
+        a.click()
+    }
+
+    // Delete dispatch handler
+    const handleDeleteDispatch = async (orderId: string) => {
+        if (!supabase || !canDeleteDispatch) {
+            setDeleteError('You do not have permission to delete dispatch records')
+            return
+        }
+
+        setDeleting(true)
+        setDeleteError(null)
+
+        try {
+            // Delete from dispatches table using order_id
+            const { error: deleteError } = await supabase
+                .from('dispatches')
+                .delete()
+                .eq('order_id', orderId)
+
+            if (deleteError) {
+                console.error('Error deleting dispatch:', deleteError)
+                setDeleteError(`Failed to delete dispatch: ${deleteError.message}`)
+                return
+            }
+
+            // Success
+            setSuccessMessage('Dispatch record deleted successfully')
+            setDeleteConfirmId(null)
+            await fetchData()
+
+            setTimeout(() => setSuccessMessage(null), 3000)
+        } catch (err: any) {
+            console.error('Error in handleDeleteDispatch:', err)
+            setDeleteError(err.message || 'Failed to delete dispatch')
+        } finally {
+            setDeleting(false)
+        }
     }
 
     // Initial load
@@ -318,8 +367,28 @@ export default function DispatchReportPage() {
                     {formatDateTime(row.dispatch_updated_at)}
                 </span>
             )
-        }
-    ], [])
+        },
+
+        // Actions column - only for superadmin
+        ...(canDeleteDispatch ? [{
+            key: 'actions' as keyof DispatchRow,
+            header: 'Actions',
+            align: 'center' as const,
+            render: (row: DispatchRow) => (
+                <button
+                    onClick={(e) => {
+                        e.stopPropagation()
+                        setDeleteConfirmId(row.order_id)
+                        setDeleteError(null)
+                    }}
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                    title="Delete Dispatch Record"
+                >
+                    <Trash2 size={16} />
+                </button>
+            )
+        }] : [])
+    ], [canDeleteDispatch])
 
     // Loading state
     if (!isSupabaseConfigured() || authLoading) {
@@ -367,6 +436,85 @@ export default function DispatchReportPage() {
                         <div>
                             <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
                             <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Success Message */}
+            {successMessage && (
+                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+                    <div className="flex items-start gap-3">
+                        <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
+                        <div>
+                            <p className="text-green-800 dark:text-green-200 font-medium">{successMessage}</p>
+                        </div>
+                        <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-400 hover:text-green-600">
+                            <X size={18} />
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Delete Confirmation Modal */}
+            {deleteConfirmId && (
+                <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-red-50 dark:bg-red-900/20">
+                            <h3 className="text-lg font-semibold text-red-800 dark:text-red-200">Confirm Delete Dispatch</h3>
+                            <button
+                                onClick={() => {
+                                    setDeleteConfirmId(null)
+                                    setDeleteError(null)
+                                }}
+                                className="text-red-400 hover:text-red-600 transition-colors"
+                            >
+                                <X size={20} />
+                            </button>
+                        </div>
+                        <div className="p-6">
+                            <p className="text-gray-700 dark:text-gray-300 mb-2">
+                                Are you sure you want to delete this dispatch record?
+                            </p>
+                            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                                This action cannot be undone. The order will be marked as not dispatched.
+                            </p>
+
+                            {deleteError && (
+                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+                                    <p className="text-red-600 dark:text-red-400 text-sm">{deleteError}</p>
+                                </div>
+                            )}
+
+                            <div className="flex gap-3 justify-end">
+                                <button
+                                    onClick={() => {
+                                        setDeleteConfirmId(null)
+                                        setDeleteError(null)
+                                    }}
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                    disabled={deleting}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={() => handleDeleteDispatch(deleteConfirmId)}
+                                    className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors flex items-center gap-2 disabled:opacity-50"
+                                    disabled={deleting}
+                                >
+                                    {deleting ? (
+                                        <>
+                                            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                            Deleting...
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Trash2 size={16} />
+                                            Delete Dispatch
+                                        </>
+                                    )}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

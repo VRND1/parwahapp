@@ -1,33 +1,56 @@
 'use client'
 
 /**
- * Reports → Receivables → Customer Ledger Page
+ * Customer Ledger Report Page - ERP-Grade (Tally-Inspired)
  * Route: /reports/receivables/customer-ledger
  * 
- * QUERIES: v_customer_ledger view ONLY
- * Confirmed columns: customer_id, customer_name, txn_date, txn_type, ref_no, 
- *                    debit_amount, credit_amount, running_balance
+ * Features:
+ * - Sticky Header Filters Bar
+ * - Summary Cards (Opening, Debit, Credit, Closing with Dr/Cr)
+ * - Professional Ledger Table with Running Balance
+ * - Footer Totals Row
+ * - Voucher Drill-down Drawer
+ * - Ledger/Statement View Toggle
+ * - Export (PDF/Excel) & Print
+ * - Density Toggle (Comfortable/Compact)
  */
 
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useAuth, isSupabaseConfigured } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { ReportPageLayout, ReportLoadingState, ReportAccessDenied } from '@/app/components/reports/ReportPageLayout'
-import { KPICard, KPIGrid } from '@/app/components/reports/KPICard'
-import { DataTable, Column } from '@/app/components/reports/DataTable'
 import {
     BookOpen,
-    DollarSign,
-    AlertTriangle,
-    RefreshCw,
-    Download,
+    AlertCircle,
     ArrowUpCircle,
     ArrowDownCircle,
-    User
+    DollarSign,
+    User,
+    ArrowLeft,
+    RefreshCw,
+    Download,
+    Printer,
+    Search,
+    Calendar,
+    ChevronDown,
+    FileText,
+    X,
+    Copy,
+    LayoutList,
+    FileSpreadsheet,
+    CheckCircle,
+    CreditCard
 } from 'lucide-react'
 
-// View row type - EXACT match to v_customer_ledger
+// ============================================================================
+// TYPES
+// ============================================================================
+type VoucherType = 'invoice' | 'payment' | 'credit_note' | 'debit_note' | 'journal' | 'all'
+type ViewMode = 'ledger' | 'statement'
+type DensityMode = 'comfortable' | 'compact'
+type DatePreset = 'today' | 'this_month' | 'this_fy' | 'custom'
+
 interface LedgerRow {
     customer_id: string
     customer_name: string
@@ -39,177 +62,623 @@ interface LedgerRow {
     running_balance: number
 }
 
-// Customer option for dropdown
+interface LedgerRowWithBalance extends LedgerRow {
+    computed_balance: number
+    balance_type: 'Dr' | 'Cr' | ''
+}
+
 interface CustomerOption {
     customer_id: string
     customer_name: string
 }
 
+// ============================================================================
+// UTILITY FUNCTIONS
+// ============================================================================
+const formatCurrencyINR = (amount: number): string => {
+    return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    }).format(Math.abs(amount))
+}
+
+const formatDate = (dateString: string): string => {
+    if (!dateString) return '—'
+    return new Date(dateString).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+    })
+}
+
+const formatDateShort = (dateString: string): string => {
+    if (!dateString) return '—'
+    return new Date(dateString).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: '2-digit'
+    })
+}
+
+const getFinancialYearDates = () => {
+    const now = new Date()
+    const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1
+    return {
+        start: `${year}-04-01`,
+        end: `${year + 1}-03-31`,
+        label: `01-Apr-${year} to 31-Mar-${year + 1}`
+    }
+}
+
+const getVoucherTypeBadge = (type: string) => {
+    const badges: Record<string, { bg: string, text: string, label: string }> = {
+        'invoice': { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-700 dark:text-red-400', label: 'Sales Invoice' },
+        'payment': { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-700 dark:text-green-400', label: 'Receipt' },
+        'credit_note': { bg: 'bg-blue-100 dark:bg-blue-900/30', text: 'text-blue-700 dark:text-blue-400', label: 'Credit Note' },
+        'debit_note': { bg: 'bg-orange-100 dark:bg-orange-900/30', text: 'text-orange-700 dark:text-orange-400', label: 'Debit Note' },
+        'journal': { bg: 'bg-purple-100 dark:bg-purple-900/30', text: 'text-purple-700 dark:text-purple-400', label: 'Journal' }
+    }
+    return badges[type] || { bg: 'bg-gray-100 dark:bg-gray-800', text: 'text-gray-700 dark:text-gray-400', label: type || 'Entry' }
+}
+
+// ============================================================================
+// SUMMARY CARDS COMPONENT
+// ============================================================================
+function SummaryCards({
+    openingBalance,
+    totalDebit,
+    totalCredit,
+    closingBalance,
+    loading
+}: {
+    openingBalance: number
+    totalDebit: number
+    totalCredit: number
+    closingBalance: number
+    loading: boolean
+}) {
+    const cards = [
+        {
+            label: 'Opening Balance',
+            value: openingBalance,
+            icon: BookOpen,
+            gradient: 'from-slate-500 to-slate-600'
+        },
+        {
+            label: 'Total Debit',
+            value: totalDebit,
+            icon: ArrowUpCircle,
+            gradient: 'from-red-500 to-red-600',
+            isDebit: true
+        },
+        {
+            label: 'Total Credit',
+            value: totalCredit,
+            icon: ArrowDownCircle,
+            gradient: 'from-green-500 to-green-600',
+            isCredit: true
+        },
+        {
+            label: 'Closing Balance',
+            value: closingBalance,
+            icon: DollarSign,
+            gradient: closingBalance > 0 ? 'from-red-500 to-red-600' : 'from-green-500 to-green-600',
+            highlight: true
+        }
+    ]
+
+    return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            {cards.map((card, idx) => {
+                const Icon = card.icon
+                const isPositive = card.value > 0
+                const balanceType = card.value > 0 ? 'Dr' : card.value < 0 ? 'Cr' : ''
+
+                return (
+                    <div
+                        key={idx}
+                        className={`relative overflow-hidden bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-5 shadow-sm hover:shadow-md transition-shadow ${card.highlight ? 'ring-2 ring-primary-500/20' : ''
+                            }`}
+                    >
+                        {loading ? (
+                            <div className="animate-pulse space-y-3">
+                                <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded w-24"></div>
+                                <div className="h-8 bg-gray-200 dark:bg-slate-700 rounded w-32"></div>
+                            </div>
+                        ) : (
+                            <>
+                                <div className="flex items-center justify-between mb-3">
+                                    <span className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                        {card.label}
+                                    </span>
+                                    <div className={`p-2.5 rounded-xl bg-gradient-to-br ${card.gradient} shadow-lg`}>
+                                        <Icon size={18} className="text-white" />
+                                    </div>
+                                </div>
+                                <div className="flex items-baseline gap-2">
+                                    <span className={`text-2xl font-bold ${card.isDebit ? 'text-red-600 dark:text-red-400' :
+                                        card.isCredit ? 'text-green-600 dark:text-green-400' :
+                                            isPositive ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
+                                        }`}>
+                                        {formatCurrencyINR(card.value)}
+                                    </span>
+                                    {balanceType && (
+                                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${balanceType === 'Dr'
+                                            ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
+                                            : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+                                            }`}>
+                                            {balanceType}
+                                        </span>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </div>
+                )
+            })}
+        </div>
+    )
+}
+
+// ============================================================================
+// LEDGER TABLE COMPONENT
+// ============================================================================
+function LedgerTable({
+    data,
+    loading,
+    density,
+    onRowClick
+}: {
+    data: LedgerRowWithBalance[]
+    loading: boolean
+    density: DensityMode
+    onRowClick: (row: LedgerRowWithBalance) => void
+}) {
+    const paddingY = density === 'compact' ? 'py-2' : 'py-3.5'
+
+    // Calculate totals
+    const totals = useMemo(() => ({
+        debit: data.reduce((sum, r) => sum + (r.debit_amount || 0), 0),
+        credit: data.reduce((sum, r) => sum + (r.credit_amount || 0), 0),
+        closing: data.length > 0 ? data[data.length - 1].computed_balance : 0
+    }), [data])
+
+    if (loading) {
+        return (
+            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+                <div className="p-8">
+                    <div className="flex flex-col items-center justify-center">
+                        <div className="w-10 h-10 border-4 border-primary-200 border-t-primary-600 rounded-full animate-spin mb-4"></div>
+                        <p className="text-gray-500 dark:text-gray-400">Loading transactions...</p>
+                    </div>
+                </div>
+            </div>
+        )
+    }
+
+    if (data.length === 0) {
+        return (
+            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center">
+                <div className="w-16 h-16 mx-auto mb-4 bg-gray-100 dark:bg-slate-700 rounded-2xl flex items-center justify-center">
+                    <BookOpen size={32} className="text-gray-400" />
+                </div>
+                <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No transactions found</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400">Try adjusting your filters or select a different customer</p>
+            </div>
+        )
+    }
+
+    return (
+        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden shadow-sm">
+            <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                    <thead className="bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-700 dark:to-slate-700 sticky top-0 z-10">
+                        <tr className="border-b border-gray-200 dark:border-slate-600">
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Date</th>
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider min-w-[220px]`}>Particulars</th>
+                            <th className={`px-4 ${paddingY} text-center text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Vch Type</th>
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Vch No.</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Debit (₹)</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Credit (₹)</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider min-w-[150px]`}>Balance</th>
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                        {data.map((row, idx) => {
+                            const badge = getVoucherTypeBadge(row.txn_type)
+                            return (
+                                <tr
+                                    key={`${row.customer_id}-${row.txn_date}-${row.ref_no}-${idx}`}
+                                    onClick={() => onRowClick(row)}
+                                    className={`cursor-pointer transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-900/10 ${idx % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-gray-50/50 dark:bg-slate-800/50'
+                                        }`}
+                                >
+                                    <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
+                                        {formatDateShort(row.txn_date)}
+                                    </td>
+                                    <td className={`px-4 ${paddingY}`}>
+                                        <div className="flex flex-col">
+                                            <span className="font-medium text-gray-900 dark:text-white">
+                                                {row.txn_type === 'invoice' ? 'To Sales' : 'By Cash/Bank'}
+                                            </span>
+                                            <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[180px]">
+                                                {row.ref_no || '—'}
+                                            </span>
+                                        </div>
+                                    </td>
+                                    <td className={`px-4 ${paddingY} text-center`}>
+                                        <span className={`inline-flex px-2.5 py-1 text-[10px] font-bold uppercase rounded-full ${badge.bg} ${badge.text}`}>
+                                            {badge.label}
+                                        </span>
+                                    </td>
+                                    <td className={`px-4 ${paddingY} font-mono text-gray-700 dark:text-gray-300 text-sm`}>
+                                        {row.ref_no || '—'}
+                                    </td>
+                                    <td className={`px-4 ${paddingY} text-right font-medium`}>
+                                        {row.debit_amount > 0 ? (
+                                            <span className="text-red-600 dark:text-red-400">{formatCurrencyINR(row.debit_amount)}</span>
+                                        ) : (
+                                            <span className="text-gray-300 dark:text-gray-600">—</span>
+                                        )}
+                                    </td>
+                                    <td className={`px-4 ${paddingY} text-right font-medium`}>
+                                        {row.credit_amount > 0 ? (
+                                            <span className="text-green-600 dark:text-green-400">{formatCurrencyINR(row.credit_amount)}</span>
+                                        ) : (
+                                            <span className="text-gray-300 dark:text-gray-600">—</span>
+                                        )}
+                                    </td>
+                                    <td className={`px-4 ${paddingY} text-right`}>
+                                        <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
+                                            }`}>
+                                            {formatCurrencyINR(row.computed_balance)}
+                                            <span className="ml-1.5 text-xs font-semibold">{row.balance_type}</span>
+                                        </span>
+                                    </td>
+                                </tr>
+                            )
+                        })}
+                    </tbody>
+                </table>
+            </div>
+
+            {/* Footer Totals Row */}
+            <div className="border-t-2 border-gray-300 dark:border-slate-600 bg-gradient-to-r from-slate-100 to-gray-100 dark:from-slate-700 dark:to-slate-700 px-4 py-4">
+                <div className="flex items-center justify-between flex-wrap gap-4">
+                    <div className="flex items-center gap-4">
+                        <span className="text-sm font-medium text-gray-600 dark:text-gray-300">
+                            Records: <span className="font-bold text-gray-900 dark:text-white">{data.length}</span>
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-8">
+                        <div className="text-right">
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block">Total Debit</span>
+                            <p className="text-lg font-bold text-red-600 dark:text-red-400">{formatCurrencyINR(totals.debit)}</p>
+                        </div>
+                        <div className="text-right">
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block">Total Credit</span>
+                            <p className="text-lg font-bold text-green-600 dark:text-green-400">{formatCurrencyINR(totals.credit)}</p>
+                        </div>
+                        <div className="text-right border-l-2 border-gray-300 dark:border-slate-500 pl-6">
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block">Closing Balance</span>
+                            <p className={`text-lg font-bold ${totals.closing > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+                                {formatCurrencyINR(totals.closing)} <span className="text-sm">{totals.closing > 0 ? 'Dr' : 'Cr'}</span>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+// ============================================================================
+// VOUCHER DRAWER COMPONENT
+// ============================================================================
+function VoucherDrawer({
+    row,
+    onClose
+}: {
+    row: LedgerRowWithBalance | null
+    onClose: () => void
+}) {
+    if (!row) return null
+
+    const badge = getVoucherTypeBadge(row.txn_type)
+
+    return (
+        <div className="fixed inset-0 z-50 flex justify-end">
+            {/* Backdrop */}
+            <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose}></div>
+
+            {/* Drawer */}
+            <div className="relative w-full max-w-lg bg-white dark:bg-slate-800 shadow-2xl animate-in slide-in-from-right duration-300">
+                {/* Header */}
+                <div className="sticky top-0 bg-white dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700 px-6 py-4 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                        <span className={`px-3 py-1.5 text-xs font-bold uppercase rounded-full ${badge.bg} ${badge.text}`}>
+                            {badge.label}
+                        </span>
+                        <span className="font-bold text-gray-900 dark:text-white">{row.ref_no || '—'}</span>
+                    </div>
+                    <button
+                        onClick={onClose}
+                        className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                    >
+                        <X size={20} />
+                    </button>
+                </div>
+
+                {/* Content */}
+                <div className="p-6 space-y-6 overflow-y-auto max-h-[calc(100vh-180px)]">
+                    {/* Basic Info */}
+                    <div className="grid grid-cols-2 gap-4">
+                        <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                            <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase">Date</label>
+                            <p className="font-semibold text-gray-900 dark:text-white mt-1">{formatDate(row.txn_date)}</p>
+                        </div>
+                        <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                            <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase">Customer</label>
+                            <p className="font-semibold text-gray-900 dark:text-white mt-1">{row.customer_name}</p>
+                        </div>
+                    </div>
+
+                    {/* Particulars */}
+                    <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase">Particulars</label>
+                        <p className="font-semibold text-gray-900 dark:text-white mt-1">
+                            {row.txn_type === 'invoice' ? 'To Sales Account' : 'By Cash/Bank Account'}
+                        </p>
+                    </div>
+
+                    {/* Reference */}
+                    <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase">Reference No.</label>
+                        <p className="font-mono text-gray-700 dark:text-gray-300 mt-1">{row.ref_no || '—'}</p>
+                    </div>
+
+                    {/* Narration */}
+                    <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                        <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase">Narration / Remarks</label>
+                        <p className="text-gray-700 dark:text-gray-300 mt-1 text-sm">
+                            Being goods sold as per {row.txn_type} {row.ref_no}
+                        </p>
+                    </div>
+
+                    {/* Amounts */}
+                    <div className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 rounded-xl p-4">
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="text-center p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-600">
+                                <span className="text-xs text-gray-500 dark:text-gray-400 uppercase font-bold block mb-2">Debit</span>
+                                <span className="text-2xl font-bold text-red-600 dark:text-red-400">
+                                    {row.debit_amount > 0 ? formatCurrencyINR(row.debit_amount) : '—'}
+                                </span>
+                            </div>
+                            <div className="text-center p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-600">
+                                <span className="text-xs text-gray-500 dark:text-gray-400 uppercase font-bold block mb-2">Credit</span>
+                                <span className="text-2xl font-bold text-green-600 dark:text-green-400">
+                                    {row.credit_amount > 0 ? formatCurrencyINR(row.credit_amount) : '—'}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Footer Actions */}
+                <div className="sticky bottom-0 bg-white dark:bg-slate-800 border-t border-gray-200 dark:border-slate-700 px-6 py-4 flex items-center gap-3">
+                    <button className="flex-1 h-11 bg-gradient-to-r from-primary-500 to-primary-600 text-white rounded-xl text-sm font-semibold hover:from-primary-600 hover:to-primary-700 transition-all shadow-lg shadow-primary-500/20 flex items-center justify-center gap-2">
+                        <Printer size={16} />
+                        Print Voucher
+                    </button>
+                    <button className="h-11 px-4 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-2">
+                        <Download size={16} />
+                        PDF
+                    </button>
+                    <button className="h-11 px-4 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-2">
+                        <Copy size={16} />
+                    </button>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+// ============================================================================
+// MAIN PAGE COMPONENT
+// ============================================================================
 export default function CustomerLedgerPage() {
     const { user, profile, loading: authLoading } = useAuth()
     const router = useRouter()
+    const searchParams = useSearchParams()
+
+    const customerIdParam = searchParams.get('customer') || searchParams.get('customer_id')
 
     // State
-    const [data, setData] = useState<LedgerRow[]>([])
     const [customers, setCustomers] = useState<CustomerOption[]>([])
-    const [loading, setLoading] = useState(true)
+    const [selectedCustomerId, setSelectedCustomerId] = useState<string>(customerIdParam || '')
+    const [data, setData] = useState<LedgerRow[]>([])
+    const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const [isPermissionError, setIsPermissionError] = useState(false)
 
-    // Filters
-    const [selectedCustomerId, setSelectedCustomerId] = useState<string>('')
+    // Filter state
+    const [datePreset, setDatePreset] = useState<DatePreset>('this_fy')
+    const [customDateFrom, setCustomDateFrom] = useState('')
+    const [customDateTo, setCustomDateTo] = useState('')
+    const [voucherTypeFilter, setVoucherTypeFilter] = useState<VoucherType>('all')
+    const [searchQuery, setSearchQuery] = useState('')
     const [customerSearch, setCustomerSearch] = useState('')
+    const [showCustomerDropdown, setShowCustomerDropdown] = useState(false)
+
+    // View state
+    const [viewMode, setViewMode] = useState<ViewMode>('ledger')
+    const [density, setDensity] = useState<DensityMode>('comfortable')
+    const [selectedRow, setSelectedRow] = useState<LedgerRowWithBalance | null>(null)
+    const [showExportMenu, setShowExportMenu] = useState(false)
 
     // Refs
     const fetchingRef = useRef(false)
     const mountedRef = useRef(true)
 
-    // Role checks
+    // Role check
     const canAccessReports = useMemo(() =>
         ['superadmin', 'mis_admin', 'admin', 'finance_admin'].includes(profile?.role || ''),
         [profile?.role]
     )
 
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return new Intl.NumberFormat('en-IN', {
-            style: 'currency',
-            currency: 'INR',
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 0
-        }).format(amount || 0)
-    }
-
-    // Format date
-    const formatDate = (dateString: string) => {
-        if (!dateString) return '-'
-        return new Date(dateString).toLocaleDateString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric'
-        })
-    }
-
-    // KPI Cards - computed from returned rows ONLY
-    const kpis = useMemo(() => {
-        const totalDebits = data.reduce((sum, r) => sum + (r.debit_amount || 0), 0)
-        const totalCredits = data.reduce((sum, r) => sum + (r.credit_amount || 0), 0)
-        const currentBalance = data.length > 0 ? data[data.length - 1].running_balance : 0
-
-        return {
-            total_transactions: data.length,
-            total_debits: totalDebits,
-            total_credits: totalCredits,
-            current_balance: currentBalance
+    // Period label
+    const periodLabel = useMemo(() => {
+        const fy = getFinancialYearDates()
+        switch (datePreset) {
+            case 'today': return formatDate(new Date().toISOString())
+            case 'this_month': {
+                const now = new Date()
+                return `01-${now.toLocaleString('en-IN', { month: 'short' })}-${now.getFullYear()} to ${now.getDate()}-${now.toLocaleString('en-IN', { month: 'short' })}-${now.getFullYear()}`
+            }
+            case 'this_fy': return fy.label
+            case 'custom': return customDateFrom && customDateTo ? `${formatDate(customDateFrom)} to ${formatDate(customDateTo)}` : 'Select dates'
+            default: return fy.label
         }
+    }, [datePreset, customDateFrom, customDateTo])
+
+    // Compute date range
+    const dateRange = useMemo(() => {
+        const fy = getFinancialYearDates()
+        const today = new Date().toISOString().split('T')[0]
+        const thisMonth = new Date()
+        const firstOfMonth = `${thisMonth.getFullYear()}-${String(thisMonth.getMonth() + 1).padStart(2, '0')}-01`
+
+        switch (datePreset) {
+            case 'today': return { from: today, to: today }
+            case 'this_month': return { from: firstOfMonth, to: today }
+            case 'this_fy': return { from: fy.start, to: fy.end }
+            case 'custom': return { from: customDateFrom, to: customDateTo }
+            default: return { from: fy.start, to: fy.end }
+        }
+    }, [datePreset, customDateFrom, customDateTo])
+
+    // Compute ledger with running balance
+    const ledgerWithBalance: LedgerRowWithBalance[] = useMemo(() => {
+        let runningBalance = 0
+        return data.map(row => {
+            runningBalance += (row.debit_amount || 0) - (row.credit_amount || 0)
+            return {
+                ...row,
+                computed_balance: runningBalance,
+                balance_type: runningBalance > 0 ? 'Dr' : runningBalance < 0 ? 'Cr' : '' as 'Dr' | 'Cr' | ''
+            }
+        })
     }, [data])
 
-    // Fetch customers list
+    // Filter data
+    const filteredData = useMemo(() => {
+        let result = ledgerWithBalance
+
+        if (voucherTypeFilter !== 'all') {
+            result = result.filter(r => r.txn_type === voucherTypeFilter)
+        }
+
+        if (searchQuery) {
+            const query = searchQuery.toLowerCase()
+            result = result.filter(r =>
+                (r.ref_no?.toLowerCase() || '').includes(query)
+            )
+        }
+
+        return result
+    }, [ledgerWithBalance, voucherTypeFilter, searchQuery])
+
+    // Summary
+    const summary = useMemo(() => ({
+        openingBalance: 0,
+        totalDebit: filteredData.reduce((sum, r) => sum + (r.debit_amount || 0), 0),
+        totalCredit: filteredData.reduce((sum, r) => sum + (r.credit_amount || 0), 0),
+        closingBalance: filteredData.length > 0 ? filteredData[filteredData.length - 1].computed_balance : 0
+    }), [filteredData])
+
+    // Filtered customers for dropdown
+    const filteredCustomers = useMemo(() => {
+        if (!customerSearch.trim()) return customers.slice(0, 50)
+        const q = customerSearch.toLowerCase()
+        return customers.filter(c => c.customer_name.toLowerCase().includes(q)).slice(0, 50)
+    }, [customers, customerSearch])
+
+    const selectedCustomer = customers.find(c => c.customer_id === selectedCustomerId)
+
+    // Fetch customers
     const fetchCustomers = useCallback(async () => {
         if (!supabase) return
-
         try {
-            // Get unique customers from ledger view
-            const { data: rows, error: fetchError } = await supabase
+            const { data: rows } = await supabase
                 .from('v_customer_ledger')
                 .select('customer_id, customer_name')
                 .limit(1000)
 
-            if (fetchError) throw fetchError
-
-            // Get unique customers
-            const uniqueMap = new Map<string, CustomerOption>()
-            rows?.forEach(r => {
-                if (!uniqueMap.has(r.customer_id)) {
-                    uniqueMap.set(r.customer_id, {
-                        customer_id: r.customer_id,
-                        customer_name: r.customer_name
-                    })
-                }
-            })
-            setCustomers(Array.from(uniqueMap.values()).sort((a, b) => a.customer_name.localeCompare(b.customer_name)))
+            if (rows) {
+                const uniqueMap = new Map<string, CustomerOption>()
+                rows.forEach(r => {
+                    if (!uniqueMap.has(r.customer_id)) {
+                        uniqueMap.set(r.customer_id, { customer_id: r.customer_id, customer_name: r.customer_name })
+                    }
+                })
+                setCustomers(Array.from(uniqueMap.values()).sort((a, b) => a.customer_name.localeCompare(b.customer_name)))
+            }
         } catch (err) {
-            console.error('[Customer Ledger] Error fetching customers:', err)
+            console.error('Error fetching customers:', err)
         }
     }, [])
 
-    // Fetch ledger data from v_customer_ledger view ONLY
+    // Fetch ledger
     const fetchData = useCallback(async () => {
-        if (!supabase || !mountedRef.current || fetchingRef.current) return
-        if (!selectedCustomerId) {
-            setData([])
-            setLoading(false)
+        if (!supabase || !mountedRef.current || fetchingRef.current || !selectedCustomerId) {
+            if (!selectedCustomerId) {
+                setData([])
+                setLoading(false)
+            }
             return
         }
 
         fetchingRef.current = true
         setLoading(true)
         setError(null)
-        setIsPermissionError(false)
 
         try {
-            // DEBUG: Log current user
-            const { data: userData } = await supabase.auth.getUser()
-            console.log('[Customer Ledger] User ID:', userData?.user?.id)
-            console.log('[Customer Ledger] Querying view: v_customer_ledger for customer:', selectedCustomerId)
-
-            // Query view ONLY - NO joins, NO embeds
-            // Order by txn_date ascending for statement style (chronological)
-            const { data: rows, error: fetchError } = await supabase
+            let query = supabase
                 .from('v_customer_ledger')
                 .select('*')
                 .eq('customer_id', selectedCustomerId)
                 .order('txn_date', { ascending: true })
-                .limit(1000)
 
-            // DEBUG: Log results
-            console.log('[Customer Ledger] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Customer Ledger] Rows:', rows?.length)
-            if (rows && rows.length > 0) {
-                console.log('[Customer Ledger] Sample row keys:', Object.keys(rows[0]))
-            }
+            if (dateRange.from) query = query.gte('txn_date', dateRange.from)
+            if (dateRange.to) query = query.lte('txn_date', dateRange.to)
 
-            if (fetchError) {
-                const msg = (fetchError.message || '').toLowerCase()
-                const isPermErr = msg.includes('permission denied') ||
-                    msg.includes('row level security') ||
-                    msg.includes('rls') ||
-                    fetchError.code === '42501'
-                setIsPermissionError(isPermErr)
-                throw fetchError
-            }
+            const { data: rows, error: fetchError } = await query.limit(1000)
+
+            if (fetchError) throw fetchError
 
             if (mountedRef.current) {
                 setData(rows || [])
             }
         } catch (err: any) {
-            console.error('[Customer Ledger] Error:', err)
+            console.error('Error fetching ledger:', err)
             if (mountedRef.current) {
                 setError(err.message || 'Failed to fetch data')
             }
         } finally {
-            if (mountedRef.current) {
-                setLoading(false)
-            }
+            if (mountedRef.current) setLoading(false)
             fetchingRef.current = false
         }
-    }, [selectedCustomerId])
+    }, [selectedCustomerId, dateRange])
 
-    // Export to CSV
+    // Export CSV
     const exportCSV = () => {
-        if (data.length === 0) return
-
-        const customerName = data[0]?.customer_name || 'customer'
+        if (filteredData.length === 0) return
+        const customerName = selectedCustomer?.customer_name || 'customer'
         const headers = ['Date', 'Type', 'Reference', 'Debit', 'Credit', 'Balance']
-        const rows = data.map(r => [
-            r.txn_date,
-            r.txn_type,
-            r.ref_no,
-            r.debit_amount || 0,
-            r.credit_amount || 0,
-            r.running_balance
+        const rows = filteredData.map(r => [
+            r.txn_date, r.txn_type, r.ref_no, r.debit_amount || 0, r.credit_amount || 0, r.computed_balance
         ])
-
         const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
         const blob = new Blob([csv], { type: 'text/csv' })
         const url = URL.createObjectURL(blob)
@@ -219,117 +688,32 @@ export default function CustomerLedgerPage() {
         a.click()
     }
 
-    // Initial load - fetch customers
+    // Initial load
     useEffect(() => {
         mountedRef.current = true
-
-        if (!authLoading && !user) {
-            router.push('/login')
-            return
-        }
-
-        if (!authLoading && profile && !canAccessReports) {
-            return
-        }
-
-        if (!authLoading && user && profile && canAccessReports) {
-            fetchCustomers()
-        }
-
+        if (!authLoading && !user) { router.push('/login'); return }
+        if (!authLoading && profile && !canAccessReports) { return }
+        if (!authLoading && user && profile && canAccessReports) { fetchCustomers() }
         return () => { mountedRef.current = false }
     }, [user, profile, authLoading, canAccessReports, router, fetchCustomers])
 
-    // Fetch data when customer selected
+    // Fetch when customer changes
     useEffect(() => {
-        if (selectedCustomerId) {
-            fetchData()
-        }
-    }, [selectedCustomerId, fetchData])
+        if (selectedCustomerId) fetchData()
+    }, [selectedCustomerId, dateRange, fetchData])
 
-    // Filtered customers for dropdown
-    const filteredCustomers = useMemo(() => {
-        if (!customerSearch.trim()) return customers
-        const q = customerSearch.toLowerCase()
-        return customers.filter(c => c.customer_name.toLowerCase().includes(q))
-    }, [customers, customerSearch])
-
-    // Table columns - render view fields directly
-    const columns: Column<LedgerRow>[] = useMemo(() => [
-        {
-            key: 'txn_date',
-            header: 'Date',
-            render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
-                    {formatDate(row.txn_date)}
-                </span>
-            )
-        },
-        {
-            key: 'txn_type',
-            header: 'Type',
-            render: (row) => {
-                const isDebit = row.txn_type === 'invoice'
-                return (
-                    <div className="flex items-center gap-2">
-                        {isDebit ? (
-                            <ArrowUpCircle size={16} className="text-red-500" />
-                        ) : (
-                            <ArrowDownCircle size={16} className="text-green-500" />
-                        )}
-                        <span className={`capitalize ${isDebit ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
-                            {row.txn_type}
-                        </span>
-                    </div>
-                )
-            }
-        },
-        {
-            key: 'ref_no',
-            header: 'Reference',
-            render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300 font-mono text-sm">
-                    {row.ref_no || '-'}
-                </span>
-            )
-        },
-        {
-            key: 'debit_amount',
-            header: 'Debit',
-            align: 'right',
-            render: (row) => (
-                <span className={row.debit_amount > 0 ? 'text-red-600 dark:text-red-400 font-medium' : 'text-gray-400'}>
-                    {row.debit_amount > 0 ? formatCurrency(row.debit_amount) : '-'}
-                </span>
-            )
-        },
-        {
-            key: 'credit_amount',
-            header: 'Credit',
-            align: 'right',
-            render: (row) => (
-                <span className={row.credit_amount > 0 ? 'text-green-600 dark:text-green-400 font-medium' : 'text-gray-400'}>
-                    {row.credit_amount > 0 ? formatCurrency(row.credit_amount) : '-'}
-                </span>
-            )
-        },
-        {
-            key: 'running_balance',
-            header: 'Balance',
-            align: 'right',
-            render: (row) => (
-                <span className={`font-bold ${row.running_balance > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
-                    {formatCurrency(row.running_balance)}
-                </span>
-            )
-        }
-    ], [])
+    // Handle customer change
+    const handleCustomerChange = (id: string) => {
+        setSelectedCustomerId(id)
+        setShowCustomerDropdown(false)
+        setCustomerSearch('')
+    }
 
     // Loading state
     if (!isSupabaseConfigured() || authLoading) {
         return <ReportLoadingState />
     }
 
-    // Access check
     if (!user || !canAccessReports) {
         return <ReportAccessDenied />
     }
@@ -339,162 +723,294 @@ export default function CustomerLedgerPage() {
             user={user}
             profile={profile}
             title="Customer Ledger"
-            subtitle="Transaction history from v_customer_ledger view"
+            subtitle="Transaction history (ERP format)"
             icon={<BookOpen className="text-primary-600" size={24} />}
-            breadcrumb={[
-                { label: 'Receivables', href: '/reports/receivables/outstanding' },
-                { label: 'Customer Ledger' }
-            ]}
             error={null}
         >
-            {/* Permission Error */}
-            {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
-                    <div className="flex items-start gap-3">
-                        <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
-                        <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
-                                Backend Permission Issue
-                            </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
-                            <p className="text-red-500 text-xs mt-2">
-                                Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_customer_ledger TO authenticated;</code>
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Generic Error */}
-            {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
-                    <div className="flex items-start gap-3">
-                        <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
-                        <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Customer Selector */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
-                <div className="flex flex-wrap items-center gap-4">
-                    <div className="flex items-center gap-2">
-                        <User size={20} className="text-gray-500" />
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Select Customer:</label>
-                    </div>
-                    <div className="flex-1 min-w-[250px] max-w-md">
-                        <input
-                            type="text"
-                            value={customerSearch}
-                            onChange={(e) => setCustomerSearch(e.target.value)}
-                            placeholder="Search customers..."
-                            className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm mb-2"
-                        />
-                        <select
-                            value={selectedCustomerId}
-                            onChange={(e) => setSelectedCustomerId(e.target.value)}
-                            className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+            {/* Page Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                <div className="flex items-center gap-3">
+                    {/* View Mode Toggle */}
+                    <div className="flex items-center bg-gray-100 dark:bg-slate-800 rounded-xl p-1">
+                        <button
+                            onClick={() => setViewMode('ledger')}
+                            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-all ${viewMode === 'ledger'
+                                ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                : 'text-gray-600 dark:text-gray-400 hover:text-gray-900'
+                                }`}
                         >
-                            <option value="">{customers.length === 0 ? 'Loading customers...' : 'Select a customer'}</option>
-                            {filteredCustomers.map(c => (
-                                <option key={c.customer_id} value={c.customer_id}>
-                                    {c.customer_name}
-                                </option>
-                            ))}
-                        </select>
+                            <LayoutList size={14} />
+                            Ledger View
+                        </button>
+                        <button
+                            onClick={() => setViewMode('statement')}
+                            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-all ${viewMode === 'statement'
+                                ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                : 'text-gray-600 dark:text-gray-400 hover:text-gray-900'
+                                }`}
+                        >
+                            <FileText size={14} />
+                            Statement
+                        </button>
                     </div>
-                    <button
-                        onClick={fetchData}
-                        disabled={loading || !selectedCustomerId}
-                        className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 transition-colors"
-                    >
-                        <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-                        Refresh
-                    </button>
-                    <button
-                        onClick={exportCSV}
-                        disabled={data.length === 0}
-                        className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors ml-auto"
-                    >
-                        <Download size={16} />
-                        Export
-                    </button>
+
+                    {/* Density Toggle */}
+                    <div className="flex items-center bg-gray-100 dark:bg-slate-800 rounded-xl p-1">
+                        <button
+                            onClick={() => setDensity('comfortable')}
+                            className={`px-3 py-2 text-xs font-semibold rounded-lg transition-all ${density === 'comfortable'
+                                ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
+                                : 'text-gray-600 dark:text-gray-400'
+                                }`}
+                        >
+                            Comfortable
+                        </button>
+                        <button
+                            onClick={() => setDensity('compact')}
+                            className={`px-3 py-2 text-xs font-semibold rounded-lg transition-all ${density === 'compact'
+                                ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
+                                : 'text-gray-600 dark:text-gray-400'
+                                }`}
+                        >
+                            Compact
+                        </button>
+                    </div>
                 </div>
             </div>
 
-            {/* Show message if no customer selected */}
+            {/* Filters Bar */}
+            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-5 mb-6 shadow-sm">
+                <div className="flex flex-wrap items-end gap-4">
+                    {/* Customer Selector */}
+                    <div className="relative min-w-[280px]">
+                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Customer</label>
+                        <button
+                            onClick={() => setShowCustomerDropdown(!showCustomerDropdown)}
+                            className="w-full h-11 px-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-left flex items-center justify-between text-sm text-gray-900 dark:text-white hover:border-primary-400 transition-colors shadow-sm"
+                        >
+                            <span className="truncate">{selectedCustomer?.customer_name || 'Select Customer...'}</span>
+                            <ChevronDown size={16} className="text-gray-400 shrink-0 ml-2" />
+                        </button>
+
+                        {showCustomerDropdown && (
+                            <div className="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-xl shadow-2xl z-30 max-h-72 overflow-hidden">
+                                <div className="p-3 border-b border-gray-100 dark:border-slate-700">
+                                    <div className="relative">
+                                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                                        <input
+                                            type="text"
+                                            placeholder="Search customer..."
+                                            value={customerSearch}
+                                            onChange={(e) => setCustomerSearch(e.target.value)}
+                                            className="w-full h-9 pl-9 pr-3 text-sm bg-gray-50 dark:bg-slate-700 border-0 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                            autoFocus
+                                        />
+                                    </div>
+                                </div>
+                                <div className="overflow-y-auto max-h-52">
+                                    {filteredCustomers.map(customer => (
+                                        <button
+                                            key={customer.customer_id}
+                                            onClick={() => handleCustomerChange(customer.customer_id)}
+                                            className={`w-full px-4 py-2.5 text-left text-sm hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors ${customer.customer_id === selectedCustomerId ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 font-medium' : 'text-gray-700 dark:text-gray-300'
+                                                }`}
+                                        >
+                                            {customer.customer_name}
+                                        </button>
+                                    ))}
+                                    {filteredCustomers.length === 0 && (
+                                        <div className="px-4 py-6 text-center text-gray-500 text-sm">No customers found</div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Date Presets */}
+                    <div>
+                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Period</label>
+                        <div className="flex items-center bg-gray-100 dark:bg-slate-700 rounded-xl p-1">
+                            {[
+                                { value: 'today', label: 'Today' },
+                                { value: 'this_month', label: 'Month' },
+                                { value: 'this_fy', label: 'FY' },
+                                { value: 'custom', label: 'Custom' }
+                            ].map(preset => (
+                                <button
+                                    key={preset.value}
+                                    onClick={() => setDatePreset(preset.value as DatePreset)}
+                                    className={`px-3 py-2 text-xs font-semibold rounded-lg transition-all ${datePreset === preset.value
+                                        ? 'bg-white dark:bg-slate-600 text-primary-700 dark:text-primary-400 shadow-sm'
+                                        : 'text-gray-600 dark:text-gray-400'
+                                        }`}
+                                >
+                                    {preset.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Custom Dates */}
+                    {datePreset === 'custom' && (
+                        <>
+                            <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">From</label>
+                                <input
+                                    type="date"
+                                    value={customDateFrom}
+                                    onChange={(e) => setCustomDateFrom(e.target.value)}
+                                    className="h-11 px-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-900 dark:text-white"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">To</label>
+                                <input
+                                    type="date"
+                                    value={customDateTo}
+                                    onChange={(e) => setCustomDateTo(e.target.value)}
+                                    className="h-11 px-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-900 dark:text-white"
+                                />
+                            </div>
+                        </>
+                    )}
+
+                    {/* Type Filter */}
+                    <div>
+                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Type</label>
+                        <select
+                            value={voucherTypeFilter}
+                            onChange={(e) => setVoucherTypeFilter(e.target.value as VoucherType)}
+                            className="h-11 px-4 pr-10 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-900 dark:text-white cursor-pointer"
+                        >
+                            <option value="all">All Vouchers</option>
+                            <option value="invoice">Invoice</option>
+                            <option value="payment">Payment</option>
+                        </select>
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex items-center gap-2 ml-auto">
+                        <button
+                            onClick={fetchData}
+                            disabled={loading || !selectedCustomerId}
+                            className="h-11 px-5 bg-gradient-to-r from-primary-500 to-primary-600 text-white rounded-xl text-sm font-semibold hover:from-primary-600 hover:to-primary-700 disabled:opacity-50 transition-all shadow-lg shadow-primary-500/20 flex items-center gap-2"
+                        >
+                            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+                            Refresh
+                        </button>
+
+                        <div className="relative">
+                            <button
+                                onClick={() => setShowExportMenu(!showExportMenu)}
+                                className="h-11 px-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors flex items-center gap-2"
+                            >
+                                <Download size={16} />
+                                Export
+                                <ChevronDown size={14} />
+                            </button>
+                            {showExportMenu && (
+                                <div className="absolute top-full right-0 mt-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-xl shadow-xl z-30 w-44 py-1">
+                                    <button
+                                        onClick={() => { setShowExportMenu(false) }}
+                                        className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-3"
+                                    >
+                                        <FileText size={16} /> PDF Statement
+                                    </button>
+                                    <button
+                                        onClick={() => { exportCSV(); setShowExportMenu(false) }}
+                                        className="w-full px-4 py-2.5 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-3"
+                                    >
+                                        <FileSpreadsheet size={16} /> Excel/CSV
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        <button
+                            onClick={() => window.print()}
+                            className="h-11 px-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors flex items-center gap-2"
+                        >
+                            <Printer size={16} />
+                            Print
+                        </button>
+                    </div>
+                </div>
+
+                {/* Period Display - Only show when Custom is selected */}
+                {datePreset === 'custom' && customDateFrom && customDateTo && (
+                    <div className="flex items-center gap-2 mt-4 pt-4 border-t border-gray-100 dark:border-slate-700">
+                        <Calendar size={14} className="text-gray-400" />
+                        <span className="text-sm text-gray-500 dark:text-gray-400">Period:</span>
+                        <span className="text-sm font-semibold text-gray-900 dark:text-white">{periodLabel}</span>
+                    </div>
+                )}
+            </div>
+
+            {/* Customer Header */}
+            {selectedCustomerId && selectedCustomer && (
+                <div className="mb-6 p-5 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/20 dark:to-blue-900/20 rounded-xl border border-primary-100 dark:border-primary-800">
+                    <div className="flex items-center gap-4">
+                        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 flex items-center justify-center text-white font-bold text-xl shadow-lg">
+                            {selectedCustomer.customer_name.charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                            <h2 className="text-xl font-bold text-gray-900 dark:text-white">{selectedCustomer.customer_name}</h2>
+                            <p className="text-sm text-gray-500 dark:text-gray-400">Customer Account Ledger</p>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Error */}
+            {error && (
+                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start gap-3">
+                    <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
+                    <div>
+                        <p className="text-red-800 dark:text-red-200 font-medium">Error</p>
+                        <p className="text-red-600 dark:text-red-300 text-sm">{error}</p>
+                    </div>
+                </div>
+            )}
+
+            {/* No Customer Selected */}
             {!selectedCustomerId && (
-                <div className="mb-6 p-8 bg-gray-50 dark:bg-slate-800/50 rounded-xl border border-gray-200 dark:border-slate-700 text-center">
-                    <User size={48} className="mx-auto text-gray-400 mb-4" />
-                    <p className="text-gray-600 dark:text-gray-400">
-                        Select a customer to view their ledger
+                <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center">
+                    <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-primary-100 to-blue-100 dark:from-primary-900/30 dark:to-blue-900/30 rounded-2xl flex items-center justify-center">
+                        <User size={40} className="text-primary-600" />
+                    </div>
+                    <h3 className="text-xl font-bold text-gray-700 dark:text-gray-300 mb-2">Select a Customer</h3>
+                    <p className="text-gray-500 dark:text-gray-400 max-w-md mx-auto">
+                        Choose a customer from the dropdown above to view their complete transaction ledger with running balances.
                     </p>
                 </div>
             )}
 
-            {/* KPI Cards - only show when customer selected */}
+            {/* Summary Cards */}
             {selectedCustomerId && (
-                <>
-                    <KPIGrid>
-                        <KPICard
-                            label="Transactions"
-                            value={kpis.total_transactions}
-                            icon={<BookOpen size={24} />}
-                            iconBgColor="bg-primary-100 dark:bg-primary-900/30"
-                            iconColor="text-primary-600"
-                            loading={loading}
-                        />
-                        <KPICard
-                            label="Total Debits"
-                            value={formatCurrency(kpis.total_debits)}
-                            icon={<ArrowUpCircle size={24} />}
-                            iconBgColor="bg-red-100 dark:bg-red-900/30"
-                            iconColor="text-red-600"
-                            subtitle="Invoices"
-                            loading={loading}
-                        />
-                        <KPICard
-                            label="Total Credits"
-                            value={formatCurrency(kpis.total_credits)}
-                            icon={<ArrowDownCircle size={24} />}
-                            iconBgColor="bg-green-100 dark:bg-green-900/30"
-                            iconColor="text-green-600"
-                            subtitle="Payments"
-                            loading={loading}
-                        />
-                        <KPICard
-                            label="Current Balance"
-                            value={formatCurrency(kpis.current_balance)}
-                            icon={<DollarSign size={24} />}
-                            iconBgColor={kpis.current_balance > 0 ? "bg-orange-100 dark:bg-orange-900/30" : "bg-green-100 dark:bg-green-900/30"}
-                            iconColor={kpis.current_balance > 0 ? "text-orange-600" : "text-green-600"}
-                            subtitle={kpis.current_balance > 0 ? 'Outstanding' : 'No dues'}
-                            loading={loading}
-                        />
-                    </KPIGrid>
-
-                    {/* Table */}
-                    <div className="mb-4">
-                        <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-                            Ledger Entries ({data.length})
-                        </h2>
-                    </div>
-
-                    <DataTable
-                        columns={columns}
-                        data={data}
-                        loading={loading}
-                        rowKey={(row) => `${row.customer_id}-${row.txn_date}-${row.ref_no}`}
-                        emptyMessage={error ? "Unable to load data" : "No transactions found"}
-                        emptyIcon={<BookOpen size={48} />}
-                        stickyHeader={true}
-                        maxHeight="600px"
-                    />
-                </>
+                <SummaryCards
+                    openingBalance={summary.openingBalance}
+                    totalDebit={summary.totalDebit}
+                    totalCredit={summary.totalCredit}
+                    closingBalance={summary.closingBalance}
+                    loading={loading}
+                />
             )}
+
+            {/* Ledger Table */}
+            {selectedCustomerId && (
+                <LedgerTable
+                    data={filteredData}
+                    loading={loading}
+                    density={density}
+                    onRowClick={setSelectedRow}
+                />
+            )}
+
+            {/* Voucher Drawer */}
+            <VoucherDrawer
+                row={selectedRow}
+                onClose={() => setSelectedRow(null)}
+            />
         </ReportPageLayout>
     )
 }

@@ -370,30 +370,55 @@ export default function InvoicePage() {
       }
       try {
         // Fetch order
-        const { data: orderData } = await supabase.from('orders').select('id, order_number, customer_name, customer_id').eq('id', orderId).single()
+        const { data: orderData } = await supabase.from('orders').select('id, order_number, customer_name, customer_id, invoice_status').eq('id', orderId).single()
         if (orderData) setOrder(orderData)
 
-        // Fetch invoice
-        const { data: invoiceData, error: invoiceError } = await supabase.from('invoices').select('*').eq('order_id', orderId).single()
+        // Fetch invoice - use maybeSingle to handle case when invoice doesn't exist
+        const { data: invoiceData, error: invoiceError } = await supabase
+          .from('invoices')
+          .select('*')
+          .eq('order_id', orderId)
+          .maybeSingle()
 
-        if (invoiceError) throw invoiceError
-        if (invoiceData) {
-          setInvoice(invoiceData)
+        if (invoiceError && invoiceError.code !== 'PGRST116') {
+          throw invoiceError
+        }
 
-          // Fetch Items
-          const { data: itemsData } = await supabase.from('invoice_items').select('*').eq('invoice_id', invoiceData.id).order('created_at', { ascending: true })
+        if (!invoiceData) {
+          // Invoice doesn't exist - this is an orphaned order
+          // Fix the order's invoice_status if it's marked as invoiced
+          if (orderData && (orderData as any).invoice_status === 'invoiced') {
+            console.log('[Invoice Page] Detected orphaned order, fixing invoice_status...')
+            await supabase
+              .from('orders')
+              .update({
+                invoice_id: null,
+                invoice_status: 'pending',
+                dispatch_status: 'not_dispatched'
+              })
+              .eq('id', orderId)
+          }
 
-          if (itemsData) {
-            setInvoiceItems(itemsData)
-            // Fetch Products Info
-            const skus = itemsData.map((i: any) => i.sku).filter(Boolean)
-            if (skus.length > 0 && supabase) {
-              const { data: pData } = await supabase.from('products').select('sku, hsn_sac, mrp').in('sku', skus)
-              if (pData) {
-                const map: any = {}
-                pData.forEach((p: any) => { if (p.sku) map[p.sku] = p })
-                setProductInfoMap(map)
-              }
+          setError('Invoice not found. It may have been deleted. Please go back and generate a new invoice.')
+          setLoading(false)
+          return
+        }
+
+        setInvoice(invoiceData)
+
+        // Fetch Items
+        const { data: itemsData } = await supabase.from('invoice_items').select('*').eq('invoice_id', invoiceData.id).order('created_at', { ascending: true })
+
+        if (itemsData) {
+          setInvoiceItems(itemsData)
+          // Fetch Products Info
+          const skus = itemsData.map((i: any) => i.sku).filter(Boolean)
+          if (skus.length > 0 && supabase) {
+            const { data: pData } = await supabase.from('products').select('sku, hsn_sac, mrp').in('sku', skus)
+            if (pData) {
+              const map: any = {}
+              pData.forEach((p: any) => { if (p.sku) map[p.sku] = p })
+              setProductInfoMap(map)
             }
           }
         }

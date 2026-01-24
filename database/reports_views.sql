@@ -7,8 +7,17 @@
 
 -- -----------------------------------------------------------------------------
 -- 1) v_invoice_register - Complete invoice listing with all related data
+--    Now includes actual paid_amount and balance_due calculated from order_payments
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_invoice_register AS
+WITH invoice_payments AS (
+    SELECT 
+        i.id AS invoice_id,
+        COALESCE(SUM(p.amount), 0) AS paid_amount
+    FROM invoices i
+    LEFT JOIN order_payments p ON p.invoice_id = i.id OR p.order_id = i.order_id
+    GROUP BY i.id
+)
 SELECT 
     i.id AS invoice_id,
     i.invoice_number,
@@ -23,13 +32,21 @@ SELECT
     COALESCE(i.subtotal, 0) AS subtotal_taxable,
     COALESCE(i.gst_amount, 0) AS gst_amount,
     COALESCE(i.total_amount, 0) AS grand_total,
+    COALESCE(ip.paid_amount, 0) AS paid_amount,
+    COALESCE(i.total_amount, 0) - COALESCE(ip.paid_amount, 0) AS balance_due,
     COALESCE(i.status, 'pending') AS invoice_status,
-    COALESCE(o.payment_status, 'pending') AS payment_status,
+    -- Dynamically calculate payment_status based on actual payments
+    CASE 
+        WHEN COALESCE(ip.paid_amount, 0) >= COALESCE(i.total_amount, 0) THEN 'paid'
+        WHEN COALESCE(ip.paid_amount, 0) > 0 THEN 'partial'
+        ELSE 'unpaid'
+    END AS payment_status,
     COALESCE(o.dispatch_status, 'pending') AS dispatch_status,
     i.created_at
 FROM invoices i
 LEFT JOIN orders o ON i.order_id = o.id
 LEFT JOIN price_lists pl ON o.price_list_id = pl.id
+LEFT JOIN invoice_payments ip ON ip.invoice_id = i.id
 ORDER BY i.created_at DESC;
 
 -- Grant access

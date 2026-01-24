@@ -130,8 +130,8 @@ function NavItemComponent({
                 <button
                     onClick={() => setIsOpen(!isOpen)}
                     className={`w-full flex items-center justify-between pr-3 ${paddingLeft} py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                            ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400'
-                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
+                        ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400'
+                        : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
                         }`}
                 >
                     <div className="flex items-center gap-3">
@@ -168,8 +168,8 @@ function NavItemComponent({
         <Link
             href={item.href}
             className={`flex items-center gap-3 ${paddingLeft} pr-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                    ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 border-l-3 border-primary-600'
-                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
+                ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 border-l-3 border-primary-600'
+                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
                 }`}
         >
             <Icon size={depth > 0 ? 16 : 18} className={isActive ? 'text-primary-600' : ''} />
@@ -187,10 +187,10 @@ export function Sidebar({ userRole }: SidebarProps) {
             <div className="p-5 border-b border-gray-200 dark:border-slate-700">
                 <Link href="/dashboard" className="flex items-center gap-3">
                     <div className="w-10 h-10 bg-gradient-to-br from-primary-600 to-primary-700 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-primary-600/25">
-                        E
+                        P
                     </div>
                     <div>
-                        <h1 className="text-lg font-bold text-gray-900 dark:text-white">ERP System</h1>
+                        <h1 className="text-lg font-bold text-gray-900 dark:text-white">ParWahFin</h1>
                         <p className="text-xs text-gray-500 dark:text-gray-400">Enterprise v1.0</p>
                     </div>
                 </Link>

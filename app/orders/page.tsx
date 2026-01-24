@@ -55,7 +55,9 @@ import {
   RotateCcw,
   ChevronRight,
   Search,
-  Trash2
+  Trash2,
+  Percent,
+  User
 } from 'lucide-react'
 
 // Global error handler to catch and suppress extension-related errors
@@ -118,6 +120,10 @@ if (typeof window !== 'undefined') {
   }
 }
 
+// GSTIN validation regex - matches DB constraint
+// Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
+
 // Extract subcategory from product name/SKU for Confectionery category
 // Returns null for products that should be excluded from all subcategories
 const getSubcategory = (productName: string, sku?: string): string | null => {
@@ -139,9 +145,10 @@ const getSubcategory = (productName: string, sku?: string): string | null => {
   }
   if (name.startsWith('jelly')) return 'Jelly'
 
-  // Candies - includes Imli Goli, Hearties, and all candy products
+  // Candies - includes Imli Goli, Hearties, Coco Bite, Coffee Time, Juicy Strawberry, and all candy products
   if (name.endsWith('candy') || name.includes(' candy') ||
-    name.includes('imli goli') || name.includes('hearties')) {
+    name.includes('imli goli') || name.includes('hearties') ||
+    name.includes('coco bite') || name.includes('coffee time') || name.includes('juicy')) {
     return 'Candies'
   }
 
@@ -151,8 +158,8 @@ const getSubcategory = (productName: string, sku?: string): string | null => {
   // Lollipop - but not jelly lollipop (already handled above)
   if (name.includes('lollipop')) return 'Lollipop'
 
-  // Toffees - specific products (removed hearties - now in Candies)
-  if (['coco bite', 'coffee time', 'juicy', 'mint ball', 'fruit ball', 'mix fruit'].some(t => name.includes(t))) {
+  // Toffees - specific products (removed coco bite, coffee time, juicy - now in Candies)
+  if (['mint ball', 'fruit ball', 'mix fruit'].some(t => name.includes(t))) {
     return 'Toffees'
   }
 
@@ -209,7 +216,8 @@ export default function OrdersPage() {
   const [customersLoaded, setCustomersLoaded] = useState(false)
   const [customerSearchFilter, setCustomerSearchFilter] = useState('')
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false)
-  const [newCustomerData, setNewCustomerData] = useState({ name: '', phone: '', customer_level: '' })
+  const [newCustomerData, setNewCustomerData] = useState({ name: '', phone: '', customer_level: '', gstin: '' })
+  const [newCustomerGstinError, setNewCustomerGstinError] = useState<string | null>(null)
   const [addingCustomer, setAddingCustomer] = useState(false)
 
   // Price lists state (for display)
@@ -536,7 +544,7 @@ export default function OrdersPage() {
 
       // Fetch invoice info for orders that have invoices
       const invoicedOrders = ordersWithItems.filter(o =>
-        (o as any).invoice_status === 'invoiced' && (o as any).invoice_id
+        (o as any).invoice_status === 'invoiced'
       )
 
       if (invoicedOrders.length > 0) {
@@ -553,6 +561,39 @@ export default function OrdersPage() {
           })
           if (mountedRef.current) {
             setInvoices(invoicesMap)
+          }
+
+          // ORPHAN DETECTION: Find orders marked as 'invoiced' but with no actual invoice
+          const orphanedOrderIds = invoicedOrders
+            .filter(o => !invoicesMap[o.id])
+            .map(o => o.id)
+
+          if (orphanedOrderIds.length > 0) {
+            console.log('[Orders] Detected orphaned orders (invoice_status=invoiced but no invoice):', orphanedOrderIds)
+
+            // Fix orphaned orders by resetting their invoice_status
+            const { error: fixError } = await supabase
+              .from('orders')
+              .update({
+                invoice_id: null,
+                invoice_status: 'pending',
+                dispatch_status: 'not_dispatched'
+              })
+              .in('id', orphanedOrderIds)
+
+            if (fixError) {
+              console.error('[Orders] Error fixing orphaned orders:', fixError.message)
+            } else {
+              console.log('[Orders] Fixed orphaned orders successfully')
+              // Update local state to reflect the fix
+              ordersWithItems.forEach(order => {
+                if (orphanedOrderIds.includes(order.id)) {
+                  (order as any).invoice_status = 'pending';
+                  (order as any).invoice_id = null;
+                  (order as any).dispatch_status = 'not_dispatched'
+                }
+              })
+            }
           }
         } else if (invoicesError) {
           console.error('Error fetching invoices:', invoicesError)
@@ -1148,6 +1189,14 @@ export default function OrdersPage() {
       return
     }
 
+    // Validate GSTIN if provided
+    const gstinValue = newCustomerData.gstin.trim().toUpperCase()
+    if (gstinValue && !GSTIN_REGEX.test(gstinValue)) {
+      setNewCustomerGstinError('Invalid GST number format (e.g. 27ABCDE1234F2Z5)')
+      return
+    }
+    setNewCustomerGstinError(null)
+
     if (mountedRef.current) {
       setAddingCustomer(true)
       setError(null)
@@ -1160,7 +1209,8 @@ export default function OrdersPage() {
           name: newCustomerData.name.trim(),
           phone: newCustomerData.phone.trim() || null,
           status: 'active',
-          customer_level: newCustomerData.customer_level
+          customer_level: newCustomerData.customer_level,
+          gstin: gstinValue || null
         })
         .select()
         .single()
@@ -1171,11 +1221,17 @@ export default function OrdersPage() {
             name: newCustomerData.name.trim(),
             phone: newCustomerData.phone.trim() || null,
             status: 'active',
-            customer_level: newCustomerData.customer_level
+            customer_level: newCustomerData.customer_level,
+            gstin: gstinValue || null
           }
         })
-        if (mountedRef.current) {
-          setError(`Failed to create customer: ${insertError.message}`)
+        // Check for GSTIN constraint error
+        if (insertError.message.includes('gstin') || insertError.code === '23514') {
+          setNewCustomerGstinError('Invalid GST number. Please check and try again.')
+        } else {
+          if (mountedRef.current) {
+            setError(`Failed to create customer: ${insertError.message}`)
+          }
         }
         return
       }
@@ -1188,7 +1244,8 @@ export default function OrdersPage() {
         setSelectedCustomerId(data.id)
         setCustomerName(data.name)
         setShowAddCustomerModal(false)
-        setNewCustomerData({ name: '', phone: '', customer_level: '' })
+        setNewCustomerData({ name: '', phone: '', customer_level: '', gstin: '' })
+        setNewCustomerGstinError(null)
         setSuccess('Customer added successfully')
       }
     } catch (err: any) {
@@ -1315,26 +1372,45 @@ export default function OrdersPage() {
         console.warn('Warning deleting payments:', paymentsDeleteError)
       }
 
-      // Step 5: Delete any dispatches associated with this order
-      const { error: dispatchDeleteError } = await supabase
-        .from('dispatches')
-        .delete()
-        .eq('order_id', orderId)
+      // Step 5: Delete any dispatches associated with this order (only if table exists)
+      // Check table existence first to avoid 404 errors in console
+      try {
+        const { error: dispatchDeleteError } = await supabase
+          .from('dispatches')
+          .delete()
+          .eq('order_id', orderId)
 
-      // Ignore dispatch deletion errors
-      if (dispatchDeleteError && !dispatchDeleteError.message.includes('does not exist')) {
-        console.warn('Warning deleting dispatches:', dispatchDeleteError)
+        if (dispatchDeleteError) {
+          // Only log if it's not a "table doesn't exist" type error
+          if (!dispatchDeleteError.message.includes('does not exist') &&
+            !dispatchDeleteError.message.includes('404') &&
+            dispatchDeleteError.code !== 'PGRST116') {
+            console.warn('Warning deleting dispatches:', dispatchDeleteError.message)
+          }
+        }
+      } catch (dispatchErr) {
+        // Silently ignore - table may not exist
+        console.log('[Order Delete] Dispatches table may not exist, skipping')
       }
 
-      // Step 6: Delete any order_dispatches associated with this order
-      const { error: orderDispatchDeleteError } = await supabase
-        .from('order_dispatches')
-        .delete()
-        .eq('order_id', orderId)
+      // Step 6: Delete any order_dispatches associated with this order (only if table exists)
+      try {
+        const { error: orderDispatchDeleteError } = await supabase
+          .from('order_dispatches')
+          .delete()
+          .eq('order_id', orderId)
 
-      // Ignore order_dispatch deletion errors
-      if (orderDispatchDeleteError && !orderDispatchDeleteError.message.includes('does not exist')) {
-        console.warn('Warning deleting order_dispatches:', orderDispatchDeleteError)
+        if (orderDispatchDeleteError) {
+          // Only log if it's not a "table doesn't exist" type error
+          if (!orderDispatchDeleteError.message.includes('does not exist') &&
+            !orderDispatchDeleteError.message.includes('404') &&
+            orderDispatchDeleteError.code !== 'PGRST116') {
+            console.warn('Warning deleting order_dispatches:', orderDispatchDeleteError.message)
+          }
+        }
+      } catch (orderDispatchErr) {
+        // Silently ignore - table may not exist
+        console.log('[Order Delete] Order_dispatches table may not exist, skipping')
       }
 
       // Step 7: Finally delete the order itself
@@ -1682,15 +1758,24 @@ export default function OrdersPage() {
         .from('invoices')
         .select('id, invoice_number')
         .eq('order_id', orderId)
-        .single()
+        .maybeSingle()  // Use maybeSingle to handle case when invoice doesn't exist
 
       if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
         console.error('Error fetching invoice:', error)
         return
       }
 
-      if (data && mountedRef.current) {
-        setInvoices(prev => ({ ...prev, [orderId]: data }))
+      if (mountedRef.current) {
+        if (data) {
+          setInvoices(prev => ({ ...prev, [orderId]: data }))
+        } else {
+          // Invoice was deleted - remove from state
+          setInvoices(prev => {
+            const newState = { ...prev }
+            delete newState[orderId]
+            return newState
+          })
+        }
       }
     } catch (err: any) {
       console.error('Error in fetchInvoiceForOrder:', err)
@@ -1920,38 +2005,71 @@ export default function OrdersPage() {
           {/* Create Order Form */}
           {/* Create Order Form */}
           {showCreateForm && canModifyOrders && (
-            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8 transition-all duration-300 animate-in fade-in slide-in-from-top-4">
-              <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-                <div>
-                  <h2 className="text-lg font-semibold text-gray-900">Create New Order</h2>
-                  <p className="text-sm text-gray-500">Enter customer details and add items to the order</p>
+            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-gray-200 dark:border-slate-700 overflow-hidden mb-8 transition-all duration-300 animate-in fade-in slide-in-from-top-4">
+              {/* Premium Header */}
+              <div className="relative overflow-hidden">
+                <div className="absolute inset-0 bg-gradient-to-r from-primary-600 via-primary-500 to-blue-500"></div>
+                <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHZpZXdCb3g9IjAgMCA2MCA2MCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48ZyBmaWxsPSJub25lIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiPjxnIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iMC4xIj48cGF0aCBkPSJNMzYgMzBoLTZWMGg2djMwem0wIDMwaC02VjQyaDZ2MTh6Ii8+PC9nPjwvZz48L3N2Zz4=')] opacity-30"></div>
+                <div className="relative px-8 py-6 flex items-center justify-between">
+                  <div className="flex items-center gap-4">
+                    <div className="w-14 h-14 bg-white/20 backdrop-blur-sm rounded-2xl flex items-center justify-center shadow-lg">
+                      <ShoppingCart size={28} className="text-white" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-white">Create New Order</h2>
+                      <p className="text-primary-100 text-sm">Enter customer details and add items to the order</p>
+                    </div>
+                  </div>
+                  <div className="hidden md:flex items-center gap-3 bg-white/10 backdrop-blur-sm rounded-xl px-4 py-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-full bg-white text-primary-600 flex items-center justify-center font-bold text-sm">1</div>
+                      <span className="text-white text-sm font-medium">Customer</span>
+                    </div>
+                    <ChevronRight size={16} className="text-white/50" />
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-full bg-white/30 text-white flex items-center justify-center font-bold text-sm">2</div>
+                      <span className="text-white/70 text-sm">Items</span>
+                    </div>
+                    <ChevronRight size={16} className="text-white/50" />
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-full bg-white/30 text-white flex items-center justify-center font-bold text-sm">3</div>
+                      <span className="text-white/70 text-sm">Review</span>
+                    </div>
+                  </div>
                 </div>
-                {/* Close button optional since we have Cancel at top */}
               </div>
 
-              <div className="p-6 space-y-8">
+              <div className="p-8 space-y-8">
                 {/* Customer & Pricing Section */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Customer Selection */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <label className="text-sm font-medium text-gray-700">Customer Details *</label>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                  {/* Customer Selection Card */}
+                  <div className="bg-gradient-to-br from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 rounded-2xl p-6 border border-gray-200 dark:border-slate-600 shadow-sm">
+                    <div className="flex items-center justify-between mb-5">
+                      <div className="flex items-center gap-3">
+                        <div className="p-2.5 bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl shadow-lg shadow-blue-500/20">
+                          <User size={18} className="text-white" />
+                        </div>
+                        <div>
+                          <h3 className="font-bold text-gray-900 dark:text-white">Customer Details</h3>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">Select or add a customer</p>
+                        </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setShowAddCustomerModal(true)}
-                        className="text-sm text-primary-600 hover:text-primary-700 font-medium flex items-center gap-1 transition-colors"
+                        className="px-4 py-2 bg-gradient-to-r from-primary-500 to-primary-600 text-white text-sm font-semibold rounded-xl hover:from-primary-600 hover:to-primary-700 transition-all shadow-md shadow-primary-500/20 flex items-center gap-1.5"
                       >
                         <Plus size={16} />
                         New Customer
                       </button>
                     </div>
 
-                    <div className="space-y-3">
+                    <div className="space-y-4">
                       <div className="relative">
                         <select
                           value={selectedCustomerId || ''}
                           onChange={(e) => handleCustomerSelect(e.target.value)}
-                          className="w-full h-11 pl-3 pr-8 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm transition-shadow shadow-sm outline-none cursor-pointer"
+                          className="w-full h-12 pl-4 pr-10 bg-white dark:bg-slate-600 border-2 border-gray-200 dark:border-slate-500 rounded-xl focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 text-sm font-medium transition-all shadow-sm outline-none cursor-pointer text-gray-800 dark:text-white"
                         >
                           <option value="">Select existing customer...</option>
                           {filteredCustomers.map((customer) => (
@@ -1962,38 +2080,41 @@ export default function OrdersPage() {
                         </select>
                       </div>
 
-                      {/* Search Filter for Customers - Only show if many customers */}
+                      {/* Search Filter for Customers */}
                       {customers.length > 5 && (
                         <div className="relative">
+                          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                           <input
                             type="text"
-                            placeholder="Filter customers..."
+                            placeholder="Search customers..."
                             value={customerSearchFilter}
                             onChange={(e) => setCustomerSearchFilter(e.target.value)}
-                            className="w-full h-9 px-3 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white transition-all outline-none"
+                            className="w-full h-10 pl-9 pr-3 bg-white dark:bg-slate-600 border border-gray-200 dark:border-slate-500 rounded-xl text-sm text-gray-700 dark:text-gray-200 focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none"
                           />
                         </div>
                       )}
 
-                      <div className="relative pt-2">
-                        <div className="absolute top-0 left-0 pl-1 flex items-center pointer-events-none">
-                          <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Or Guest</span>
-                        </div>
-                        <input
-                          type="text"
-                          value={customerName}
-                          onChange={(e) => {
-                            setCustomerName(e.target.value)
-                            if (selectedCustomerId) {
-                              setSelectedCustomerId(null)
-                              setSelectedPriceListId(null)
-                            }
-                          }}
-                          placeholder="Enter guest customer name manually"
-                          className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
-                          required
-                        />
+                      {/* Divider */}
+                      <div className="relative flex items-center py-2">
+                        <div className="flex-grow border-t border-gray-200 dark:border-slate-500"></div>
+                        <span className="flex-shrink mx-3 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Or Guest Order</span>
+                        <div className="flex-grow border-t border-gray-200 dark:border-slate-500"></div>
                       </div>
+
+                      <input
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value)
+                          if (selectedCustomerId) {
+                            setSelectedCustomerId(null)
+                            setSelectedPriceListId(null)
+                          }
+                        }}
+                        placeholder="Enter guest customer name"
+                        className="w-full h-12 px-4 bg-white dark:bg-slate-600 border-2 border-dashed border-gray-300 dark:border-slate-500 rounded-xl focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 focus:border-solid text-sm shadow-sm outline-none text-gray-800 dark:text-white placeholder:text-gray-400"
+                        required
+                      />
                     </div>
 
                     {/* Selected Customer Info Card */}
@@ -2001,22 +2122,26 @@ export default function OrdersPage() {
                       const selectedCustomer = customers.find(c => c.id === selectedCustomerId)
                       if (selectedCustomer && (selectedCustomer.customer_level || selectedCustomer.default_price_list_id)) {
                         return (
-                          <div className="mt-3 p-3 bg-blue-50/50 border border-blue-100 rounded-lg text-sm space-y-1 animate-in fade-in slide-in-from-top-1">
-                            {selectedCustomer.customer_level && (
-                              <div className="flex items-center gap-2 text-blue-900">
-                                <span className="font-semibold text-xs uppercase tracking-wider text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">Level</span>
-                                <span>{selectedCustomer.customer_level.toUpperCase()}</span>
+                          <div className="mt-4 p-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800 rounded-xl animate-in fade-in slide-in-from-top-2">
+                            <div className="flex items-start gap-3">
+                              <div className="p-2 bg-green-500 rounded-lg">
+                                <CheckCircle size={16} className="text-white" />
                               </div>
-                            )}
-                            {selectedCustomer.default_price_list_id && (
-                              <div className="flex items-center gap-2 text-blue-900">
-                                <span className="font-semibold text-xs uppercase tracking-wider text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">Price List</span>
-                                <span>{priceLists.find(pl => pl.id === selectedCustomer.default_price_list_id)?.name || 'Unknown'}</span>
+                              <div className="flex-1 space-y-2">
+                                <p className="font-semibold text-green-800 dark:text-green-300 text-sm">Customer Selected</p>
+                                <div className="flex flex-wrap gap-2">
+                                  {selectedCustomer.customer_level && (
+                                    <span className="inline-flex items-center px-2.5 py-1 bg-white dark:bg-slate-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-slate-600">
+                                      Level: <span className="ml-1 text-primary-600 dark:text-primary-400">{selectedCustomer.customer_level.toUpperCase()}</span>
+                                    </span>
+                                  )}
+                                  {selectedCustomer.default_price_list_id && (
+                                    <span className="inline-flex items-center px-2.5 py-1 bg-white dark:bg-slate-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-slate-600">
+                                      Price List: <span className="ml-1 text-primary-600 dark:text-primary-400">{priceLists.find(pl => pl.id === selectedCustomer.default_price_list_id)?.name || 'Default'}</span>
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            )}
-                            <div className="text-xs text-blue-600/80 pt-1 flex items-center gap-1">
-                              <CheckCircle size={12} />
-                              Prices applied automatically
                             </div>
                           </div>
                         )
@@ -2026,302 +2151,319 @@ export default function OrdersPage() {
                   </div>
 
                   {/* Universal Margin Selector (5%, 7%, 8%) */}
-                  <div className="space-y-4">
-                    <label className="text-sm font-medium text-gray-700">Margin Selection</label>
-                    <div className={`p-5 rounded-xl border space-y-3 h-full flex flex-col justify-center transition-colors ${(() => {
+                  <div className="bg-gradient-to-br from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 rounded-2xl p-6 border border-gray-200 dark:border-slate-600 shadow-sm">
+                    <div className="flex items-center gap-3 mb-5">
+                      <div className="p-2.5 bg-gradient-to-br from-purple-500 to-purple-600 rounded-xl shadow-lg shadow-purple-500/20">
+                        <Percent size={18} className="text-white" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-gray-900 dark:text-white">Margin Selection</h3>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">Set pricing margin for order</p>
+                      </div>
+                    </div>
+
+                    {(() => {
                       const isMarginApplicable = newOrderItems.some(item => {
                         const category = categories.find(c => c.id === item.category_id)
                         if (!category) return false
                         const name = category.name.toLowerCase()
                         return name.includes('confectionery') || name.includes('vinsa')
                       })
-                      return isMarginApplicable ? 'bg-gray-50 border-gray-200' : 'bg-gray-100 border-gray-200 opacity-75'
-                    })()
-                      }`}>
-                      {(() => {
-                        const isMarginApplicable = newOrderItems.some(item => {
-                          const category = categories.find(c => c.id === item.category_id)
-                          if (!category) return false
-                          const name = category.name.toLowerCase()
-                          return name.includes('confectionery') || name.includes('vinsa')
-                        })
-
-                        return (
-                          <>
-                            <div className={`flex gap-3 ${!isMarginApplicable ? 'opacity-50 pointer-events-none' : ''}`}>
-                              {[5, 7, 8].map((margin) => (
-                                <label
-                                  key={margin}
-                                  className={`flex-1 flex items-center justify-center gap-2 p-3 rounded-lg border-2 cursor-pointer transition-all ${selectedMargin === margin
-                                    ? 'border-primary-500 bg-primary-50 text-primary-700'
-                                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
-                                    }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name="margin"
-                                    value={margin}
-                                    checked={selectedMargin === margin}
-                                    onChange={() => setSelectedMargin(margin as 5 | 7 | 8)}
-                                    disabled={!isMarginApplicable}
-                                    className="sr-only"
-                                  />
-                                  <span className="text-lg font-bold">{margin}%</span>
-                                </label>
-                              ))}
-                            </div>
-                            <div className="min-h-[20px]">
-                              {isMarginApplicable ? (
-                                <p className="text-xs text-gray-500 animate-in fade-in">
-                                  Selected: <span className="font-medium text-gray-900">Universal Price List - {selectedMargin}%</span>
-                                </p>
-                              ) : (
-                                <p className="text-xs text-gray-500 italic flex items-center gap-1">
-                                  <Ban size={12} /> Margin selection applies only to Confectionery/Vinsa items. Default (5%) will be used.
-                                </p>
-                              )}
-                            </div>
-                          </>
-                        )
-                      })()}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="border-t border-gray-100 my-6"></div>
-
-                {/* Order Items Section */}
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-lg font-medium text-gray-900">Order Items</h3>
-                    <div className="text-xs font-medium text-blue-700 bg-blue-50 px-3 py-1 rounded-full border border-blue-100">
-                      {newOrderItems.length} {newOrderItems.length === 1 ? 'item' : 'items'}
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    {newOrderItems.map((item, index) => {
-                      // Logic for filtering
-                      const categoryProducts = item.category_id
-                        ? products.filter(p => p.category_id === item.category_id && p.is_active)
-                        : []
-                      const searchTerm = productSearchFilter[index] || ''
-                      const searchFilteredProducts = searchTerm
-                        ? categoryProducts.filter(p =>
-                          p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          p.sku.toLowerCase().includes(searchTerm.toLowerCase())
-                        )
-                        : categoryProducts
-
-                      // Check if category is Confectionery for subcategory chips
-                      const selectedCategory = item.category_id ? categories.find(c => c.id === item.category_id) : null
-                      const isConfectionery = selectedCategory?.name.toLowerCase().includes('confectionery') || false
-
-                      // Get available subcategories from products (filter out null values)
-                      const availableSubcategories = isConfectionery
-                        ? Array.from(new Set(searchFilteredProducts.map(p => getSubcategory(p.product_name, p.sku)).filter(s => s !== null))).sort() as string[]
-                        : []
-
-                      // Apply subcategory filter
-                      const currentSubcategory = selectedSubcategory[index] || 'All'
-                      const filteredProducts = (isConfectionery && currentSubcategory !== 'All')
-                        ? searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === currentSubcategory)
-                        : searchFilteredProducts
-
-                      const selectedProduct = item.product_id ? products.find(p => p.id === item.product_id) : null
-                      const stockQuantity = selectedProduct ? (inventoryBySku[selectedProduct.sku] ?? 0) : 0
 
                       return (
-                        <div key={index} className="p-5 bg-white rounded-xl border border-gray-200 relative group transition-all hover:border-gray-300 shadow-sm hover:shadow-md">
-                          {newOrderItems.length > 1 && (
-                            <button
-                              onClick={() => {
-                                setNewOrderItems(newOrderItems.filter((_, i) => i !== index))
-                                setProductSearchFilter(prev => {
-                                  const updated = { ...prev }
-                                  delete updated[index]
-                                  return updated
-                                })
-                              }}
-                              className="absolute top-4 right-4 p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors opacity-100 md:opacity-0 group-hover:opacity-100 z-10"
-                              title="Remove Item"
-                            >
-                              <X size={18} />
-                            </button>
-                          )}
-
-                          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-end">
-                            {/* Category */}
-                            <div className="md:col-span-3 space-y-1.5">
-                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Category</label>
-                              <select
-                                value={item.category_id}
-                                onChange={(e) => {
-                                  const updated = [...newOrderItems]
-                                  updated[index].category_id = e.target.value
-                                  updated[index].product_id = ''
-                                  setNewOrderItems(updated)
-                                  setProductSearchFilter(prev => ({ ...prev, [index]: '' }))
-                                  setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
-                                }}
-                                className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer"
-                                required
+                        <>
+                          <div className={`grid grid-cols-3 gap-3 ${!isMarginApplicable ? 'opacity-50 pointer-events-none' : ''}`}>
+                            {[5, 7, 8].map((margin) => (
+                              <label
+                                key={margin}
+                                className={`relative flex flex-col items-center justify-center p-4 rounded-xl border-2 cursor-pointer transition-all ${selectedMargin === margin
+                                  ? 'border-primary-500 bg-gradient-to-br from-primary-50 to-blue-50 dark:from-primary-900/30 dark:to-blue-900/30 shadow-lg shadow-primary-500/10'
+                                  : 'border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 hover:border-primary-300 hover:shadow-md'
+                                  }`}
                               >
-                                <option value="">Select Category</option>
-                                {categories.map((cat) => (
-                                  <option key={cat.id} value={cat.id}>{cat.name}</option>
-                                ))}
-                              </select>
-                            </div>
-
-                            {/* Subcategory Chips - Only show for Confectionery */}
-                            {isConfectionery && availableSubcategories.length > 0 && (
-                              <div className="md:col-span-9 space-y-1.5">
-                                <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Mini Category</label>
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
-                                      // Clear product selection when subcategory changes
-                                      const updated = [...newOrderItems]
-                                      updated[index].product_id = ''
-                                      setNewOrderItems(updated)
-                                    }}
-                                    className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === 'All'
-                                      ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                                      : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
-                                      }`}
-                                  >
-                                    All ({searchFilteredProducts.length})
-                                  </button>
-                                  {['Candies', 'Toffees', 'Enrich', 'Lollipop', 'Eclairs', 'Jelly']
-                                    .filter(sub => availableSubcategories.includes(sub))
-                                    .map(sub => {
-                                      const count = searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === sub).length
-                                      return (
-                                        <button
-                                          key={sub}
-                                          type="button"
-                                          onClick={() => {
-                                            setSelectedSubcategory(prev => ({ ...prev, [index]: sub }))
-                                            // Clear product selection when subcategory changes
-                                            const updated = [...newOrderItems]
-                                            updated[index].product_id = ''
-                                            setNewOrderItems(updated)
-                                          }}
-                                          className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === sub
-                                            ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                                            : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
-                                            }`}
-                                        >
-                                          {sub} ({count})
-                                        </button>
-                                      )
-                                    })}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Product */}
-                            <div className="md:col-span-5 space-y-1.5">
-                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Product</label>
-                              <div className="space-y-2">
-                                {item.category_id && (
-                                  <div className="relative">
-                                    <input
-                                      type="text"
-                                      placeholder="Filter product..."
-                                      value={productSearchFilter[index] || ''}
-                                      onChange={(e) => setProductSearchFilter(prev => ({ ...prev, [index]: e.target.value }))}
-                                      className="w-full h-8 px-2 bg-gray-50 border-b border-gray-200 text-xs focus:ring-0 focus:border-primary-500 text-gray-700 rounded-t-lg outline-none"
-                                    />
+                                <input
+                                  type="radio"
+                                  name="margin"
+                                  value={margin}
+                                  checked={selectedMargin === margin}
+                                  onChange={() => setSelectedMargin(margin as 5 | 7 | 8)}
+                                  disabled={!isMarginApplicable}
+                                  className="sr-only"
+                                />
+                                {selectedMargin === margin && (
+                                  <div className="absolute -top-2 -right-2 w-5 h-5 bg-primary-500 rounded-full flex items-center justify-center shadow-md">
+                                    <CheckCircle size={12} className="text-white" />
                                   </div>
                                 )}
-                                <select
-                                  value={item.product_id}
-                                  onChange={(e) => {
+                                <span className={`text-2xl font-bold ${selectedMargin === margin ? 'text-primary-600 dark:text-primary-400' : 'text-gray-700 dark:text-gray-200'}`}>
+                                  {margin}%
+                                </span>
+                                <span className={`text-[10px] uppercase font-semibold tracking-wider mt-1 ${selectedMargin === margin ? 'text-primary-500' : 'text-gray-400'}`}>
+                                  Margin
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                          <div className="mt-4 pt-4 border-t border-gray-200 dark:border-slate-500">
+                            {isMarginApplicable ? (
+                              <p className="text-sm text-gray-600 dark:text-gray-300 flex items-center gap-2">
+                                <CheckCircle size={14} className="text-green-500" />
+                                Active: <span className="font-bold text-primary-600 dark:text-primary-400">Universal Price List - {selectedMargin}%</span>
+                              </p>
+                            ) : (
+                              <p className="text-sm text-gray-500 dark:text-gray-400 italic flex items-center gap-2">
+                                <AlertCircle size={14} className="text-amber-500" />
+                                Margin selection applies only to Confectionery/Vinsa items
+                              </p>
+                            )}
+                          </div>
+                        </>
+                      )
+                    })()}
+                  </div>
+                </div>
+
+                {/* Order Items Section Header */}
+                <div className="flex items-center justify-between pt-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-gradient-to-br from-green-500 to-emerald-600 rounded-xl shadow-lg shadow-green-500/20">
+                      <Package size={18} className="text-white" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-gray-900 dark:text-white text-lg">Order Items</h3>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">Add products to your order</p>
+                    </div>
+                  </div>
+                  <div className="px-4 py-2 bg-gradient-to-r from-primary-500 to-blue-500 text-white text-sm font-bold rounded-xl shadow-lg shadow-primary-500/20">
+                    {newOrderItems.length} {newOrderItems.length === 1 ? 'Item' : 'Items'}
+                  </div>
+                </div>
+
+                <div className="space-y-5">
+                  {newOrderItems.map((item, index) => {
+                    // Logic for filtering
+                    const categoryProducts = item.category_id
+                      ? products.filter(p => p.category_id === item.category_id && p.is_active)
+                      : []
+                    const searchTerm = productSearchFilter[index] || ''
+                    const searchFilteredProducts = searchTerm
+                      ? categoryProducts.filter(p =>
+                        p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                        p.sku.toLowerCase().includes(searchTerm.toLowerCase())
+                      )
+                      : categoryProducts
+
+                    // Check if category is Confectionery for subcategory chips
+                    const selectedCategory = item.category_id ? categories.find(c => c.id === item.category_id) : null
+                    const isConfectionery = selectedCategory?.name.toLowerCase().includes('confectionery') || false
+
+                    // Get available subcategories from products (filter out null values)
+                    const availableSubcategories = isConfectionery
+                      ? Array.from(new Set(searchFilteredProducts.map(p => getSubcategory(p.product_name, p.sku)).filter(s => s !== null))).sort() as string[]
+                      : []
+
+                    // Apply subcategory filter
+                    const currentSubcategory = selectedSubcategory[index] || 'All'
+                    const filteredProducts = (isConfectionery && currentSubcategory !== 'All')
+                      ? searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === currentSubcategory)
+                      : searchFilteredProducts
+
+                    const selectedProduct = item.product_id ? products.find(p => p.id === item.product_id) : null
+                    const stockQuantity = selectedProduct ? (inventoryBySku[selectedProduct.sku] ?? 0) : 0
+
+                    return (
+                      <div key={index} className="p-5 bg-white rounded-xl border border-gray-200 relative group transition-all hover:border-gray-300 shadow-sm hover:shadow-md">
+                        {newOrderItems.length > 1 && (
+                          <button
+                            onClick={() => {
+                              setNewOrderItems(newOrderItems.filter((_, i) => i !== index))
+                              setProductSearchFilter(prev => {
+                                const updated = { ...prev }
+                                delete updated[index]
+                                return updated
+                              })
+                            }}
+                            className="absolute top-4 right-4 p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors opacity-100 md:opacity-0 group-hover:opacity-100 z-10"
+                            title="Remove Item"
+                          >
+                            <X size={18} />
+                          </button>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-end">
+                          {/* Category */}
+                          <div className="md:col-span-3 space-y-1.5">
+                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Category</label>
+                            <select
+                              value={item.category_id}
+                              onChange={(e) => {
+                                const updated = [...newOrderItems]
+                                updated[index].category_id = e.target.value
+                                updated[index].product_id = ''
+                                setNewOrderItems(updated)
+                                setProductSearchFilter(prev => ({ ...prev, [index]: '' }))
+                                setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
+                              }}
+                              className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer"
+                              required
+                            >
+                              <option value="">Select Category</option>
+                              {categories.map((cat) => (
+                                <option key={cat.id} value={cat.id}>{cat.name}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Subcategory Chips - Only show for Confectionery */}
+                          {isConfectionery && availableSubcategories.length > 0 && (
+                            <div className="md:col-span-9 space-y-1.5">
+                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Sub-Category</label>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSubcategory(prev => ({ ...prev, [index]: 'All' }))
+                                    // Clear product selection when subcategory changes
                                     const updated = [...newOrderItems]
-                                    const product = products.find(p => p.id === e.target.value)
-                                    updated[index].product_id = e.target.value
-                                    updated[index].product_sku = product?.sku
-                                    updated[index].product_name = product?.product_name
+                                    updated[index].product_id = ''
                                     setNewOrderItems(updated)
                                   }}
-                                  className={`w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer ${item.category_id ? 'rounded-t-none mt-0 border-t-0' : ''}`}
-                                  required
-                                  disabled={!item.category_id}
+                                  className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === 'All'
+                                    ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                    : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
+                                    }`}
                                 >
-                                  <option value="">Select Product</option>
-                                  {filteredProducts.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.product_name} ({p.sku})</option>
-                                  ))}
-                                </select>
-                                {selectedProduct && (
-                                  <div className="text-xs flex items-center gap-1.5 pt-1">
-                                    <span className={`w-2 h-2 rounded-full ${stockQuantity > 0 ? 'bg-green-500' : 'bg-red-500'}`}></span>
-                                    <span className="text-gray-500">Available Stock:</span>
-                                    <span className="font-medium text-gray-900">{stockQuantity} units</span>
-                                  </div>
-                                )}
+                                  All ({searchFilteredProducts.length})
+                                </button>
+                                {['Candies', 'Toffees', 'Enrich', 'Lollipop', 'Eclairs', 'Jelly']
+                                  .filter(sub => availableSubcategories.includes(sub))
+                                  .map(sub => {
+                                    const count = searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === sub).length
+                                    return (
+                                      <button
+                                        key={sub}
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedSubcategory(prev => ({ ...prev, [index]: sub }))
+                                          // Clear product selection when subcategory changes
+                                          const updated = [...newOrderItems]
+                                          updated[index].product_id = ''
+                                          setNewOrderItems(updated)
+                                        }}
+                                        className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === sub
+                                          ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                          : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
+                                          }`}
+                                      >
+                                        {sub} ({count})
+                                      </button>
+                                    )
+                                  })}
                               </div>
                             </div>
+                          )}
 
-                            {/* UOM */}
-                            <div className="md:col-span-2 space-y-1.5">
-                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">UOM</label>
-                              <div className="h-10 px-3 flex items-center bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-500 cursor-not-allowed font-medium shadow-sm">
-                                CARTON
-                              </div>
-                            </div>
-
-                            {/* Quantity */}
-                            <div className="md:col-span-2 space-y-1.5">
-                              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Qty (Cartons)</label>
-                              <input
-                                type="number"
-                                min="0.01"
-                                step="0.01"
-                                value={item.quantity}
+                          {/* Product */}
+                          <div className="md:col-span-5 space-y-1.5">
+                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Product</label>
+                            <div className="space-y-2">
+                              {item.category_id && (
+                                <div className="relative">
+                                  <input
+                                    type="text"
+                                    placeholder="Filter product..."
+                                    value={productSearchFilter[index] || ''}
+                                    onChange={(e) => setProductSearchFilter(prev => ({ ...prev, [index]: e.target.value }))}
+                                    className="w-full h-8 px-2 bg-gray-50 border-b border-gray-200 text-xs focus:ring-0 focus:border-primary-500 text-gray-700 rounded-t-lg outline-none"
+                                  />
+                                </div>
+                              )}
+                              <select
+                                value={item.product_id}
                                 onChange={(e) => {
                                   const updated = [...newOrderItems]
-                                  updated[index].quantity = parseFloat(e.target.value) || 0
+                                  const product = products.find(p => p.id === e.target.value)
+                                  updated[index].product_id = e.target.value
+                                  updated[index].product_sku = product?.sku
+                                  updated[index].product_name = product?.product_name
                                   setNewOrderItems(updated)
                                 }}
-                                className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm font-medium text-right shadow-sm outline-none"
+                                className={`w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer ${item.category_id ? 'rounded-t-none mt-0 border-t-0' : ''}`}
                                 required
-                                disabled={!item.product_id}
-                              />
+                                disabled={!item.category_id}
+                              >
+                                <option value="">Select Product</option>
+                                {filteredProducts.map((p) => (
+                                  <option key={p.id} value={p.id}>{p.product_name} ({p.sku})</option>
+                                ))}
+                              </select>
+                              {selectedProduct && (
+                                <div className="text-xs flex items-center gap-1.5 pt-1">
+                                  <span className={`w-2 h-2 rounded-full ${stockQuantity > 0 ? 'bg-green-500' : 'bg-red-500'}`}></span>
+                                  <span className="text-gray-500">Available Stock:</span>
+                                  <span className="font-medium text-gray-900">{stockQuantity} units</span>
+                                </div>
+                              )}
                             </div>
                           </div>
-                        </div>
-                      )
-                    })}
-                  </div>
 
-                  <button
-                    onClick={() => setNewOrderItems([...newOrderItems, { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])}
-                    className="w-full py-4 border-2 border-dashed border-gray-300 rounded-xl text-gray-500 font-medium hover:border-primary-500 hover:text-primary-600 hover:bg-primary-50/50 transition-all flex items-center justify-center gap-2 group"
-                  >
-                    <div className="p-1 bg-gray-200 rounded-full group-hover:bg-primary-100 transition-colors">
-                      <Plus size={16} />
-                    </div>
-                    Add Another Item
-                  </button>
+                          {/* UOM */}
+                          <div className="md:col-span-2 space-y-1.5">
+                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">UOM</label>
+                            <div className="h-10 px-3 flex items-center bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-500 cursor-not-allowed font-medium shadow-sm">
+                              CARTON
+                            </div>
+                          </div>
+
+                          {/* Quantity */}
+                          <div className="md:col-span-2 space-y-1.5">
+                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Qty (Cartons)</label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={item.quantity}
+                              onChange={(e) => {
+                                const updated = [...newOrderItems]
+                                updated[index].quantity = parseFloat(e.target.value) || 0
+                                setNewOrderItems(updated)
+                              }}
+                              className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm font-medium text-right shadow-sm outline-none"
+                              required
+                              disabled={!item.product_id}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
+
+                {/* Add Another Item Button */}
+                <button
+                  onClick={() => setNewOrderItems([...newOrderItems, { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])}
+                  className="w-full py-4 border-2 border-dashed border-gray-300 dark:border-slate-600 rounded-xl text-gray-500 dark:text-gray-400 font-medium hover:border-primary-500 hover:text-primary-600 hover:bg-primary-50/50 dark:hover:bg-primary-900/20 transition-all flex items-center justify-center gap-2 group"
+                >
+                  <div className="p-1.5 bg-gray-200 dark:bg-slate-600 rounded-full group-hover:bg-primary-100 dark:group-hover:bg-primary-800 transition-colors">
+                    <Plus size={16} />
+                  </div>
+                  Add Another Item
+                </button>
               </div>
 
               {/* Footer Actions */}
-              <div className="px-8 py-6 bg-gray-50 border-t border-gray-200 flex flex-col md:flex-row items-center justify-between gap-6">
-                <div className="text-xs text-gray-500 flex items-start gap-2 max-w-lg bg-blue-50/50 p-3 rounded-lg border border-blue-100">
-                  <div className="mt-0.5"><AlertCircle size={14} className="text-blue-500" /></div>
+              <div className="px-8 py-6 bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 border-t border-gray-200 dark:border-slate-600 flex flex-col md:flex-row items-center justify-between gap-6">
+                <div className="text-sm text-gray-600 dark:text-gray-300 flex items-start gap-3 max-w-xl bg-blue-50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-800">
+                  <div className="p-2 bg-blue-500 rounded-lg shrink-0">
+                    <AlertCircle size={16} className="text-white" />
+                  </div>
                   <p>Prices are taxable (GST excluded). Final tax calculations will be applied during invoice generation. Please ensure all details are correct.</p>
                 </div>
 
                 <div className="flex gap-3 w-full md:w-auto">
                   <button
                     onClick={() => setShowCreateForm(false)}
-                    className="flex-1 md:flex-none px-6 py-2.5 border border-gray-300 shadow-sm text-gray-700 bg-white hover:bg-gray-50 font-medium rounded-lg transition-colors text-sm"
+                    className="flex-1 md:flex-none px-6 py-3 border-2 border-gray-300 dark:border-slate-600 text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 hover:bg-gray-50 dark:hover:bg-slate-600 font-semibold rounded-xl transition-all text-sm"
                   >
                     Cancel
                   </button>
@@ -2331,7 +2473,7 @@ export default function OrdersPage() {
                       e.stopPropagation()
                       handleCreateOrder()
                     }}
-                    className="flex-1 md:flex-none px-8 py-2.5 bg-primary-600 shadow-md text-white font-medium rounded-lg hover:bg-primary-700 transform hover:-translate-y-0.5 transition-all text-sm flex items-center justify-center gap-2"
+                    className="flex-1 md:flex-none px-8 py-3 bg-gradient-to-r from-primary-500 to-primary-600 shadow-xl shadow-primary-500/30 text-white font-semibold rounded-xl hover:from-primary-600 hover:to-primary-700 transform hover:-translate-y-0.5 transition-all text-sm flex items-center justify-center gap-2"
                   >
                     <CheckCircle size={18} />
                     Create Order
@@ -2395,6 +2537,35 @@ export default function OrdersPage() {
                     </select>
                   </div>
 
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700">GST Number (Optional)</label>
+                    <input
+                      type="text"
+                      value={newCustomerData.gstin}
+                      onChange={(e) => {
+                        // Auto-transform to uppercase while typing
+                        setNewCustomerData({ ...newCustomerData, gstin: e.target.value.toUpperCase() })
+                        // Clear error when user starts typing
+                        if (newCustomerGstinError) setNewCustomerGstinError(null)
+                      }}
+                      onBlur={(e) => {
+                        // Trim spaces on blur
+                        setNewCustomerData({ ...newCustomerData, gstin: e.target.value.trim() })
+                      }}
+                      placeholder="27ABCDE1234F2Z5"
+                      className={`w-full h-11 px-3 bg-white border rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none uppercase ${newCustomerGstinError ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500' : 'border-gray-300'
+                        }`}
+                      disabled={addingCustomer}
+                    />
+                    {newCustomerGstinError && (
+                      <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+                        <AlertCircle size={12} />
+                        {newCustomerGstinError}
+                      </p>
+                    )}
+                    <p className="text-xs text-gray-400">Enter valid 15-character GSTIN.</p>
+                  </div>
+
 
                 </div>
 
@@ -2402,7 +2573,8 @@ export default function OrdersPage() {
                   <button
                     onClick={() => {
                       setShowAddCustomerModal(false)
-                      setNewCustomerData({ name: '', phone: '', customer_level: '' })
+                      setNewCustomerData({ name: '', phone: '', customer_level: '', gstin: '' })
+                      setNewCustomerGstinError(null)
                       setError(null)
                     }}
                     className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 shadow-sm transition-colors"
@@ -2430,44 +2602,62 @@ export default function OrdersPage() {
           )}
 
           {/* Orders List Data Table */}
-          <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-gray-50">
-              <h2 className="font-semibold text-gray-900">Orders List</h2>
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                  <input
-                    type="text"
-                    placeholder="Search by customer name..."
-                    value={orderCustomerSearchFilter}
-                    onChange={(e) => setOrderCustomerSearchFilter(e.target.value)}
-                    className="w-64 h-9 pl-9 pr-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-600 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all outline-none"
-                  />
+          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-lg border border-gray-200/60 dark:border-slate-700 overflow-hidden">
+            {/* Premium Header with Gradient */}
+            <div className="px-6 py-5 border-b border-gray-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 via-white to-slate-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-gradient-to-br from-primary-500 to-primary-600 rounded-xl shadow-lg shadow-primary-500/20">
+                    <ShoppingCart className="text-white" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-gray-900 dark:text-white">Orders List</h2>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Manage and track all customer orders</p>
+                  </div>
                 </div>
-                <span className="text-xs text-gray-500 bg-white px-2 py-1 rounded border border-gray-200">{filteredOrders.length} Records</span>
+                <div className="flex items-center gap-3">
+                  <div className="relative">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                    <input
+                      type="text"
+                      placeholder="Search by customer name..."
+                      value={orderCustomerSearchFilter}
+                      onChange={(e) => setOrderCustomerSearchFilter(e.target.value)}
+                      className="w-72 h-10 pl-10 pr-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-700 dark:text-gray-200 placeholder:text-gray-400 focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none shadow-sm"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/30 dark:to-blue-900/30 rounded-xl border border-primary-100 dark:border-primary-800">
+                    <div className="w-2 h-2 rounded-full bg-primary-500 animate-pulse"></div>
+                    <span className="text-sm font-semibold text-primary-700 dark:text-primary-300">{filteredOrders.length}</span>
+                    <span className="text-xs text-primary-600 dark:text-primary-400">Records</span>
+                  </div>
+                </div>
               </div>
             </div>
 
             {filteredOrders.length === 0 ? (
-              <div className="p-12 text-center text-gray-500">
-                <ShoppingCart className="mx-auto text-gray-300 mb-3" size={48} />
-                <p>No orders found.</p>
+              <div className="p-16 text-center">
+                <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-700 dark:to-slate-800 rounded-2xl flex items-center justify-center">
+                  <ShoppingCart className="text-gray-400 dark:text-gray-500" size={36} />
+                </div>
+                <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No orders found</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400">Create a new order or adjust your search filters</p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-gray-50/50 border-b border-gray-200 text-xs uppercase tracking-wider text-gray-500 font-semibold">
+                    <tr className="bg-gradient-to-r from-slate-50 via-gray-50 to-slate-50 dark:from-slate-700 dark:via-slate-700 dark:to-slate-700 border-y border-gray-200 dark:border-slate-600">
                       <th className="px-6 py-4 w-10"></th>
-                      <th className="px-6 py-4">Order Details</th>
-                      <th className="px-6 py-4">Customer</th>
-                      <th className="px-6 py-4 text-center">Status</th>
-                      <th className="px-6 py-4 text-center">Payment</th>
-                      <th className="px-6 py-4 text-right">Total</th>
-                      <th className="px-6 py-4 text-right">Actions</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300">Order Details</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300">Customer</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center">Status</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center">Payment</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right">Total</th>
+                      <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100">
+                  <tbody className="divide-y divide-gray-100 dark:divide-slate-700 bg-white dark:bg-slate-800">
                     {filteredOrders.map((order) => {
                       const isExpanded = expandedOrders[order.id]
                       const paidAmount = ((payments[order.id] || [])
@@ -2498,23 +2688,31 @@ export default function OrdersPage() {
 
                       return (
                         <React.Fragment key={order.id}>
-                          <tr className={`hover:bg-gray-50 transition-colors cursor-pointer ${isExpanded ? 'bg-gray-50' : ''}`}
+                          <tr className={`group hover:bg-gradient-to-r hover:from-primary-50/30 hover:to-transparent dark:hover:from-primary-900/10 transition-all duration-200 cursor-pointer ${isExpanded ? 'bg-gradient-to-r from-primary-50/50 to-blue-50/30 dark:from-primary-900/20 dark:to-blue-900/10' : ''}`}
                             onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}>
-                            <td className="px-6 py-4">
-                              <div className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}>
-                                <ChevronRight size={16} className="text-gray-400" />
+                            <td className="px-6 py-5">
+                              <div className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 ${isExpanded ? 'bg-primary-100 dark:bg-primary-900/50 rotate-90' : 'bg-gray-100 dark:bg-slate-700 group-hover:bg-primary-100 dark:group-hover:bg-primary-900/50'}`}>
+                                <ChevronRight size={14} className={`transition-colors ${isExpanded ? 'text-primary-600' : 'text-gray-400 group-hover:text-primary-500'}`} />
                               </div>
                             </td>
-                            <td className="px-6 py-4">
+                            <td className="px-6 py-5">
                               <div className="flex flex-col">
-                                <span className="font-medium text-gray-900 text-sm">{(order as any).order_number || order.id.slice(0, 8)}</span>
-                                <span className="text-xs text-gray-500">{new Date(order.created_at).toLocaleDateString()}</span>
+                                <span className="font-semibold text-gray-900 dark:text-white">{(order as any).order_number || order.id.slice(0, 8)}</span>
+                                <span className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                               </div>
                             </td>
-                            <td className="px-6 py-4">
-                              <div className="flex flex-col">
-                                <span className="font-medium text-gray-900 text-sm">{(order as any).customer_name || 'Guest'}</span>
-                                <span className="text-xs text-gray-500">{(order as any).customer_level_snapshot || '-'} {(order as any).customer_phone ? `\u2022 ${(order as any).customer_phone}` : ''}</span>
+                            <td className="px-6 py-5">
+                              <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-sm shadow-sm">
+                                  {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
+                                </div>
+                                <div className="flex flex-col">
+                                  <span className="font-medium text-gray-900 dark:text-white">{(order as any).customer_name || 'Guest'}</span>
+                                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                                    {(order as any).customer_level_snapshot && <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-600 text-gray-600 dark:text-gray-300 font-medium mr-1">{(order as any).customer_level_snapshot}</span>}
+                                    {(order as any).customer_phone || ''}
+                                  </span>
+                                </div>
                               </div>
                             </td>
                             <td className="px-6 py-4 text-center">
@@ -2579,14 +2777,19 @@ export default function OrdersPage() {
 
                           {/* EXPANDED DETAILS ROW */}
                           {isExpanded && (
-                            <tr className="bg-gray-50/50">
-                              <td colSpan={7} className="px-6 py-6 border-t border-gray-100 shadow-inner">
+                            <tr className="bg-gradient-to-br from-slate-50 via-gray-50/50 to-blue-50/30 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
+                              <td colSpan={7} className="px-6 py-8 border-t border-primary-100 dark:border-primary-900/30">
                                 <div className="space-y-6 pl-10">
-                                  {/* Management Actions Bar */}
-                                  <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
-                                    <div className="flex items-center gap-3">
-                                      <h4 className="text-sm font-bold uppercase text-gray-500">Quick Actions</h4>
-                                      <div className="h-4 w-px bg-gray-300"></div>
+                                  {/* Management Actions Bar - Premium Design */}
+                                  <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl shadow-lg shadow-gray-100/50 dark:shadow-slate-900/20">
+                                    <div className="flex items-center gap-4">
+                                      <div className="flex items-center gap-2">
+                                        <div className="p-2 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-600 dark:to-slate-700 rounded-lg">
+                                          <Package size={16} className="text-gray-600 dark:text-gray-300" />
+                                        </div>
+                                        <h4 className="text-sm font-bold text-gray-700 dark:text-gray-200">Quick Actions</h4>
+                                      </div>
+                                      <div className="h-6 w-px bg-gray-200 dark:bg-slate-600"></div>
                                       {/* Status & Invoice Info */}
                                       <div className="flex gap-4 text-sm">
                                         {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
@@ -2662,11 +2865,13 @@ export default function OrdersPage() {
                                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
                                     {/* Order Items Section */}
                                     <div className="space-y-4">
-                                      <div className="flex items-center justify-between">
-                                        <h3 className="font-semibold text-gray-900 flex items-center gap-2">
-                                          <Package size={18} className="text-gray-400" />
-                                          Order Items
-                                        </h3>
+                                      <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
+                                        <div className="flex items-center gap-3">
+                                          <div className="p-2 bg-gradient-to-br from-blue-400 to-blue-600 rounded-lg shadow-sm">
+                                            <Package size={16} className="text-white" />
+                                          </div>
+                                          <h3 className="font-bold text-gray-900 dark:text-white">Order Items</h3>
+                                        </div>
                                         {canModifyOrders && order.status !== 'cancelled' && (
                                           <button
                                             onClick={() => {
@@ -2676,9 +2881,13 @@ export default function OrdersPage() {
                                                 [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
                                               }))
                                             }}
-                                            className="text-sm font-medium text-primary-600 hover:text-primary-700"
+                                            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-all ${showAddItemForm[order.id]
+                                              ? 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-slate-600 dark:text-gray-300'
+                                              : 'bg-primary-50 text-primary-600 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-400'
+                                              }`}
                                           >
-                                            {showAddItemForm[order.id] ? 'Cancel Adding' : '+ Add Item'}
+                                            <Plus size={14} />
+                                            {showAddItemForm[order.id] ? 'Cancel' : 'Add Item'}
                                           </button>
                                         )}
                                       </div>
@@ -2900,30 +3109,32 @@ export default function OrdersPage() {
                                       )}
 
                                       {/* Items Table */}
-                                      <div className="border border-gray-200 rounded-lg overflow-hidden">
+                                      <div className="border border-gray-200 dark:border-slate-600 rounded-xl overflow-hidden shadow-sm">
                                         <table className="w-full text-sm text-left">
-                                          <thead className="bg-gray-50 text-xs text-gray-500 uppercase">
+                                          <thead className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-600 dark:to-slate-600 text-xs text-gray-600 dark:text-gray-300 uppercase tracking-wider">
                                             <tr>
-                                              <th className="px-4 py-3">Product</th>
-                                              <th className="px-4 py-3 text-right">Qty (Ctns)</th>
-                                              <th className="px-4 py-3 text-right">Price/Ctn</th>
-                                              <th className="px-4 py-3 text-right">Total</th>
+                                              <th className="px-5 py-3.5 font-bold">Product</th>
+                                              <th className="px-5 py-3.5 text-right font-bold">Qty (Ctns)</th>
+                                              <th className="px-5 py-3.5 text-right font-bold">Price/Ctn</th>
+                                              <th className="px-5 py-3.5 text-right font-bold">Total</th>
                                             </tr>
                                           </thead>
-                                          <tbody className="divide-y divide-gray-100 bg-white">
+                                          <tbody className="divide-y divide-gray-100 dark:divide-slate-600 bg-white dark:bg-slate-700">
                                             {order.order_items.map((item: any) => {
                                               const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
                                               const productName = inventoryItem?.product_name || 'Item'
                                               const productSku = inventoryItem?.sku || '-'
                                               return (
-                                                <tr key={item.id}>
-                                                  <td className="px-4 py-3">
-                                                    <div className="font-medium text-gray-900">{productName}</div>
-                                                    <div className="text-xs text-gray-500">{productSku}</div>
+                                                <tr key={item.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-600/50 transition-colors">
+                                                  <td className="px-5 py-4">
+                                                    <div className="font-medium text-gray-900 dark:text-white">{productName}</div>
+                                                    <div className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-0.5">{productSku}</div>
                                                   </td>
-                                                  <td className="px-4 py-3 text-right">{item.quantity}</td>
-                                                  <td className="px-4 py-3 text-right">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
-                                                  <td className="px-4 py-3 text-right font-medium">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
+                                                  <td className="px-5 py-4 text-right">
+                                                    <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gray-100 dark:bg-slate-600 text-gray-700 dark:text-gray-200 font-semibold rounded-lg text-sm">{item.quantity}</span>
+                                                  </td>
+                                                  <td className="px-5 py-4 text-right text-gray-600 dark:text-gray-300">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
+                                                  <td className="px-5 py-4 text-right font-bold text-gray-900 dark:text-white">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
                                                 </tr>
                                               )
                                             })}
@@ -2934,28 +3145,35 @@ export default function OrdersPage() {
 
                                     {/* Payments Section */}
                                     <div className="space-y-4">
-                                      <div className="flex items-center justify-between">
-                                        <h3 className="font-semibold text-gray-900 flex items-center gap-2">
-                                          <CreditCard size={18} className="text-gray-400" />
-                                          Payment History
-                                        </h3>
-                                        <div className="text-sm font-medium text-gray-900">
-                                          Paid: <span className="text-green-600">{'\u20B9'}{paidAmount.toFixed(2)}</span>
-                                          <span className="text-gray-300 mx-2">|</span>
-                                          Due: <span className="text-red-600">{'\u20B9'}{Math.max(0, orderTotal - paidAmount).toFixed(2)}</span>
+                                      <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
+                                        <div className="flex items-center gap-3">
+                                          <div className="p-2 bg-gradient-to-br from-green-400 to-green-600 rounded-lg shadow-sm">
+                                            <CreditCard size={16} className="text-white" />
+                                          </div>
+                                          <h3 className="font-bold text-gray-900 dark:text-white">Payment History</h3>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 dark:bg-green-900/30 rounded-lg border border-green-100 dark:border-green-800">
+                                            <span className="text-xs font-medium text-green-600 dark:text-green-400">Paid:</span>
+                                            <span className="text-sm font-bold text-green-700 dark:text-green-300">{'\u20B9'}{paidAmount.toFixed(2)}</span>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-900/30 rounded-lg border border-red-100 dark:border-red-800">
+                                            <span className="text-xs font-medium text-red-600 dark:text-red-400">Due:</span>
+                                            <span className="text-sm font-bold text-red-700 dark:text-red-300">{'\u20B9'}{Math.max(0, orderTotal - paidAmount).toFixed(2)}</span>
+                                          </div>
                                         </div>
                                       </div>
 
-                                      <div className="bg-white border border-gray-200 rounded-lg p-4">
+                                      <div className="bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl p-5 shadow-sm">
                                         {/* Payment Form */}
                                         {Math.max(0, orderTotal - paidAmount) > 1 && canModifyOrders && order.status !== 'cancelled' && (
-                                          <div className="mb-4 pb-4 border-b border-gray-100">
-                                            <h4 className="text-xs font-bold text-gray-500 uppercase mb-3">Record Payment</h4>
-                                            <div className="flex gap-2">
+                                          <div className="mb-5 pb-5 border-b border-gray-100 dark:border-slate-600">
+                                            <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-3 tracking-wider">Record Payment</h4>
+                                            <div className="grid grid-cols-12 gap-2">
                                               <input
                                                 type="number"
                                                 placeholder="Amount"
-                                                className="flex-1 h-9 rounded border-gray-300 text-sm px-2 border"
+                                                className="col-span-3 h-9 rounded border-gray-300 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none"
                                                 value={paymentFormData[order.id]?.amount || ''}
                                                 onChange={e => setPaymentFormData(prev => ({
                                                   ...prev,
@@ -2967,7 +3185,7 @@ export default function OrdersPage() {
                                                 }))}
                                               />
                                               <select
-                                                className="flex-1 h-9 rounded border-gray-300 text-sm border"
+                                                className="col-span-3 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm border px-3 focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none cursor-pointer text-gray-700 dark:text-gray-200"
                                                 value={paymentFormData[order.id]?.payment_mode || 'cash'}
                                                 onChange={e => setPaymentFormData(prev => ({
                                                   ...prev,
@@ -2986,7 +3204,7 @@ export default function OrdersPage() {
                                               <input
                                                 type="text"
                                                 placeholder="Reference / Note"
-                                                className="flex-1 h-9 rounded border-gray-300 text-sm px-2 border"
+                                                className="col-span-4 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none text-gray-700 dark:text-gray-200 placeholder:text-gray-400"
                                                 value={paymentFormData[order.id]?.reference_note || ''}
                                                 onChange={e => setPaymentFormData(prev => ({
                                                   ...prev,
@@ -2999,8 +3217,9 @@ export default function OrdersPage() {
                                               />
                                               <button
                                                 onClick={() => handleAddPayment(order.id)}
-                                                className="px-4 bg-green-600 text-white rounded text-sm font-medium hover:bg-green-700 shadow-sm"
+                                                className="col-span-2 h-10 bg-gradient-to-r from-green-500 to-green-600 text-white rounded-lg text-sm font-semibold hover:from-green-600 hover:to-green-700 shadow-md shadow-green-500/20 transition-all flex items-center justify-center gap-1.5"
                                               >
+                                                <CheckCircle size={14} />
                                                 Record
                                               </button>
                                             </div>
@@ -3008,20 +3227,27 @@ export default function OrdersPage() {
                                         )}
 
                                         {/* History List */}
-                                        <div className="space-y-2">
+                                        <div className="space-y-2.5">
                                           {payments[order.id]?.length > 0 ? (
                                             payments[order.id].map(payment => (
-                                              <div key={payment.id} className="flex justify-between items-center text-sm p-2 bg-gray-50 rounded border border-gray-100">
-                                                <div className="flex gap-2 items-center">
-                                                  <div className="w-2 h-2 rounded-full bg-green-500"></div>
-                                                  <span className="font-medium text-gray-700 capitalize">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
-                                                  <span className="text-gray-400 text-xs">{new Date(payment.created_at).toLocaleDateString()}</span>
+                                              <div key={payment.id} className="flex justify-between items-center p-3.5 bg-gradient-to-r from-gray-50 to-green-50/30 dark:from-slate-600 dark:to-green-900/20 rounded-xl border border-gray-100 dark:border-slate-500 hover:border-green-200 dark:hover:border-green-700 transition-colors">
+                                                <div className="flex gap-3 items-center">
+                                                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-green-400 to-green-600 shadow-sm"></div>
+                                                  <div className="flex flex-col">
+                                                    <span className="font-semibold text-gray-800 dark:text-gray-200 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
+                                                    <span className="text-gray-500 dark:text-gray-400 text-xs">{new Date(payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                                  </div>
                                                 </div>
-                                                <div className="font-bold text-gray-900">{'\u20B9'}{payment.amount.toFixed(2)}</div>
+                                                <div className="font-bold text-green-700 dark:text-green-400 text-base">{'\u20B9'}{payment.amount.toFixed(2)}</div>
                                               </div>
                                             ))
                                           ) : (
-                                            <div className="text-center text-gray-400 text-xs italic py-2">No payments recorded</div>
+                                            <div className="text-center py-6">
+                                              <div className="w-12 h-12 mx-auto mb-2 bg-gray-100 dark:bg-slate-600 rounded-xl flex items-center justify-center">
+                                                <CreditCard size={20} className="text-gray-400 dark:text-gray-500" />
+                                              </div>
+                                              <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded</p>
+                                            </div>
                                           )}
                                         </div>
                                       </div>
@@ -3354,7 +3580,7 @@ export default function OrdersPage() {
             </React.Fragment>
           ))}
         </main>
-      </div>
-    </div>
+      </div >
+    </div >
   )
 }

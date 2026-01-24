@@ -3,8 +3,8 @@ import './globals.css'
 import { Providers } from './providers'
 
 export const metadata: Metadata = {
-  title: 'ERP System v1',
-  description: 'Enterprise Resource Planning System',
+  title: 'ParWahFin',
+  description: 'ParWahFin Enterprise System',
 }
 
 export default function RootLayout({
