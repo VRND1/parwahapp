@@ -22,6 +22,9 @@ interface Invoice {
   invoice_number: string
   order_id: string
   subtotal: number
+  discount_type: 'PERCENT' | 'AMOUNT' | null
+  discount_value: number
+  discount_amount: number
   gst_amount: number
   total_amount: number
   status: string
@@ -309,6 +312,17 @@ function InvoiceFooter({ invoice }: { invoice: Invoice }) {
           <div style={{ flex: 1, padding: '8px', textAlign: 'right', fontWeight: 'bold' }}>Sub Total</div>
           <div style={{ flex: 1, padding: '8px', textAlign: 'right' }}>₹{invoice.subtotal.toFixed(2)}</div>
         </div>
+        {/* Discount Row - Only show if discount is applied */}
+        {invoice.discount_amount > 0 && (
+          <div style={{ display: 'flex', borderBottom: '1px solid #e0e0e0', backgroundColor: '#fff8e6' }}>
+            <div style={{ flex: 1, padding: '8px', textAlign: 'right', fontWeight: 'bold', color: '#c77a00' }}>
+              Discount {invoice.discount_type === 'PERCENT' ? `(${invoice.discount_value}%)` : ''}
+            </div>
+            <div style={{ flex: 1, padding: '8px', textAlign: 'right', color: '#c77a00' }}>
+              - ₹{invoice.discount_amount.toFixed(2)}
+            </div>
+          </div>
+        )}
         <div style={{ display: 'flex', borderBottom: '1px solid #e0e0e0' }}>
           <div style={{ flex: 1, padding: '8px', textAlign: 'right', fontWeight: 'bold' }}>IGST (5%)</div>
           <div style={{ flex: 1, padding: '8px', textAlign: 'right' }}>₹{invoice.gst_amount.toFixed(2)}</div>
@@ -347,10 +361,41 @@ export default function InvoicePage() {
   const [productInfoMap, setProductInfoMap] = useState<Record<string, ProductInfo>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  
+  // Discount state
+  const [discountType, setDiscountType] = useState<'PERCENT' | 'AMOUNT'>('PERCENT')
+  const [discountValue, setDiscountValue] = useState<string>('')
+  const [isApplyingDiscount, setIsApplyingDiscount] = useState(false)
+  const [discountError, setDiscountError] = useState<string | null>(null)
 
   // Refs
   const fetchedOrderIdRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
+
+  // Refresh invoice from database (single source of truth)
+  const refreshInvoice = async () => {
+    if (!supabase || !invoice) return
+    
+    try {
+      const { data: invoiceData, error: invoiceError } = await supabase
+        .from('invoices')
+        .select('*')
+        .eq('id', invoice.id)
+        .single()
+      
+      if (invoiceError) throw invoiceError
+      if (invoiceData && mountedRef.current) {
+        setInvoice(invoiceData)
+        // Initialize discount form with current values
+        if (invoiceData.discount_type) {
+          setDiscountType(invoiceData.discount_type)
+          setDiscountValue(invoiceData.discount_value?.toString() || '')
+        }
+      }
+    } catch (err: any) {
+      console.error('Failed to refresh invoice:', err)
+    }
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -438,6 +483,53 @@ export default function InvoicePage() {
   if (error) return <div className="p-8 text-center text-red-500">Error: {error}</div>
   if (!invoice) return <div className="p-8 text-center text-gray-500">No invoice found.</div>
 
+  // Validate and apply discount
+  const handleApplyDiscount = async () => {
+    if (!supabase || !invoice) return
+    
+    setDiscountError(null)
+    
+    const value = parseFloat(discountValue)
+    
+    // Frontend validation
+    if (isNaN(value) || value < 0) {
+      setDiscountError('Please enter a valid positive number')
+      return
+    }
+    
+    if (discountType === 'PERCENT' && value > 100) {
+      setDiscountError('Percentage must be between 0 and 100')
+      return
+    }
+    
+    if (discountType === 'AMOUNT' && value > invoice.subtotal) {
+      setDiscountError(`Amount must not exceed subtotal (₹${invoice.subtotal.toFixed(2)})`)
+      return
+    }
+    
+    setIsApplyingDiscount(true)
+    
+    try {
+      // Call Supabase RPC to recalculate invoice totals
+      const { data, error: rpcError } = await supabase.rpc('recalc_invoice_totals', {
+        p_invoice_id: invoice.id,
+        p_discount_type: discountType,
+        p_discount_value: value
+      })
+      
+      if (rpcError) throw rpcError
+      
+      // Refresh invoice from database (single source of truth)
+      await refreshInvoice()
+      
+    } catch (err: any) {
+      console.error('Failed to apply discount:', err)
+      setDiscountError(err.message || 'Failed to apply discount')
+    } finally {
+      setIsApplyingDiscount(false)
+    }
+  }
+
   const handlePrint = () => window.print()
 
   return (
@@ -455,6 +547,125 @@ export default function InvoicePage() {
           <CustomerSection order={order} />
           <InvoiceTable items={invoiceItems} productInfoMap={productInfoMap} />
           <InvoiceFooter invoice={invoice} />
+        </div>
+      </div>
+
+      {/* Discount Section - Hidden during print */}
+      <div className="max-w-[210mm] mx-auto mt-6 print:hidden">
+        <div className="bg-white border border-gray-300 rounded-lg shadow-sm p-6">
+          <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-amber-500" viewBox="0 0 20 20" fill="currentColor">
+              <path fillRule="evenodd" d="M5 2a2 2 0 00-2 2v14l3.5-2 3.5 2 3.5-2 3.5 2V4a2 2 0 00-2-2H5zm2.5 3a1.5 1.5 0 100 3 1.5 1.5 0 000-3zm6.207.293a1 1 0 00-1.414 0l-6 6a1 1 0 101.414 1.414l6-6a1 1 0 000-1.414zM12.5 10a1.5 1.5 0 100 3 1.5 1.5 0 000-3z" clipRule="evenodd" />
+            </svg>
+            Apply Discount
+          </h3>
+          
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            {/* Discount Type */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Discount Type
+              </label>
+              <select
+                value={discountType}
+                onChange={(e) => setDiscountType(e.target.value as 'PERCENT' | 'AMOUNT')}
+                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              >
+                <option value="PERCENT">Percentage (%)</option>
+                <option value="AMOUNT">Fixed Amount (₹)</option>
+              </select>
+            </div>
+            
+            {/* Discount Value */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Discount Value {discountType === 'PERCENT' ? '(0-100)' : `(Max: ₹${invoice.subtotal.toFixed(2)})`}
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">
+                  {discountType === 'PERCENT' ? '%' : '₹'}
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max={discountType === 'PERCENT' ? 100 : invoice.subtotal}
+                  value={discountValue}
+                  onChange={(e) => {
+                    setDiscountValue(e.target.value)
+                    setDiscountError(null)
+                  }}
+                  placeholder="Enter value"
+                  className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+            </div>
+            
+            {/* Apply Button */}
+            <div>
+              <button
+                onClick={handleApplyDiscount}
+                disabled={isApplyingDiscount || !discountValue}
+                className="w-full px-4 py-2 bg-amber-500 text-white rounded-md shadow-sm font-medium hover:bg-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {isApplyingDiscount ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Applying...
+                  </span>
+                ) : 'Apply Discount'}
+              </button>
+            </div>
+          </div>
+          
+          {/* Error Message */}
+          {discountError && (
+            <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-md text-red-700 text-sm">
+              {discountError}
+            </div>
+          )}
+          
+          {/* Current Discount Info */}
+          {invoice.discount_amount > 0 && (
+            <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-md">
+              <div className="flex items-center justify-between text-sm">
+                <span className="font-medium text-amber-800">Current Discount Applied:</span>
+                <span className="text-amber-700">
+                  {invoice.discount_type === 'PERCENT' 
+                    ? `${invoice.discount_value}% = ₹${invoice.discount_amount.toFixed(2)}`
+                    : `₹${invoice.discount_amount.toFixed(2)}`
+                  }
+                </span>
+              </div>
+              <div className="mt-2 text-xs text-amber-600">
+                GST (5%) is calculated on the discounted subtotal of ₹{(invoice.subtotal - invoice.discount_amount).toFixed(2)}
+              </div>
+            </div>
+          )}
+          
+          {/* Summary */}
+          <div className="mt-4 pt-4 border-t border-gray-200">
+            <div className="grid grid-cols-2 gap-2 text-sm">
+              <div className="text-gray-600">Subtotal (before discount):</div>
+              <div className="text-right font-medium">₹{invoice.subtotal.toFixed(2)}</div>
+              
+              <div className="text-gray-600">Discount:</div>
+              <div className="text-right font-medium text-amber-600">
+                {invoice.discount_amount > 0 ? `- ₹${invoice.discount_amount.toFixed(2)}` : '₹0.00'}
+              </div>
+              
+              <div className="text-gray-600">GST (5%):</div>
+              <div className="text-right font-medium">₹{invoice.gst_amount.toFixed(2)}</div>
+              
+              <div className="text-gray-800 font-semibold pt-2 border-t border-gray-100">Final Total:</div>
+              <div className="text-right font-bold text-lg text-gray-800 pt-2 border-t border-gray-100">
+                ₹{invoice.total_amount.toFixed(2)}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

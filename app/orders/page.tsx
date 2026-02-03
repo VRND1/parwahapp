@@ -56,7 +56,6 @@ import {
   ChevronRight,
   Search,
   Trash2,
-  Percent,
   User
 } from 'lucide-react'
 
@@ -123,6 +122,7 @@ if (typeof window !== 'undefined') {
 // GSTIN validation regex - matches DB constraint
 // Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
+
 
 // Extract subcategory from product name/SKU for Confectionery category
 // Returns null for products that should be excluded from all subcategories
@@ -223,9 +223,6 @@ export default function OrdersPage() {
   // Price lists state (for display)
   const [priceLists, setPriceLists] = useState<Array<{ id: string; name: string }>>([])
 
-  // Universal Price List - Margin selection for new orders (5%, 7%, 8%)
-  const [selectedMargin, setSelectedMargin] = useState<5 | 7 | 8>(5)
-
   // Priceable products per order from v_order_priceable_products view
   const [priceableProducts, setPriceableProducts] = useState<Record<string, Array<{
     sku: string;
@@ -278,8 +275,6 @@ export default function OrdersPage() {
   // Customer search filter for orders list
   const [orderCustomerSearchFilter, setOrderCustomerSearchFilter] = useState('')
 
-  // Order margins state - tracks the currently selected margin for each order (order_id -> margin%)
-  const [orderMargins, setOrderMargins] = useState<Record<string, 5 | 7 | 8>>({})
 
   // Subcategory selection for product filtering (index -> subcategory)
   const [selectedSubcategory, setSelectedSubcategory] = useState<Record<number, string>>({})
@@ -604,18 +599,6 @@ export default function OrdersPage() {
         setOrders(ordersWithItems)
         setPayments(paymentsMap)
         lastProfileRoleRef.current = profile?.role
-
-        // Initialize orderMargins from order data if margin_percent exists
-        const marginsFromOrders: Record<string, 5 | 7 | 8> = {}
-        ordersWithItems.forEach(order => {
-          const marginPercent = (order as any).margin_percent
-          if (marginPercent === 5 || marginPercent === 7 || marginPercent === 8) {
-            marginsFromOrders[order.id] = marginPercent
-          }
-        })
-        if (Object.keys(marginsFromOrders).length > 0) {
-          setOrderMargins(prev => ({ ...prev, ...marginsFromOrders }))
-        }
       }
     } catch (err: any) {
       console.error('Error in fetchOrders:', err)
@@ -871,9 +854,10 @@ export default function OrdersPage() {
         return
       }
 
-      // Step 1.5: If user selected 7% or 8% margin AND has Confectionery/Vinsa items, update via RPC
-      if (hasMarginCategories && selectedMargin !== 5) {
-        await setOrderMargin(orderData.id, selectedMargin)
+      // Step 1.5: ALWAYS force 8% margin for Confectionery/Vinsa items (no user selection)
+      // The margin is fixed and cannot be changed for these categories
+      if (hasMarginCategories) {
+        await setOrderMargin(orderData.id, 8) // Always 8% for VINSA/Confectionery
       }
 
       if (!mountedRef.current) return
@@ -1030,7 +1014,6 @@ export default function OrdersPage() {
       setShowCreateForm(false)
       setCustomerName('')
       setSelectedCustomerId(null)
-      setSelectedMargin(5)
       setNewOrderItems([{ category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])
     }
 
@@ -2149,78 +2132,6 @@ export default function OrdersPage() {
                       return null
                     })()}
                   </div>
-
-                  {/* Universal Margin Selector (5%, 7%, 8%) */}
-                  <div className="bg-gradient-to-br from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 rounded-2xl p-6 border border-gray-200 dark:border-slate-600 shadow-sm">
-                    <div className="flex items-center gap-3 mb-5">
-                      <div className="p-2.5 bg-gradient-to-br from-purple-500 to-purple-600 rounded-xl shadow-lg shadow-purple-500/20">
-                        <Percent size={18} className="text-white" />
-                      </div>
-                      <div>
-                        <h3 className="font-bold text-gray-900 dark:text-white">Margin Selection</h3>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">Set pricing margin for order</p>
-                      </div>
-                    </div>
-
-                    {(() => {
-                      const isMarginApplicable = newOrderItems.some(item => {
-                        const category = categories.find(c => c.id === item.category_id)
-                        if (!category) return false
-                        const name = category.name.toLowerCase()
-                        return name.includes('confectionery') || name.includes('vinsa')
-                      })
-
-                      return (
-                        <>
-                          <div className={`grid grid-cols-3 gap-3 ${!isMarginApplicable ? 'opacity-50 pointer-events-none' : ''}`}>
-                            {[5, 7, 8].map((margin) => (
-                              <label
-                                key={margin}
-                                className={`relative flex flex-col items-center justify-center p-4 rounded-xl border-2 cursor-pointer transition-all ${selectedMargin === margin
-                                  ? 'border-primary-500 bg-gradient-to-br from-primary-50 to-blue-50 dark:from-primary-900/30 dark:to-blue-900/30 shadow-lg shadow-primary-500/10'
-                                  : 'border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 hover:border-primary-300 hover:shadow-md'
-                                  }`}
-                              >
-                                <input
-                                  type="radio"
-                                  name="margin"
-                                  value={margin}
-                                  checked={selectedMargin === margin}
-                                  onChange={() => setSelectedMargin(margin as 5 | 7 | 8)}
-                                  disabled={!isMarginApplicable}
-                                  className="sr-only"
-                                />
-                                {selectedMargin === margin && (
-                                  <div className="absolute -top-2 -right-2 w-5 h-5 bg-primary-500 rounded-full flex items-center justify-center shadow-md">
-                                    <CheckCircle size={12} className="text-white" />
-                                  </div>
-                                )}
-                                <span className={`text-2xl font-bold ${selectedMargin === margin ? 'text-primary-600 dark:text-primary-400' : 'text-gray-700 dark:text-gray-200'}`}>
-                                  {margin}%
-                                </span>
-                                <span className={`text-[10px] uppercase font-semibold tracking-wider mt-1 ${selectedMargin === margin ? 'text-primary-500' : 'text-gray-400'}`}>
-                                  Margin
-                                </span>
-                              </label>
-                            ))}
-                          </div>
-                          <div className="mt-4 pt-4 border-t border-gray-200 dark:border-slate-500">
-                            {isMarginApplicable ? (
-                              <p className="text-sm text-gray-600 dark:text-gray-300 flex items-center gap-2">
-                                <CheckCircle size={14} className="text-green-500" />
-                                Active: <span className="font-bold text-primary-600 dark:text-primary-400">Universal Price List - {selectedMargin}%</span>
-                              </p>
-                            ) : (
-                              <p className="text-sm text-gray-500 dark:text-gray-400 italic flex items-center gap-2">
-                                <AlertCircle size={14} className="text-amber-500" />
-                                Margin selection applies only to Confectionery/Vinsa items
-                              </p>
-                            )}
-                          </div>
-                        </>
-                      )
-                    })()}
-                  </div>
                 </div>
 
                 {/* Order Items Section Header */}
@@ -2961,43 +2872,6 @@ export default function OrdersPage() {
 
                                               return (
                                                 <div className="space-y-4">
-                                                  {/* Margin Selector for existing orders (Confectionery/Vinsa only) */}
-                                                  {(() => {
-                                                    const hasMarginItems = order.order_items?.some((item: any) => {
-                                                      const cat = item.category_name?.toLowerCase() || ''
-                                                      return cat.includes('confectionery') || cat.includes('vinsa')
-                                                    }) || categoryNames.some(c => c.toLowerCase().includes('confectionery') || c.toLowerCase().includes('vinsa'))
-
-                                                    if (!hasMarginItems) return null
-
-                                                    return (
-                                                      <div className="flex items-center gap-2 p-3 bg-blue-50 rounded-lg border border-blue-100">
-                                                        <span className="text-xs font-medium text-blue-700">Margin:</span>
-                                                        <div className="flex gap-1">
-                                                          {[5, 7, 8].map((margin) => (
-                                                            <button
-                                                              key={margin}
-                                                              onClick={async () => {
-                                                                const success = await setOrderMargin(order.id, margin as 5 | 7 | 8)
-                                                                if (success) {
-                                                                  // Update the local margin state immediately for UI feedback
-                                                                  setOrderMargins(prev => ({ ...prev, [order.id]: margin as 5 | 7 | 8 }))
-                                                                  setSuccess(`Margin updated to ${margin}%`)
-                                                                  await fetchOrders()
-                                                                }
-                                                              }}
-                                                              className={`px-3 py-1 text-xs font-bold rounded transition-all ${(orderMargins[order.id] || (order as any).margin_percent || 5) === margin ? 'bg-blue-600 text-white' : 'bg-white text-blue-600 border border-blue-200 hover:bg-blue-50'
-                                                                }`}
-                                                            >
-                                                              {margin}%
-                                                            </button>
-                                                          ))}
-                                                        </div>
-                                                        <span className="text-[10px] text-blue-600 ml-2">Click to change order's pricing tier</span>
-                                                      </div>
-                                                    )
-                                                  })()}
-
                                                   <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
                                                     {/* Category (from priceable products view) */}
                                                     <div className="md:col-span-3 space-y-1.5">

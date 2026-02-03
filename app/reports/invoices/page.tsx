@@ -7,7 +7,8 @@
  * QUERIES: v_invoice_register view ONLY
  * Confirmed columns: invoice_id, invoice_number, invoice_date, order_id, customer_id, 
  *                    customer_name, customer_level_snapshot, price_list_id, price_list_name,
- *                    subtotal_taxable, gst_amount, grand_total, paid_amount, balance_due,
+ *                    subtotal_taxable, discount_type, discount_value, discount_amount,
+ *                    taxable_after_discount, gst_amount, grand_total, paid_amount, balance_due,
  *                    payment_status, invoice_status, dispatch_status
  */
 
@@ -44,6 +45,10 @@ interface InvoiceRow {
     price_list_id: string | null
     price_list_name: string | null
     subtotal_taxable: number
+    discount_type: string | null
+    discount_value: number
+    discount_amount: number
+    taxable_after_discount: number
     gst_amount: number
     grand_total: number
     paid_amount: number
@@ -226,13 +231,15 @@ export default function InvoiceRegisterPage() {
     const exportCSV = () => {
         if (data.length === 0) return
 
-        const headers = ['Invoice No', 'Date', 'Customer', 'Price List', 'Subtotal', 'GST', 'Total', 'Paid', 'Balance', 'Payment Status', 'Dispatch Status']
+        const headers = ['Invoice No', 'Date', 'Customer', 'Price List', 'Subtotal', 'Discount', 'Taxable After Discount', 'GST', 'Total', 'Paid', 'Balance', 'Payment Status', 'Dispatch Status']
         const rows = data.map(r => [
             r.invoice_number,
             r.invoice_date,
             `"${r.customer_name}"`,
             r.price_list_name || '',
             r.subtotal_taxable,
+            r.discount_amount || 0,
+            r.taxable_after_discount || r.subtotal_taxable,
             r.gst_amount,
             r.grand_total,
             r.paid_amount,
@@ -406,6 +413,30 @@ export default function InvoiceRegisterPage() {
             render: (row) => (
                 <span className="text-gray-600 dark:text-gray-400">
                     {formatCurrency(row.subtotal_taxable)}
+                </span>
+            )
+        },
+        {
+            key: 'discount_amount',
+            header: 'Discount',
+            align: 'right',
+            render: (row) => (
+                <span className={row.discount_amount > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-gray-400 dark:text-gray-500'}>
+                    {row.discount_amount > 0 ? (
+                        <span title={row.discount_type === 'PERCENT' ? `${row.discount_value}%` : 'Fixed'}>
+                            {formatCurrency(row.discount_amount)}
+                        </span>
+                    ) : '—'}
+                </span>
+            )
+        },
+        {
+            key: 'taxable_after_discount',
+            header: 'Taxable',
+            align: 'right',
+            render: (row) => (
+                <span className="text-gray-600 dark:text-gray-400">
+                    {formatCurrency(row.taxable_after_discount || row.subtotal_taxable)}
                 </span>
             )
         },
