@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useState, useRef } from 'react'
-import { useRouter, useParams } from 'next/navigation'
+import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import { useAuth, isSupabaseConfigured } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 
@@ -21,6 +21,9 @@ interface Invoice {
   id: string
   invoice_number: string
   order_id: string
+  category_id?: string
+  category_name?: string
+  gst_rate?: number // 5 for confectionery, 18 for batteries/hair dye
   subtotal: number
   discount_type: 'PERCENT' | 'AMOUNT' | null
   discount_value: number
@@ -46,6 +49,7 @@ interface InvoiceItem {
   gst_percent: number
   gst_line_amount: number
   line_total: number
+  uom_code?: string // UOM from order_items
 }
 
 interface ProductInfo {
@@ -227,36 +231,40 @@ function InvoiceTable({ items, productInfoMap }: { items: InvoiceItem[], product
             <th style={{ ...tableHeaderStyle, textAlign: 'left', paddingLeft: '8px' }}>Description of Goods</th>
             <th style={{ ...tableHeaderStyle, width: '80px' }}>HSN/SAC</th>
             <th style={{ ...tableHeaderStyle, width: '80px' }}>MRP</th>
-            <th style={{ ...tableHeaderStyle, width: '80px' }}>Qty (Ctns)</th>
-            <th style={{ ...tableHeaderStyle, width: '90px' }}>Rate / Ctn</th>
+            <th style={{ ...tableHeaderStyle, width: '50px' }}>Qty</th>
+            <th style={{ ...tableHeaderStyle, width: '60px' }}>UOM</th>
+            <th style={{ ...tableHeaderStyle, width: '90px' }}>Rate/Unit</th>
             <th style={{ ...tableHeaderStyle, width: '100px', borderRight: 'none' }}>Amount</th>
           </tr>
         </thead>
         <tbody>
           {items.map((item, index) => {
             const productInfo = productInfoMap[item.sku] || {}
+            const uomCode = item.uom_code || 'CARTON'
             return (
               <tr key={item.id} style={{}}>
                 <td style={{ ...tableCellStyle }}>{index + 1}</td>
                 <td style={{ ...tableCellStyle, textAlign: 'left', paddingLeft: '8px' }}>
                   <div style={{ fontWeight: '500' }}>{item.product_name}</div>
                   <div style={{ fontSize: '9px', color: '#666', marginTop: '2px' }}>
-                    (Pack Size: {item.jar_per_carton} Pcs/Ctn)
+                    (Pack Size: {item.jar_per_carton} Pcs/{uomCode})
                   </div>
                 </td>
                 <td style={{ ...tableCellStyle }}>{productInfo.hsn_sac || '-'}</td>
                 <td style={{ ...tableCellStyle, textAlign: 'right', paddingRight: '8px' }}>
                   {productInfo.mrp ? `₹${productInfo.mrp.toFixed(2)}` : '-'}
                 </td>
-                <td style={{ ...tableCellStyle, textAlign: 'right', paddingRight: '8px' }}>
-                  <div style={{ fontWeight: 'bold' }}>{item.cartons}</div>
-                  {item.qty_pcs > 0 && <span style={{ fontSize: '9px', color: '#666' }}>({item.qty_pcs} Pcs)</span>}
+                <td style={{ ...tableCellStyle, textAlign: 'center', fontWeight: 'bold' }}>
+                  {item.cartons}
+                </td>
+                <td style={{ ...tableCellStyle, textAlign: 'center', fontSize: '10px' }}>
+                  {uomCode}
                 </td>
                 <td style={{ ...tableCellStyle, textAlign: 'right', paddingRight: '8px' }}>
                   ₹{item.carton_price.toFixed(2)}
                 </td>
                 <td style={{ ...tableCellStyle, borderRight: 'none', textAlign: 'right', paddingRight: '8px', fontWeight: 'bold' }}>
-                  ₹{item.line_total.toFixed(2)}
+                  ₹{item.line_subtotal.toFixed(2)}
                 </td>
               </tr>
             )
@@ -324,7 +332,7 @@ function InvoiceFooter({ invoice }: { invoice: Invoice }) {
           </div>
         )}
         <div style={{ display: 'flex', borderBottom: '1px solid #e0e0e0' }}>
-          <div style={{ flex: 1, padding: '8px', textAlign: 'right', fontWeight: 'bold' }}>IGST (5%)</div>
+          <div style={{ flex: 1, padding: '8px', textAlign: 'right', fontWeight: 'bold' }}>IGST ({invoice.gst_rate || 5}%)</div>
           <div style={{ flex: 1, padding: '8px', textAlign: 'right' }}>₹{invoice.gst_amount.toFixed(2)}</div>
         </div>
         {/* <div style={{ display: 'flex', borderBottom: '1px solid #e0e0e0' }}>
@@ -353,15 +361,18 @@ export default function InvoicePage() {
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const params = useParams()
+  const searchParams = useSearchParams()
   const orderId = (params?.orderId as string) || ''
+  const invoiceIdParam = searchParams.get('invoiceId') // Get specific invoice ID from URL
 
   const [invoice, setInvoice] = useState<Invoice | null>(null)
+  const [allInvoices, setAllInvoices] = useState<Invoice[]>([]) // All invoices for this order
   const [invoiceItems, setInvoiceItems] = useState<InvoiceItem[]>([])
   const [order, setOrder] = useState<Order | null>(null)
   const [productInfoMap, setProductInfoMap] = useState<Record<string, ProductInfo>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  
+
   // Discount state
   const [discountType, setDiscountType] = useState<'PERCENT' | 'AMOUNT'>('PERCENT')
   const [discountValue, setDiscountValue] = useState<string>('')
@@ -375,17 +386,21 @@ export default function InvoicePage() {
   // Refresh invoice from database (single source of truth)
   const refreshInvoice = async () => {
     if (!supabase || !invoice) return
-    
+
     try {
       const { data: invoiceData, error: invoiceError } = await supabase
         .from('invoices')
         .select('*')
         .eq('id', invoice.id)
         .single()
-      
+
       if (invoiceError) throw invoiceError
       if (invoiceData && mountedRef.current) {
         setInvoice(invoiceData)
+
+        // Update this invoice in the allInvoices list too
+        setAllInvoices(prev => prev.map(inv => inv.id === invoiceData.id ? invoiceData : inv))
+
         // Initialize discount form with current values
         if (invoiceData.discount_type) {
           setDiscountType(invoiceData.discount_type)
@@ -418,20 +433,19 @@ export default function InvoicePage() {
         const { data: orderData } = await supabase.from('orders').select('id, order_number, customer_name, customer_id, invoice_status').eq('id', orderId).single()
         if (orderData) setOrder(orderData)
 
-        // Fetch invoice - use maybeSingle to handle case when invoice doesn't exist
-        const { data: invoiceData, error: invoiceError } = await supabase
+        // Fetch ALL invoices for this order (may have multiple per category)
+        const { data: invoicesData, error: invoicesError } = await supabase
           .from('invoices')
           .select('*')
           .eq('order_id', orderId)
-          .maybeSingle()
+          .order('created_at', { ascending: true })
 
-        if (invoiceError && invoiceError.code !== 'PGRST116') {
-          throw invoiceError
+        if (invoicesError) {
+          throw invoicesError
         }
 
-        if (!invoiceData) {
-          // Invoice doesn't exist - this is an orphaned order
-          // Fix the order's invoice_status if it's marked as invoiced
+        if (!invoicesData || invoicesData.length === 0) {
+          // No invoices exist
           if (orderData && (orderData as any).invoice_status === 'invoiced') {
             console.log('[Invoice Page] Detected orphaned order, fixing invoice_status...')
             await supabase
@@ -449,13 +463,71 @@ export default function InvoicePage() {
           return
         }
 
-        setInvoice(invoiceData)
+        // Store all invoices for navigation
+        setAllInvoices(invoicesData)
+
+        // Select the specific invoice if ID provided, otherwise use first one
+        let selectedInvoice = invoicesData[0]
+        if (invoiceIdParam) {
+          const found = invoicesData.find((inv: any) => inv.id === invoiceIdParam)
+          if (found) {
+            selectedInvoice = found
+          }
+        }
+
+        setInvoice(selectedInvoice as Invoice)
 
         // Fetch Items
-        const { data: itemsData } = await supabase.from('invoice_items').select('*').eq('invoice_id', invoiceData.id).order('created_at', { ascending: true })
+        const { data: itemsData } = await supabase
+          .from('invoice_items')
+          .select('*')
+          .eq('invoice_id', selectedInvoice.id)
+          .order('created_at', { ascending: true })
 
         if (itemsData) {
-          setInvoiceItems(itemsData)
+          // Fetch order_items to get order_uom_id for each invoice_item
+          const orderItemIds = itemsData.map((i: any) => i.order_item_id).filter(Boolean)
+
+          let uomCodeMap: Record<string, string> = {}
+          if (orderItemIds.length > 0) {
+            // First get order_items with their order_uom_id
+            const { data: orderItemsData } = await supabase
+              .from('order_items')
+              .select('id, order_uom_id')
+              .in('id', orderItemIds)
+
+            if (orderItemsData) {
+              // Get unique UOM IDs
+              const uomIds = Array.from(new Set(orderItemsData.map((oi: any) => oi.order_uom_id).filter(Boolean)))
+
+              if (uomIds.length > 0) {
+                // Fetch UOM codes
+                const { data: uomsData } = await supabase
+                  .from('uoms')
+                  .select('id, code')
+                  .in('id', uomIds)
+
+                const uomIdToCode: Record<string, string> = {}
+                if (uomsData) {
+                  uomsData.forEach((u: any) => { uomIdToCode[u.id] = u.code })
+                }
+
+                // Create map from order_item_id to UOM code
+                orderItemsData.forEach((oi: any) => {
+                  if (oi.order_uom_id && uomIdToCode[oi.order_uom_id]) {
+                    uomCodeMap[oi.id] = uomIdToCode[oi.order_uom_id]
+                  }
+                })
+              }
+            }
+          }
+
+          // Add UOM code to each invoice item
+          const itemsWithUom = itemsData.map((item: any) => ({
+            ...item,
+            uom_code: uomCodeMap[item.order_item_id] || 'CARTON'
+          }))
+          setInvoiceItems(itemsWithUom)
           // Fetch Products Info
           const skus = itemsData.map((i: any) => i.sku).filter(Boolean)
           if (skus.length > 0 && supabase) {
@@ -479,6 +551,31 @@ export default function InvoicePage() {
     return () => { mountedRef.current = false }
   }, [orderId, authLoading, user, router])
 
+  // Effect to switch between invoices when invoiceIdParam changes (without full re-fetch)
+  useEffect(() => {
+    if (!invoiceIdParam || allInvoices.length === 0) return
+
+    const selectedInvoice = allInvoices.find((inv: Invoice) => inv.id === invoiceIdParam)
+    if (selectedInvoice && invoice?.id !== invoiceIdParam) {
+      setInvoice(selectedInvoice)
+
+      // Fetch invoice items for the selected invoice
+      const fetchItems = async () => {
+        if (!supabase) return
+        const { data: itemsData } = await supabase
+          .from('invoice_items')
+          .select('*')
+          .eq('invoice_id', invoiceIdParam)
+          .order('created_at', { ascending: true })
+
+        if (itemsData) {
+          setInvoiceItems(itemsData)
+        }
+      }
+      fetchItems()
+    }
+  }, [invoiceIdParam, allInvoices])
+
   if (loading) return <div className="p-8 text-center text-gray-500">Generating Invoice Preview...</div>
   if (error) return <div className="p-8 text-center text-red-500">Error: {error}</div>
   if (!invoice) return <div className="p-8 text-center text-gray-500">No invoice found.</div>
@@ -486,29 +583,29 @@ export default function InvoicePage() {
   // Validate and apply discount
   const handleApplyDiscount = async () => {
     if (!supabase || !invoice) return
-    
+
     setDiscountError(null)
-    
+
     const value = parseFloat(discountValue)
-    
+
     // Frontend validation
     if (isNaN(value) || value < 0) {
       setDiscountError('Please enter a valid positive number')
       return
     }
-    
+
     if (discountType === 'PERCENT' && value > 100) {
       setDiscountError('Percentage must be between 0 and 100')
       return
     }
-    
+
     if (discountType === 'AMOUNT' && value > invoice.subtotal) {
       setDiscountError(`Amount must not exceed subtotal (₹${invoice.subtotal.toFixed(2)})`)
       return
     }
-    
+
     setIsApplyingDiscount(true)
-    
+
     try {
       // Call Supabase RPC to recalculate invoice totals
       const { data, error: rpcError } = await supabase.rpc('recalc_invoice_totals', {
@@ -516,12 +613,12 @@ export default function InvoicePage() {
         p_discount_type: discountType,
         p_discount_value: value
       })
-      
+
       if (rpcError) throw rpcError
-      
+
       // Refresh invoice from database (single source of truth)
       await refreshInvoice()
-      
+
     } catch (err: any) {
       console.error('Failed to apply discount:', err)
       setDiscountError(err.message || 'Failed to apply discount')
@@ -539,6 +636,49 @@ export default function InvoicePage() {
         <button onClick={() => router.push('/orders')} className="px-4 py-2 bg-white border border-gray-300 rounded shadow-sm text-sm font-medium hover:bg-gray-50">Back</button>
         <button onClick={handlePrint} className="px-4 py-2 bg-blue-600 text-white rounded shadow-sm text-sm font-medium hover:bg-blue-700">Print Invoice</button>
       </div>
+
+      {/* Invoice Navigation - Show when multiple invoices exist */}
+      {allInvoices.length > 1 && (
+        <div className="max-w-[210mm] mx-auto mb-4 print:hidden">
+          <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-blue-600" viewBox="0 0 20 20" fill="currentColor">
+                  <path d="M7 3a1 1 0 000 2h6a1 1 0 100-2H7zM4 7a1 1 0 011-1h10a1 1 0 110 2H5a1 1 0 01-1-1zM2 11a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H4a2 2 0 01-2-2v-4z" />
+                </svg>
+                <span className="font-semibold text-blue-800">
+                  This order has {allInvoices.length} invoices (by category)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-blue-600 mr-2">Select invoice:</span>
+                {allInvoices.map((inv: Invoice, idx: number) => (
+                  <button
+                    key={inv.id}
+                    onClick={() => router.push(`/orders/${orderId}/invoice?invoiceId=${inv.id}`)}
+                    className={`px-3 py-1.5 text-sm rounded-md transition-colors ${invoice?.id === inv.id
+                      ? 'bg-blue-600 text-white font-semibold'
+                      : 'bg-white text-blue-700 border border-blue-300 hover:bg-blue-100'
+                      }`}
+                    title={inv.category_name ? `${inv.category_name} - GST ${inv.gst_rate || 5}%` : ''}
+                  >
+                    {inv.invoice_number}
+                    {inv.gst_rate && inv.gst_rate !== 5 && (
+                      <span className="ml-1 text-[10px] bg-orange-200 text-orange-800 px-1 rounded">{inv.gst_rate}%</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {invoice?.category_name && (
+              <div className="mt-2 text-sm text-blue-700">
+                Current: <span className="font-medium">{invoice.category_name}</span> |
+                GST Rate: <span className="font-medium">{invoice.gst_rate || 5}%</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Invoice Sheet */}
       <div className="max-w-[210mm] mx-auto bg-white border border-gray-300 shadow-lg print:shadow-none print:border-none print:w-[210mm] print:h-auto overflow-hidden">
@@ -559,7 +699,7 @@ export default function InvoicePage() {
             </svg>
             Apply Discount
           </h3>
-          
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
             {/* Discount Type */}
             <div>
@@ -575,7 +715,7 @@ export default function InvoicePage() {
                 <option value="AMOUNT">Fixed Amount (₹)</option>
               </select>
             </div>
-            
+
             {/* Discount Value */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -600,7 +740,7 @@ export default function InvoicePage() {
                 />
               </div>
             </div>
-            
+
             {/* Apply Button */}
             <div>
               <button
@@ -620,21 +760,21 @@ export default function InvoicePage() {
               </button>
             </div>
           </div>
-          
+
           {/* Error Message */}
           {discountError && (
             <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-md text-red-700 text-sm">
               {discountError}
             </div>
           )}
-          
+
           {/* Current Discount Info */}
           {invoice.discount_amount > 0 && (
             <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-md">
               <div className="flex items-center justify-between text-sm">
                 <span className="font-medium text-amber-800">Current Discount Applied:</span>
                 <span className="text-amber-700">
-                  {invoice.discount_type === 'PERCENT' 
+                  {invoice.discount_type === 'PERCENT'
                     ? `${invoice.discount_value}% = ₹${invoice.discount_amount.toFixed(2)}`
                     : `₹${invoice.discount_amount.toFixed(2)}`
                   }
@@ -645,21 +785,21 @@ export default function InvoicePage() {
               </div>
             </div>
           )}
-          
+
           {/* Summary */}
           <div className="mt-4 pt-4 border-t border-gray-200">
             <div className="grid grid-cols-2 gap-2 text-sm">
               <div className="text-gray-600">Subtotal (before discount):</div>
               <div className="text-right font-medium">₹{invoice.subtotal.toFixed(2)}</div>
-              
+
               <div className="text-gray-600">Discount:</div>
               <div className="text-right font-medium text-amber-600">
                 {invoice.discount_amount > 0 ? `- ₹${invoice.discount_amount.toFixed(2)}` : '₹0.00'}
               </div>
-              
+
               <div className="text-gray-600">GST (5%):</div>
               <div className="text-right font-medium">₹{invoice.gst_amount.toFixed(2)}</div>
-              
+
               <div className="text-gray-800 font-semibold pt-2 border-t border-gray-100">Final Total:</div>
               <div className="text-right font-bold text-lg text-gray-800 pt-2 border-t border-gray-100">
                 ₹{invoice.total_amount.toFixed(2)}

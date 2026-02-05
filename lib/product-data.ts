@@ -8,7 +8,7 @@ import { supabase } from './supabase'
 // Cache for checking if the product_uom_conversions table is accessible
 // Defaulting to false to prevent 400 errors - the table may not exist or have schema issues
 // Set this to null and uncomment the check below when the table is properly set up
-let uomConversionsTableAccessible: boolean | null = false
+let uomConversionsTableAccessible: boolean | null = null
 
 /**
  * Check if the product_uom_conversions table is accessible
@@ -257,6 +257,84 @@ export async function fetchUOMByCode(code: string): Promise<UOM | null> {
   } catch (err) {
     console.error('Error in fetchUOMByCode:', err)
     return null
+  }
+}
+
+/**
+ * Fetch available UOMs for a product based on its UOM conversions
+ * Returns an array of UOM codes that can be used for ordering
+ * Prioritizes: CARTON > JAR > PCS
+ */
+export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[]> {
+  if (!supabase) return ['CARTON']
+
+  try {
+    // Check if the product_uom_conversions table is accessible
+    const tableAccessible = await checkUomConversionsTableAccessible()
+    console.log('[UOM Debug] Table accessible:', tableAccessible, 'for SKU:', sku)
+    if (!tableAccessible) {
+      return ['CARTON', 'JAR', 'PCS']  // Fallback
+    }
+
+    // First get product by SKU
+    const { data: product, error: productError } = await supabase
+      .from('products')
+      .select('id')
+      .eq('sku', sku)
+      .maybeSingle()
+
+    console.log('[UOM Debug] Product lookup:', product, 'Error:', productError)
+    if (productError || !product) {
+      return ['CARTON']
+    }
+
+    // Fetch conversions for this product
+    const { data: conversions, error } = await supabase
+      .from('product_uom_conversions')
+      .select('from_uom_id, to_uom_id')
+      .eq('product_id', product.id)
+
+    console.log('[UOM Debug] Conversions:', conversions, 'Error:', error)
+    if (error || !conversions || conversions.length === 0) {
+      return ['CARTON']
+    }
+
+    // Collect unique UOM IDs
+    const uomIds = new Set<string>()
+    conversions.forEach((conv: any) => {
+      if (conv.from_uom_id) uomIds.add(conv.from_uom_id)
+      if (conv.to_uom_id) uomIds.add(conv.to_uom_id)
+    })
+
+    // Fetch UOM codes
+    const { data: uoms, error: uomError } = await supabase
+      .from('uoms')
+      .select('id, code')
+      .in('id', Array.from(uomIds))
+
+    if (uomError || !uoms) {
+      return ['CARTON']
+    }
+
+    // Extract UOM codes
+    const uomCodes = uoms.map(u => u.code)
+
+    // Define priority order
+    const priorityOrder = ['CARTON', 'JAR', 'PCS', 'UNIT']
+
+    // Sort by priority, keeping unknown UOMs at the end
+    const sortedUoms = uomCodes.sort((a, b) => {
+      const aIndex = priorityOrder.indexOf(a)
+      const bIndex = priorityOrder.indexOf(b)
+      const aOrder = aIndex === -1 ? 999 : aIndex
+      const bOrder = bIndex === -1 ? 999 : bIndex
+      return aOrder - bOrder
+    })
+
+    return sortedUoms.length > 0 ? sortedUoms : ['CARTON']
+  } catch (err) {
+    console.error('Error fetching available UOMs:', err)
+    return ['CARTON']
   }
 }
 

@@ -30,6 +30,7 @@ import {
   buildInventoryBySkuMap,
   buildInventoryIdBySkuMap,
   getOrCreateInventoryItemBySku,
+  fetchAvailableUOMsForProduct,
   type ProductCategory,
   type Product,
   type InventoryItem
@@ -56,7 +57,11 @@ import {
   ChevronRight,
   Search,
   Trash2,
-  User
+  User,
+  ShoppingBag,
+  Layers,
+  Box,
+  Hash
 } from 'lucide-react'
 
 // Global error handler to catch and suppress extension-related errors
@@ -229,6 +234,7 @@ export default function OrdersPage() {
     product_name: string;
     category_name: string;
     price_uom: string;
+    unit_price?: number;
   }>>>({})
   const [loadingPriceableProducts, setLoadingPriceableProducts] = useState<Record<string, boolean>>({})
 
@@ -267,7 +273,7 @@ export default function OrdersPage() {
 
   // Invoice generation state
   const [generatingInvoice, setGeneratingInvoice] = useState<Record<string, boolean>>({}) // order_id -> boolean
-  const [invoices, setInvoices] = useState<Record<string, { id: string; invoice_number: string }>>({}) // order_id -> invoice info
+  const [invoices, setInvoices] = useState<Record<string, any>>({}) // order_id -> invoice info (including _all for array of all invoices)
 
   // Expanded orders state for UI
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({})
@@ -278,6 +284,9 @@ export default function OrdersPage() {
 
   // Subcategory selection for product filtering (index -> subcategory)
   const [selectedSubcategory, setSelectedSubcategory] = useState<Record<number, string>>({})
+
+  // Available UOMs per product SKU (cached after fetch)
+  const [productAvailableUoms, setProductAvailableUoms] = useState<Record<string, string[]>>({})
 
   // Refs to prevent duplicate fetches
   const fetchingRef = useRef(false)
@@ -468,7 +477,7 @@ export default function OrdersPage() {
         await fetchProductCatalog()
       }
 
-      // Fetch orders with order_items using join query
+      // Fetch orders with order_items
       const { data: ordersData, error: ordersError } = await supabase
         .from('orders')
         .select('*, order_items(*)')
@@ -482,6 +491,13 @@ export default function OrdersPage() {
         return
       }
 
+      // Fetch all UOMs for lookup
+      const { data: uomsData } = await supabase.from('uoms').select('id, code')
+      const uomsMap: Record<string, string> = {}
+      if (uomsData) {
+        uomsData.forEach((uom: any) => { uomsMap[uom.id] = uom.code })
+      }
+
       const ordersWithItems: OrderWithItems[] = []
       const paymentsMap: Record<string, Payment[]> = {}
 
@@ -490,11 +506,16 @@ export default function OrdersPage() {
 
       for (const order of ordersData || []) {
         const itemsData = (order as any).order_items || []
+        // Add UOM code to each item
+        const itemsWithUom = itemsData.map((item: any) => ({
+          ...item,
+          order_uom: uomsMap[item.order_uom_id] ? { code: uomsMap[item.order_uom_id] } : null
+        }))
         const totalQuantity = itemsData.reduce((sum: number, item: any) => sum + (item.quantity || 0), 0)
 
         ordersWithItems.push({
           ...order,
-          order_items: itemsData,
+          order_items: itemsWithUom,
           total_quantity: totalQuantity
         })
       }
@@ -546,14 +567,39 @@ export default function OrdersPage() {
         const orderIdsForInvoices = invoicedOrders.map(o => o.id)
         const { data: invoicesData, error: invoicesError } = await supabase
           .from('invoices')
-          .select('id, invoice_number, order_id')
+          .select('id, invoice_number, order_id, total_amount, category_name, gst_rate, discount_amount')
           .in('order_id', orderIdsForInvoices)
+          .order('created_at', { ascending: true })
 
         if (!invoicesError && invoicesData) {
-          const invoicesMap: Record<string, { id: string; invoice_number: string }> = {}
+          // Group invoices by order_id to support multiple invoices per order
+          const invoicesMap: Record<string, any> = {}
+          const invoicesByOrder: Record<string, any[]> = {}
+
           invoicesData.forEach((inv: any) => {
-            invoicesMap[inv.order_id] = { id: inv.id, invoice_number: inv.invoice_number }
+            // Store first invoice for backwards compatibility
+            if (!invoicesMap[inv.order_id]) {
+              invoicesMap[inv.order_id] = {
+                id: inv.id,
+                invoice_number: inv.invoice_number,
+                total_amount: inv.total_amount,
+                category_name: inv.category_name,
+                gst_rate: inv.gst_rate,
+                discount_amount: inv.discount_amount
+              }
+            }
+            // Collect all invoices for each order
+            if (!invoicesByOrder[inv.order_id]) {
+              invoicesByOrder[inv.order_id] = []
+            }
+            invoicesByOrder[inv.order_id].push(inv)
           })
+
+          // Merge _all arrays into invoicesMap
+          Object.keys(invoicesByOrder).forEach(orderId => {
+            invoicesMap[`${orderId}_all`] = invoicesByOrder[orderId]
+          })
+
           if (mountedRef.current) {
             setInvoices(invoicesMap)
           }
@@ -1110,7 +1156,117 @@ export default function OrdersPage() {
         setAddItemProductSearch(prev => ({ ...prev, [orderId]: '' }))
       }
 
-      // Refresh orders to show updated totals
+      // AUTO-SYNC INVOICE: If order has invoices, regenerate them to reflect changes
+      // This fixes the issue where added items don't show up in the existing invoice
+      const existingOrder = orders.find(o => o.id === orderId) as any
+      const hasInvoice = existingOrder?.invoice_status === 'invoiced'
+
+      if (hasInvoice) {
+        console.log('[Invoice Sync] Order has existing invoices - Starting sync...')
+        try {
+          // Step 1: Get all invoices for this order
+          const { data: existingInvoices, error: fetchError } = await supabase
+            .from('invoices')
+            .select('id')
+            .eq('order_id', orderId)
+
+          if (fetchError) {
+            console.error('[Invoice Sync] Failed to fetch existing invoices:', fetchError)
+          } else if (existingInvoices && existingInvoices.length > 0) {
+            const invoiceIds = existingInvoices.map(inv => inv.id)
+            console.log('[Invoice Sync] Found invoices to delete:', invoiceIds)
+
+            // Step 2: Delete invoice_items for ALL invoices (child records - FK constraint)
+            const { error: itemsDeleteError } = await supabase
+              .from('invoice_items')
+              .delete()
+              .in('invoice_id', invoiceIds)
+
+            if (itemsDeleteError) {
+              console.error('[Invoice Sync] Failed to delete invoice_items:', itemsDeleteError)
+            } else {
+              console.log('[Invoice Sync] Deleted invoice_items successfully')
+            }
+
+            // Step 3: Delete ALL invoice records for this order
+            const { error: invoiceDeleteError } = await supabase
+              .from('invoices')
+              .delete()
+              .eq('order_id', orderId)
+
+            if (invoiceDeleteError) {
+              console.error('[Invoice Sync] Failed to delete invoices:', invoiceDeleteError)
+              if (mountedRef.current) {
+                setSuccess('Item added, but could not update existing invoices. Please delete and regenerate manually.')
+              }
+            } else {
+              console.log('[Invoice Sync] Deleted all invoices for order successfully')
+
+              // Step 4: Reset order status to 'pending' to allow regeneration
+              const { error: resetError } = await supabase
+                .from('orders')
+                .update({ invoice_status: 'pending', invoice_id: null })
+                .eq('id', orderId)
+
+              if (resetError) {
+                console.error('[Invoice Sync] Failed to reset order status:', resetError)
+              } else {
+                console.log('[Invoice Sync] Reset order status to pending')
+              }
+
+              // Step 5: Regenerate invoices with all current order items (using category-based generation)
+              let genData: any = null
+              let genError: any = null
+
+              // Try new category-based RPC first
+              const result = await supabase.rpc('generate_invoices_by_category', {
+                p_order_id: orderId
+              })
+              genData = result.data
+              genError = result.error
+
+              // Fallback to legacy RPC if new one doesn't exist
+              if (genError && (genError.code === 'PGRST202' || genError.message?.includes('does not exist'))) {
+                console.log('[Invoice Sync] Falling back to legacy generate_invoice_for_order')
+                const legacyResult = await supabase.rpc('generate_invoice_for_order', {
+                  p_order_id: orderId
+                })
+                genData = legacyResult.data
+                genError = legacyResult.error
+              }
+
+              if (genError) {
+                console.error('[Invoice Sync] Failed to regenerate invoices:', genError)
+                if (mountedRef.current) {
+                  setSuccess('Item added, but invoice regeneration failed. Please generate new invoices manually.')
+                }
+              } else {
+                const invoicesCount = genData?.invoices_count || 1
+                console.log('[Invoice Sync] Invoice(s) regenerated successfully:', genData)
+                if (mountedRef.current) {
+                  if (invoicesCount > 1) {
+                    setSuccess(`Order item added and ${invoicesCount} invoices updated (one per category)!`)
+                  } else {
+                    setSuccess('Order item added and invoice updated successfully!')
+                  }
+                }
+
+                // Refresh invoice data in state
+                await fetchInvoiceForOrder(orderId)
+              }
+            }
+          } else {
+            console.log('[Invoice Sync] No existing invoices found, skipping sync')
+          }
+        } catch (syncErr) {
+          console.error('[Invoice Sync] Unexpected error:', syncErr)
+          if (mountedRef.current) {
+            setSuccess('Item added. Invoice sync encountered an error - please check the invoices.')
+          }
+        }
+      }
+
+      // Refresh orders to show updated totals and new invoice details
       await fetchOrders()
     } catch (err: any) {
       console.error('Error adding order item:', err)
@@ -1697,10 +1853,27 @@ export default function OrdersPage() {
     setGeneratingInvoice(prev => ({ ...prev, [orderId]: true }))
 
     try {
-      // Call RPC to generate invoice
-      const { data, error: rpcError } = await supabase.rpc('generate_invoice_for_order', {
+      // Try new category-based invoice generation first
+      let data: any = null
+      let rpcError: any = null
+
+      // Call category-based RPC (generates separate invoices per category)
+      const result = await supabase.rpc('generate_invoices_by_category', {
         p_order_id: orderId
       })
+
+      data = result.data
+      rpcError = result.error
+
+      // Fallback to legacy RPC if new one doesn't exist
+      if (rpcError && (rpcError.code === 'PGRST202' || rpcError.message?.includes('does not exist'))) {
+        console.warn('generate_invoices_by_category not found, using legacy generate_invoice_for_order')
+        const legacyResult = await supabase.rpc('generate_invoice_for_order', {
+          p_order_id: orderId
+        })
+        data = legacyResult.data
+        rpcError = legacyResult.error
+      }
 
       if (rpcError) {
         console.error('Error generating invoice:', rpcError)
@@ -1710,7 +1883,13 @@ export default function OrdersPage() {
       }
 
       if (mountedRef.current) {
-        setSuccess('Invoice generated successfully')
+        // Show appropriate success message
+        const invoicesCount = data?.invoices_count || 1
+        if (invoicesCount > 1) {
+          setSuccess(`${invoicesCount} invoices generated successfully (one per category)`)
+        } else {
+          setSuccess('Invoice generated successfully')
+        }
       }
 
       // Re-fetch orders to get updated invoice_status and invoice_id
@@ -1737,25 +1916,32 @@ export default function OrdersPage() {
     if (!supabase) return
 
     try {
+      // Fetch ALL invoices for the order (may have multiple per category)
       const { data, error } = await supabase
         .from('invoices')
-        .select('id, invoice_number')
+        .select('id, invoice_number, category_name, gst_rate, total_amount')
         .eq('order_id', orderId)
-        .maybeSingle()  // Use maybeSingle to handle case when invoice doesn't exist
+        .order('created_at', { ascending: true })
 
-      if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned
-        console.error('Error fetching invoice:', error)
+      if (error) {
+        console.error('Error fetching invoices:', error)
         return
       }
 
       if (mountedRef.current) {
-        if (data) {
-          setInvoices(prev => ({ ...prev, [orderId]: data }))
+        if (data && data.length > 0) {
+          // Store the first invoice for backwards compatibility, but also store all
+          setInvoices(prev => ({
+            ...prev,
+            [orderId]: data[0],
+            [`${orderId}_all`]: data  // Store all invoices with special key
+          }))
         } else {
-          // Invoice was deleted - remove from state
+          // No invoices - remove from state
           setInvoices(prev => {
             const newState = { ...prev }
             delete newState[orderId]
+            delete newState[`${orderId}_all`]
             return newState
           })
         }
@@ -2166,7 +2352,23 @@ export default function OrdersPage() {
 
                     // Check if category is Confectionery for subcategory chips
                     const selectedCategory = item.category_id ? categories.find(c => c.id === item.category_id) : null
-                    const isConfectionery = selectedCategory?.name.toLowerCase().includes('confectionery') || false
+                    const categoryName = selectedCategory?.name.toLowerCase() || ''
+                    const isConfectionery = categoryName.includes('confectionery')
+                    const isBatteries = categoryName.includes('batter')
+                    const isHairDye = categoryName.includes('hair') || categoryName.includes('dye')
+                    const isToothbrush = categoryName.includes('banat') || categoryName.includes('toothbrush')
+                    const isPaperSheets = categoryName.includes('vinsa') || categoryName.includes('paper')
+
+                    // Get available UOMs based on category
+                    const getAvailableUoms = () => {
+                      if (isConfectionery) return ['CARTON', 'JAR']
+                      if (isBatteries) return ['CARTON', 'BOX', 'SHEET']
+                      if (isHairDye) return ['CARTON', 'BOX']
+                      if (isToothbrush) return ['CARTON', 'BOX']
+                      if (isPaperSheets) return ['CARTON']
+                      return ['CARTON']
+                    }
+                    const categoryUoms = getAvailableUoms()
 
                     // Get available subcategories from products (filter out null values)
                     const availableSubcategories = isConfectionery
@@ -2321,14 +2523,25 @@ export default function OrdersPage() {
                           {/* UOM */}
                           <div className="md:col-span-2 space-y-1.5">
                             <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">UOM</label>
-                            <div className="h-10 px-3 flex items-center bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-500 cursor-not-allowed font-medium shadow-sm">
-                              CARTON
-                            </div>
+                            <select
+                              value={item.order_uom || 'CARTON'}
+                              onChange={(e) => {
+                                const updated = [...newOrderItems]
+                                updated[index].order_uom = e.target.value
+                                setNewOrderItems(updated)
+                              }}
+                              className="w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm font-medium shadow-sm outline-none cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
+                              disabled={!item.product_id}
+                            >
+                              {categoryUoms.map(uom => (
+                                <option key={uom} value={uom}>{uom}</option>
+                              ))}
+                            </select>
                           </div>
 
                           {/* Quantity */}
                           <div className="md:col-span-2 space-y-1.5">
-                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Qty (Cartons)</label>
+                            <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Qty ({item.order_uom || 'Cartons'})</label>
                             <input
                               type="number"
                               min="0.01"
@@ -2575,9 +2788,18 @@ export default function OrdersPage() {
                         .filter(p => (p as any).status === 'completed' || !(p as any).status)
                         .reduce((sum, p) => sum + p.amount, 0))
 
-                      const orderTotal = (order.total_amount !== undefined && order.total_amount !== null)
+                      // Use invoice total_amount if available (includes discounts), otherwise use order total
+                      const invoiceInfo = invoices[order.id]
+                      const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
+                      const orderSubtotal = (order.total_amount !== undefined && order.total_amount !== null)
                         ? order.total_amount
                         : order.order_items.reduce((sum: number, item: any) => sum + (item.total_price || 0), 0)
+                      // If multiple invoices exist, sum all their total_amounts; otherwise use single invoice or order subtotal
+                      const orderTotal = allOrderInvoices.length > 0
+                        ? allOrderInvoices.reduce((sum: number, inv: any) => sum + (inv.total_amount || 0), 0)
+                        : (invoiceInfo?.total_amount !== undefined && invoiceInfo?.total_amount !== null)
+                          ? invoiceInfo.total_amount
+                          : orderSubtotal
 
                       // Helper for status colors
                       const getStatusColor = (status: string) => {
@@ -2647,10 +2869,14 @@ export default function OrdersPage() {
                               </span>
                             </td>
                             <td className="px-6 py-4 text-right">
-                              <div className="flex flex-col">
-                                <span className="font-bold text-gray-900">{'\u20B9'}{orderTotal.toFixed(2)}</span>
-                                {paidAmount > 0 && (
-                                  <span className="text-xs text-green-600 font-medium">Paid: {'\u20B9'}{paidAmount.toFixed(2)}</span>
+                              <div className="flex flex-col items-end">
+                                {/* Always show grand total - use invoice total_amount if available, otherwise order subtotal */}
+                                <span className="font-bold text-gray-900 dark:text-white text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</span>
+                                {/* Show discount indicator if discount was applied */}
+                                {invoiceInfo?.total_amount !== undefined && (invoiceInfo as any).discount_amount > 0 && (
+                                  <span className="text-xs text-green-600 font-medium">
+                                    (Discount Applied)
+                                  </span>
                                 )}
                               </div>
                             </td>
@@ -2703,12 +2929,35 @@ export default function OrdersPage() {
                                       <div className="h-6 w-px bg-gray-200 dark:bg-slate-600"></div>
                                       {/* Status & Invoice Info */}
                                       <div className="flex gap-4 text-sm">
-                                        {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
-                                          <div className="flex items-center gap-1.5 text-green-700 bg-green-50 px-2 py-1 rounded border border-green-100">
-                                            <FileText size={14} />
-                                            <span className="font-medium">Invoice: {invoices[order.id].invoice_number}</span>
-                                          </div>
-                                        )}
+                                        {(order as any).invoice_status === 'invoiced' && (() => {
+                                          const allInvoices = invoices[`${order.id}_all`] as any[] || (invoices[order.id] ? [invoices[order.id]] : [])
+                                          return allInvoices.length > 0 ? (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              {allInvoices.map((inv: any, idx: number) => (
+                                                <button
+                                                  key={inv.id}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation()
+                                                    router.push(`/orders/${order.id}/invoice?invoiceId=${inv.id}`)
+                                                  }}
+                                                  className="flex items-center gap-1.5 text-green-700 bg-green-50 hover:bg-green-100 px-2 py-1 rounded border border-green-100 transition-colors cursor-pointer"
+                                                  title={inv.category_name ? `${inv.category_name} - GST ${inv.gst_rate || 5}%` : 'View Invoice'}
+                                                >
+                                                  <FileText size={14} />
+                                                  <span className="font-medium text-xs">{inv.invoice_number}</span>
+                                                  {inv.gst_rate && inv.gst_rate !== 5 && (
+                                                    <span className="text-[9px] bg-orange-100 text-orange-700 px-1 rounded">{inv.gst_rate}%</span>
+                                                  )}
+                                                </button>
+                                              ))}
+                                              {allInvoices.length > 1 && (
+                                                <span className="text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
+                                                  {allInvoices.length} invoices
+                                                </span>
+                                              )}
+                                            </div>
+                                          ) : null
+                                        })()}
                                       </div>
                                     </div>
                                     <div className="flex gap-2">
@@ -2803,181 +3052,241 @@ export default function OrdersPage() {
                                         )}
                                       </div>
 
-                                      {/* Add Item Form (Inline) - Uses v_order_priceable_products view */}
+                                      {/* Add Item Form - Clean Minimal Design */}
                                       {showAddItemForm[order.id] && (
-                                        <div className="bg-gray-50/80 border border-gray-200 rounded-lg p-5 mb-4 shadow-inner relative animate-in fade-in slide-in-from-top-2">
-                                          <div className="absolute left-0 top-4 bottom-4 w-1 bg-primary-500 rounded-r"></div>
+                                        <div className="mb-6 animate-in fade-in duration-200">
+                                          <div className="bg-white dark:bg-slate-800 border-2 border-dashed border-primary-200 dark:border-slate-600 rounded-xl p-6">
+                                            {/* Header */}
+                                            <div className="flex items-center justify-between pb-4 border-b border-gray-100 dark:border-slate-700 mb-5">
+                                              <div className="flex items-center gap-3">
+                                                <div className="w-10 h-10 bg-primary-100 dark:bg-primary-900/30 rounded-xl flex items-center justify-center">
+                                                  <Plus size={20} className="text-primary-600 dark:text-primary-400" />
+                                                </div>
+                                                <div>
+                                                  <h4 className="font-semibold text-gray-900 dark:text-white">Add Item to Order</h4>
+                                                  <p className="text-xs text-gray-500 dark:text-gray-400">Select category, product, and quantity</p>
+                                                </div>
+                                              </div>
+                                              <button
+                                                onClick={() => setShowAddItemForm(prev => ({ ...prev, [order.id]: false }))}
+                                                className="p-2 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600"
+                                              >
+                                                <X size={18} />
+                                              </button>
+                                            </div>
 
-                                          <div className="pl-3">
-                                            {(() => {
-                                              // Fetch priceable products when form opens (if not already loaded)
-                                              const orderProducts = priceableProducts[order.id] || []
-                                              const isLoadingProducts = loadingPriceableProducts[order.id]
+                                            {/* Form Content */}
+                                            <div>
+                                              {(() => {
+                                                const orderProducts = priceableProducts[order.id] || []
+                                                const isLoadingProducts = loadingPriceableProducts[order.id]
 
-                                              // Trigger fetch if not loaded
-                                              if (!orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
-                                                fetchPriceableProducts(order.id)
-                                              }
-
-                                              const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
-
-                                              // Group products by category from the priceable products view
-                                              const categoryGroups = orderProducts.reduce((acc, p) => {
-                                                if (!acc[p.category_name]) {
-                                                  acc[p.category_name] = []
+                                                if (!orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
+                                                  fetchPriceableProducts(order.id)
                                                 }
-                                                acc[p.category_name].push(p)
-                                                return acc
-                                              }, {} as Record<string, typeof orderProducts>)
 
-                                              const categoryNames = Object.keys(categoryGroups).sort()
+                                                const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
 
-                                              // Get products for selected category
-                                              const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
+                                                const categoryGroups = orderProducts.reduce((acc, p) => {
+                                                  if (!acc[p.category_name]) acc[p.category_name] = []
+                                                  acc[p.category_name].push(p)
+                                                  return acc
+                                                }, {} as Record<string, typeof orderProducts>)
 
-                                              // Filter products by search term
-                                              const searchTerm = addItemProductSearch[order.id] || ''
-                                              const filteredProducts = searchTerm
-                                                ? categoryProducts.filter(p => p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
-                                                : categoryProducts
+                                                const categoryNames = Object.keys(categoryGroups).sort()
+                                                const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
+                                                const searchTerm = addItemProductSearch[order.id] || ''
+                                                const filteredProducts = searchTerm
+                                                  ? categoryProducts.filter(p => p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
+                                                  : categoryProducts
+                                                const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
 
-                                              // Get selected product (using SKU as ID)
-                                              const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
+                                                const selectedCategoryName = itemData.category_id?.toLowerCase() || ''
+                                                const isConfectioneryProduct = selectedCategoryName.includes('confectionery')
+                                                const isBatteriesProduct = selectedCategoryName.includes('batter')
+                                                const isHairDyeProduct = selectedCategoryName.includes('hair') || selectedCategoryName.includes('dye')
+                                                const isToothbrushProduct = selectedCategoryName.includes('banat') || selectedCategoryName.includes('toothbrush')
 
-                                              // Get available UOMs for selected product from view (or fallback)
-                                              const availableUoms = selectedProduct
-                                                ? [selectedProduct.price_uom]
-                                                : ['CARTON', 'JAR', 'PCS']
+                                                const getProductUoms = () => {
+                                                  if (isConfectioneryProduct) return ['CARTON', 'JAR']
+                                                  if (isBatteriesProduct) return ['CARTON', 'BOX', 'SHEET']
+                                                  if (isHairDyeProduct) return ['CARTON', 'BOX']
+                                                  if (isToothbrushProduct) return ['CARTON', 'BOX']
+                                                  return ['CARTON']
+                                                }
+                                                const availableUoms = getProductUoms()
 
-                                              // Check if loading
-                                              if (isLoadingProducts) {
-                                                return (
-                                                  <div className="flex items-center justify-center py-8 text-gray-500">
-                                                    <div className="w-5 h-5 border-2 border-gray-300 border-t-primary-500 rounded-full animate-spin mr-3"></div>
-                                                    Loading available products...
-                                                  </div>
-                                                )
-                                              }
-
-                                              // Check if no products available
-                                              if (orderProducts.length === 0 && priceableProducts[order.id]) {
-                                                return (
-                                                  <div className="text-center py-8 text-gray-500">
-                                                    <Package size={32} className="mx-auto mb-2 opacity-50" />
-                                                    <p className="text-sm">No priceable products available for this order.</p>
-                                                    <p className="text-xs mt-1">Check that the order's price list has products configured.</p>
-                                                  </div>
-                                                )
-                                              }
-
-                                              return (
-                                                <div className="space-y-4">
-                                                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-                                                    {/* Category (from priceable products view) */}
-                                                    <div className="md:col-span-3 space-y-1.5">
-                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Category</label>
-                                                      <select
-                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none"
-                                                        value={itemData.category_id || ''}
-                                                        onChange={(e) => {
-                                                          setAddItemData(prev => ({ ...prev, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))
-                                                          setAddItemProductSearch(prev => ({ ...prev, [order.id]: '' }))
-                                                        }}
-                                                      >
-                                                        <option value="">Select Category...</option>
-                                                        {categoryNames.map(catName => <option key={catName} value={catName}>{catName}</option>)}
-                                                      </select>
+                                                if (isLoadingProducts) {
+                                                  return (
+                                                    <div className="flex flex-col items-center justify-center py-12 text-gray-500">
+                                                      <div className="w-10 h-10 border-3 border-gray-200 border-t-primary-500 rounded-full animate-spin mb-4"></div>
+                                                      <p className="text-sm font-medium">Loading products...</p>
+                                                      <p className="text-xs text-gray-400 mt-1">Fetching priceable items</p>
                                                     </div>
+                                                  )
+                                                }
 
-                                                    {/* Product (from priceable products view) */}
-                                                    <div className="md:col-span-4 space-y-1.5">
-                                                      <div className="flex justify-between items-end">
-                                                        <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Product</label>
-                                                        {itemData.category_id && (
-                                                          <input
-                                                            type="text"
-                                                            className="w-24 h-5 text-[10px] rounded border-gray-200 bg-white px-2 focus:ring-1 focus:ring-primary-500 focus:border-primary-500 transition-all placeholder:text-gray-400"
-                                                            placeholder="Filter..."
-                                                            value={addItemProductSearch[order.id] || ''}
-                                                            onChange={e => setAddItemProductSearch(prev => ({ ...prev, [order.id]: e.target.value }))}
-                                                          />
+                                                if (orderProducts.length === 0 && priceableProducts[order.id]) {
+                                                  return (
+                                                    <div className="text-center py-12">
+                                                      <div className="w-16 h-16 bg-gray-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
+                                                        <Package size={28} className="text-gray-400" />
+                                                      </div>
+                                                      <p className="text-gray-600 dark:text-gray-300 font-medium">No products available</p>
+                                                      <p className="text-xs text-gray-400 mt-1">Check price list configuration</p>
+                                                    </div>
+                                                  )
+                                                }
+
+                                                return (
+                                                  <div>
+                                                    {/* Form Grid - Clean and Simple */}
+                                                    <div className="grid grid-cols-12 gap-4 items-end mb-4">
+                                                      {/* Category - 3 cols */}
+                                                      <div className="col-span-12 sm:col-span-6 lg:col-span-3">
+                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                          Category <span className="text-red-400">*</span>
+                                                        </label>
+                                                        <select
+                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none appearance-none"
+                                                          value={itemData.category_id || ''}
+                                                          onChange={(e) => {
+                                                            setAddItemData(prev => ({ ...prev, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))
+                                                            setAddItemProductSearch(prev => ({ ...prev, [order.id]: '' }))
+                                                          }}
+                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                        >
+                                                          <option value="">Select category</option>
+                                                          {categoryNames.map(catName => <option key={catName} value={catName}>{catName}</option>)}
+                                                        </select>
+                                                      </div>
+
+                                                      {/* Product Select with Search */}
+                                                      <div className="col-span-12 sm:col-span-6 lg:col-span-4">
+                                                        <div className="flex items-center justify-between mb-1.5">
+                                                          <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                                                            Product <span className="text-red-400">*</span>
+                                                          </label>
+                                                          {itemData.category_id && categoryProducts.length > 5 && (
+                                                            <input
+                                                              type="text"
+                                                              className="w-24 h-5 px-2 text-[10px] rounded border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 focus:ring-1 focus:ring-primary-500 outline-none"
+                                                              placeholder="🔍 Filter"
+                                                              value={addItemProductSearch[order.id] || ''}
+                                                              onChange={e => setAddItemProductSearch(prev => ({ ...prev, [order.id]: e.target.value }))}
+                                                            />
+                                                          )}
+                                                        </div>
+                                                        <select
+                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
+                                                          value={itemData.product_id || ''}
+                                                          onChange={async e => {
+                                                            const selectedSku = e.target.value
+                                                            const product = orderProducts.find(p => p.sku === selectedSku)
+                                                            let uoms: string[] = productAvailableUoms[selectedSku] || []
+                                                            if (selectedSku && uoms.length === 0) {
+                                                              uoms = await fetchAvailableUOMsForProduct(selectedSku)
+                                                              setProductAvailableUoms(prev => ({ ...prev, [selectedSku]: uoms }))
+                                                            }
+                                                            const defaultUom = uoms[0] || product?.price_uom || 'CARTON'
+                                                            setAddItemData(prev => ({
+                                                              ...prev,
+                                                              [order.id]: { ...prev[order.id], product_id: selectedSku, order_uom: defaultUom }
+                                                            }))
+                                                          }}
+                                                          disabled={!itemData.category_id}
+                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                        >
+                                                          <option value="">{itemData.category_id ? `Select product (${filteredProducts.length})` : 'Select category first'}</option>
+                                                          {filteredProducts.map(p => <option key={p.sku} value={p.sku}>{p.product_name}</option>)}
+                                                        </select>
+                                                        {selectedProduct && (
+                                                          <div className="flex items-center gap-2 mt-2 px-2 animate-in fade-in">
+                                                            <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
+                                                            <span className="text-[10px] font-medium text-green-600 dark:text-green-400">
+                                                              Pricing available for {selectedProduct.price_uom}
+                                                            </span>
+                                                          </div>
                                                         )}
                                                       </div>
-                                                      <select
-                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none disabled:bg-gray-100 disabled:text-gray-400"
-                                                        value={itemData.product_id || ''}
-                                                        onChange={e => {
-                                                          const selectedSku = e.target.value
-                                                          const product = orderProducts.find(p => p.sku === selectedSku)
-                                                          setAddItemData(prev => ({
-                                                            ...prev,
-                                                            [order.id]: {
-                                                              ...prev[order.id],
-                                                              product_id: selectedSku,
-                                                              order_uom: product?.price_uom || 'CARTON'
-                                                            }
-                                                          }))
-                                                        }}
-                                                        disabled={!itemData.category_id}
-                                                      >
-                                                        <option value="">Select Product...</option>
-                                                        {filteredProducts.map(p => <option key={p.sku} value={p.sku}>{p.product_name} ({p.sku})</option>)}
-                                                      </select>
-                                                      {selectedProduct && (
-                                                        <div className="flex items-center gap-2 mt-1 animate-in fade-in">
-                                                          <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
-                                                          <span className="text-[10px] font-medium text-green-600">Pricing verified for {selectedProduct.price_uom}</span>
+
+                                                      {/* UOM - 2 cols */}
+                                                      <div className="col-span-6 sm:col-span-3 lg:col-span-2">
+                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                          UOM
+                                                        </label>
+                                                        <select
+                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
+                                                          value={itemData.order_uom || 'CARTON'}
+                                                          onChange={(e) => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], order_uom: e.target.value } }))}
+                                                          disabled={!selectedProduct}
+                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                        >
+                                                          {availableUoms.map(uom => (
+                                                            <option key={uom} value={uom}>{uom}</option>
+                                                          ))}
+                                                        </select>
+                                                      </div>
+
+                                                      {/* Quantity - 1 col */}
+                                                      <div className="col-span-6 sm:col-span-3 lg:col-span-1">
+                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                          Qty
+                                                        </label>
+                                                        <input
+                                                          type="number"
+                                                          min="1"
+                                                          className="w-full h-12 px-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm font-semibold text-center focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all outline-none"
+                                                          value={itemData.quantity}
+                                                          onChange={e => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], quantity: Math.max(1, parseInt(e.target.value) || 1) } }))}
+                                                        />
+                                                      </div>
+
+                                                      {/* Add Button - 2 cols */}
+                                                      <div className="col-span-12 lg:col-span-2">
+                                                        <button
+                                                          onClick={() => handleAddOrderItem(order.id)}
+                                                          disabled={addingItem[order.id] || !itemData.product_id}
+                                                          className="w-full h-12 bg-primary-600 hover:bg-primary-700 disabled:bg-gray-300 dark:disabled:bg-slate-600 text-white font-medium rounded-xl shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 disabled:cursor-not-allowed"
+                                                        >
+                                                          {addingItem[order.id] ? (
+                                                            <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                                          ) : (
+                                                            <>
+                                                              <Plus size={18} />
+                                                              <span>Add</span>
+                                                            </>
+                                                          )}
+                                                        </button>
+                                                      </div>
+                                                    </div>
+
+                                                    {/* Selected Product Preview */}
+                                                    {selectedProduct && (
+                                                      <div className="p-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800/50 rounded-xl animate-in fade-in slide-in-from-bottom-2">
+                                                        <div className="flex items-center justify-between">
+                                                          <div className="flex items-center gap-3">
+                                                            <div className="p-2.5 bg-white dark:bg-slate-700 rounded-lg shadow-sm">
+                                                              <Package size={20} className="text-green-600" />
+                                                            </div>
+                                                            <div>
+                                                              <p className="font-semibold text-gray-800 dark:text-white">{selectedProduct.product_name}</p>
+                                                              <p className="text-xs text-gray-500 dark:text-gray-400">{selectedProduct.sku}</p>
+                                                            </div>
+                                                          </div>
+                                                          <div className="text-right">
+                                                            <p className="text-sm font-bold text-green-700 dark:text-green-400">
+                                                              Ready to add
+                                                            </p>
+                                                            <p className="text-xs text-gray-500">{itemData.quantity} × {itemData.order_uom}</p>
+                                                          </div>
                                                         </div>
-                                                      )}
-                                                    </div>
-
-                                                    {/* UOM (from priceable products view) */}
-                                                    <div className="md:col-span-2 space-y-1.5">
-                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">UOM</label>
-                                                      <select
-                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all cursor-pointer shadow-sm outline-none disabled:bg-gray-100"
-                                                        value={itemData.order_uom || 'CARTON'}
-                                                        onChange={(e) => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], order_uom: e.target.value } }))}
-                                                        disabled={!selectedProduct}
-                                                      >
-                                                        {availableUoms.map(uom => (
-                                                          <option key={uom} value={uom}>{uom}</option>
-                                                        ))}
-                                                      </select>
-                                                    </div>
-
-                                                    {/* Quantity */}
-                                                    <div className="md:col-span-1 space-y-1.5">
-                                                      <label className="text-[10px] uppercase font-bold text-gray-500 tracking-wider">Qty</label>
-                                                      <input
-                                                        type="number"
-                                                        className="w-full h-10 rounded-lg border-gray-300 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all shadow-sm outline-none text-right px-3"
-                                                        value={itemData.quantity}
-                                                        onChange={e => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], quantity: parseFloat(e.target.value) || 0 } }))}
-                                                      />
-                                                    </div>
-
-                                                    {/* Add Button */}
-                                                    <div className="md:col-span-2 flex items-end pt-6">
-                                                      <button
-                                                        onClick={() => handleAddOrderItem(order.id)}
-                                                        disabled={addingItem[order.id] || !itemData.product_id}
-                                                        className="w-full h-10 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed"
-                                                      >
-                                                        {addingItem[order.id] ? (
-                                                          <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                                                        ) : (
-                                                          <>
-                                                            <Plus size={16} />
-                                                            <span>Add</span>
-                                                          </>
-                                                        )}
-                                                      </button>
-                                                    </div>
+                                                      </div>
+                                                    )}
                                                   </div>
-                                                </div>
-                                              )
-                                            })()}
+                                                )
+                                              })()}
+                                            </div>
                                           </div>
                                         </div>
                                       )}
@@ -2988,8 +3297,9 @@ export default function OrdersPage() {
                                           <thead className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-600 dark:to-slate-600 text-xs text-gray-600 dark:text-gray-300 uppercase tracking-wider">
                                             <tr>
                                               <th className="px-5 py-3.5 font-bold">Product</th>
-                                              <th className="px-5 py-3.5 text-right font-bold">Qty (Ctns)</th>
-                                              <th className="px-5 py-3.5 text-right font-bold">Price/Ctn</th>
+                                              <th className="px-5 py-3.5 text-center font-bold">Qty</th>
+                                              <th className="px-5 py-3.5 text-center font-bold">UOM</th>
+                                              <th className="px-5 py-3.5 text-right font-bold">Unit Price</th>
                                               <th className="px-5 py-3.5 text-right font-bold">Total</th>
                                             </tr>
                                           </thead>
@@ -2998,14 +3308,19 @@ export default function OrdersPage() {
                                               const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
                                               const productName = inventoryItem?.product_name || 'Item'
                                               const productSku = inventoryItem?.sku || '-'
+                                              // Get UOM code from joined uoms table
+                                              const itemUom = item.order_uom?.code || 'CARTON'
                                               return (
                                                 <tr key={item.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-600/50 transition-colors">
                                                   <td className="px-5 py-4">
                                                     <div className="font-medium text-gray-900 dark:text-white">{productName}</div>
                                                     <div className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-0.5">{productSku}</div>
                                                   </td>
-                                                  <td className="px-5 py-4 text-right">
+                                                  <td className="px-5 py-4 text-center">
                                                     <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gray-100 dark:bg-slate-600 text-gray-700 dark:text-gray-200 font-semibold rounded-lg text-sm">{item.quantity}</span>
+                                                  </td>
+                                                  <td className="px-5 py-4 text-center">
+                                                    <span className="inline-flex items-center justify-center px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium rounded text-xs uppercase">{itemUom}</span>
                                                   </td>
                                                   <td className="px-5 py-4 text-right text-gray-600 dark:text-gray-300">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
                                                   <td className="px-5 py-4 text-right font-bold text-gray-900 dark:text-white">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
