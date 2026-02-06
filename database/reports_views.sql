@@ -4,19 +4,51 @@
 -- These views provide read-only data for the Reports module
 -- All business logic (calculations, aggregations) is done here, NOT in frontend
 -- =============================================================================
+-- 
+-- UPDATED: 2026-02-05 - Fixed payment allocation for multi-invoice orders
+-- Payment is now allocated PROPORTIONALLY based on invoice share of order total
+-- 
+-- SCHEMA NOTE: order_payments table has order_id only (NO invoice_id)
+--              All payments are order-level payments
+-- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1) v_invoice_register - Complete invoice listing with all related data
---    Now includes actual paid_amount and balance_due calculated from order_payments
+-- 1) v_invoice_register - Complete invoice listing with PROPORTIONAL payment allocation
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_invoice_register AS
-WITH invoice_payments AS (
+WITH 
+-- Step 1: Calculate total amount per order (sum of all invoice totals for that order)
+order_totals AS (
+    SELECT 
+        order_id,
+        SUM(COALESCE(total_amount, 0)) AS order_total
+    FROM invoices
+    GROUP BY order_id
+),
+-- Step 2: Calculate total payments per order from order_payments table
+order_payments_sum AS (
+    SELECT 
+        order_id,
+        COALESCE(SUM(amount), 0) AS total_paid
+    FROM order_payments
+    GROUP BY order_id
+),
+-- Step 3: Calculate each invoice's proportional share of order payments
+invoice_proportional_payments AS (
     SELECT 
         i.id AS invoice_id,
-        COALESCE(SUM(p.amount), 0) AS paid_amount
+        -- Proportional share of order-level payments based on invoice's share of order total
+        CASE 
+            WHEN COALESCE(ot.order_total, 0) > 0 
+            THEN ROUND(
+                COALESCE(ops.total_paid, 0) * COALESCE(i.total_amount, 0) / ot.order_total, 
+                2
+            )
+            ELSE 0
+        END AS paid_amount
     FROM invoices i
-    LEFT JOIN order_payments p ON p.invoice_id = i.id OR p.order_id = i.order_id
-    GROUP BY i.id
+    LEFT JOIN order_totals ot ON i.order_id = ot.order_id
+    LEFT JOIN order_payments_sum ops ON ops.order_id = i.order_id
 )
 SELECT 
     i.id AS invoice_id,
@@ -30,15 +62,19 @@ SELECT
     o.price_list_id,
     pl.name AS price_list_name,
     COALESCE(i.subtotal, 0) AS subtotal_taxable,
+    COALESCE(i.discount_type, 'NONE') AS discount_type,
+    COALESCE(i.discount_value, 0) AS discount_value,
+    COALESCE(i.discount_amount, 0) AS discount_amount,
+    COALESCE(i.subtotal, 0) - COALESCE(i.discount_amount, 0) AS taxable_after_discount,
     COALESCE(i.gst_amount, 0) AS gst_amount,
     COALESCE(i.total_amount, 0) AS grand_total,
-    COALESCE(ip.paid_amount, 0) AS paid_amount,
-    COALESCE(i.total_amount, 0) - COALESCE(ip.paid_amount, 0) AS balance_due,
+    COALESCE(ipp.paid_amount, 0) AS paid_amount,
+    GREATEST(0, COALESCE(i.total_amount, 0) - COALESCE(ipp.paid_amount, 0)) AS balance_due,
     COALESCE(i.status, 'pending') AS invoice_status,
     -- Dynamically calculate payment_status based on actual payments
     CASE 
-        WHEN COALESCE(ip.paid_amount, 0) >= COALESCE(i.total_amount, 0) THEN 'paid'
-        WHEN COALESCE(ip.paid_amount, 0) > 0 THEN 'partial'
+        WHEN COALESCE(ipp.paid_amount, 0) >= COALESCE(i.total_amount, 0) THEN 'paid'
+        WHEN COALESCE(ipp.paid_amount, 0) > 0 THEN 'partial'
         ELSE 'unpaid'
     END AS payment_status,
     COALESCE(o.dispatch_status, 'pending') AS dispatch_status,
@@ -46,54 +82,79 @@ SELECT
 FROM invoices i
 LEFT JOIN orders o ON i.order_id = o.id
 LEFT JOIN price_lists pl ON o.price_list_id = pl.id
-LEFT JOIN invoice_payments ip ON ip.invoice_id = i.id
+LEFT JOIN invoice_proportional_payments ipp ON ipp.invoice_id = i.id
 ORDER BY i.created_at DESC;
 
 -- Grant access
 GRANT SELECT ON v_invoice_register TO authenticated;
 
 -- -----------------------------------------------------------------------------
--- 2) v_payment_register - Complete payment listing
+-- 2) v_payment_register - Complete payment listing (FIXED - order-level payments)
+-- Shows Order ID as primary reference + ALL related invoices
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_payment_register AS
+WITH order_invoices AS (
+    -- Get ALL invoice numbers for each order as a comma-separated list
+    SELECT 
+        order_id,
+        string_agg(invoice_number, ', ' ORDER BY invoice_number) AS invoice_numbers,
+        COUNT(*) AS invoice_count
+    FROM invoices
+    GROUP BY order_id
+)
 SELECT 
     p.id AS payment_id,
     p.created_at::date AS payment_date,
     COALESCE(o.customer_id, NULL) AS customer_id,
     COALESCE(o.customer_name, 'Unknown') AS customer_name,
-    p.invoice_id,
     p.order_id,
-    COALESCE(p.payment_mode, p.payment_method, 'cash') AS payment_mode,
+    oi.invoice_numbers,  -- All invoices: "INV-000001, INV-000002, INV-000003"
+    oi.invoice_count,    -- Number of invoices for this order
+    COALESCE(p.payment_mode, 'cash') AS payment_mode,
     COALESCE(p.amount, 0) AS amount,
     p.created_by,
     p.created_at
-FROM (
-    -- Try order_payments table first
-    SELECT id, created_at, order_id, invoice_id, payment_mode, NULL as payment_method, amount, created_by
-    FROM order_payments
-    UNION ALL
-    -- Fallback to payments table if exists
-    SELECT id, created_at, order_id, NULL as invoice_id, NULL as payment_mode, payment_method, amount, NULL as created_by
-    FROM payments
-    WHERE NOT EXISTS (SELECT 1 FROM order_payments LIMIT 1)
-) p
+FROM order_payments p
 LEFT JOIN orders o ON p.order_id = o.id
+LEFT JOIN order_invoices oi ON p.order_id = oi.order_id
 ORDER BY p.created_at DESC;
 
 -- Grant access
 GRANT SELECT ON v_payment_register TO authenticated;
 
 -- -----------------------------------------------------------------------------
--- 3) v_outstanding_invoices - Unpaid/partial invoices with ageing
+-- 3) v_outstanding_invoices - Unpaid/partial invoices with ageing (FIXED)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_outstanding_invoices AS
-WITH invoice_payments AS (
+WITH 
+order_totals AS (
+    SELECT 
+        order_id,
+        SUM(COALESCE(total_amount, 0)) AS order_total
+    FROM invoices
+    GROUP BY order_id
+),
+order_payments_sum AS (
+    SELECT 
+        order_id,
+        COALESCE(SUM(amount), 0) AS total_paid
+    FROM order_payments
+    GROUP BY order_id
+),
+invoice_proportional_payments AS (
     SELECT 
         i.id AS invoice_id,
-        COALESCE(SUM(p.amount), 0) AS paid_amount
+        CASE 
+            WHEN COALESCE(ot.order_total, 0) > 0 
+            THEN ROUND(
+                COALESCE(ops.total_paid, 0) * COALESCE(i.total_amount, 0) / ot.order_total, 
+                2
+            )
+            ELSE 0
+        END AS paid_amount
     FROM invoices i
-    LEFT JOIN order_payments p ON p.invoice_id = i.id OR p.order_id = i.order_id
-    GROUP BY i.id
+    LEFT JOIN order_totals ot ON i.order_id = ot.order_id
+    LEFT JOIN order_payments_sum ops ON ops.order_id = i.order_id
 )
 SELECT 
     i.id AS invoice_id,
@@ -102,8 +163,8 @@ SELECT
     o.customer_id,
     o.customer_name,
     COALESCE(i.total_amount, 0) AS grand_total,
-    ip.paid_amount,
-    COALESCE(i.total_amount, 0) - ip.paid_amount AS balance_due,
+    COALESCE(ipp.paid_amount, 0) AS paid_amount,
+    GREATEST(0, COALESCE(i.total_amount, 0) - COALESCE(ipp.paid_amount, 0)) AS balance_due,
     EXTRACT(DAY FROM NOW() - i.created_at)::integer AS ageing_days,
     CASE 
         WHEN EXTRACT(DAY FROM NOW() - i.created_at) <= 7 THEN '0-7'
@@ -113,14 +174,14 @@ SELECT
         ELSE '60+'
     END AS ageing_bucket,
     CASE 
-        WHEN ip.paid_amount >= COALESCE(i.total_amount, 0) THEN 'paid'
-        WHEN ip.paid_amount > 0 THEN 'partial'
+        WHEN COALESCE(ipp.paid_amount, 0) >= COALESCE(i.total_amount, 0) THEN 'paid'
+        WHEN COALESCE(ipp.paid_amount, 0) > 0 THEN 'partial'
         ELSE 'unpaid'
     END AS payment_status
 FROM invoices i
 LEFT JOIN orders o ON i.order_id = o.id
-LEFT JOIN invoice_payments ip ON ip.invoice_id = i.id
-WHERE COALESCE(i.total_amount, 0) - ip.paid_amount > 0
+LEFT JOIN invoice_proportional_payments ipp ON ipp.invoice_id = i.id
+WHERE COALESCE(i.total_amount, 0) - COALESCE(ipp.paid_amount, 0) > 0
 ORDER BY ageing_days DESC, i.created_at DESC;
 
 -- Grant access
@@ -314,28 +375,50 @@ FROM invoices;
 GRANT SELECT ON v_invoice_kpis TO authenticated;
 
 -- -----------------------------------------------------------------------------
--- 10) v_receivables_kpis - KPI aggregations for receivables/outstanding
+-- 10) v_receivables_kpis - KPI aggregations for receivables/outstanding (FIXED)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_receivables_kpis AS
-WITH invoice_payments AS (
+WITH 
+order_totals AS (
+    SELECT 
+        order_id,
+        SUM(COALESCE(total_amount, 0)) AS order_total
+    FROM invoices
+    GROUP BY order_id
+),
+order_payments_sum AS (
+    SELECT 
+        order_id,
+        COALESCE(SUM(amount), 0) AS total_paid
+    FROM order_payments
+    GROUP BY order_id
+),
+invoice_proportional_payments AS (
     SELECT 
         i.id AS invoice_id,
         i.total_amount,
         i.created_at,
-        COALESCE(SUM(p.amount), 0) AS paid_amount
+        CASE 
+            WHEN COALESCE(ot.order_total, 0) > 0 
+            THEN ROUND(
+                COALESCE(ops.total_paid, 0) * COALESCE(i.total_amount, 0) / ot.order_total, 
+                2
+            )
+            ELSE 0
+        END AS paid_amount
     FROM invoices i
-    LEFT JOIN order_payments p ON p.invoice_id = i.id OR p.order_id = i.order_id
-    GROUP BY i.id, i.total_amount, i.created_at
+    LEFT JOIN order_totals ot ON i.order_id = ot.order_id
+    LEFT JOIN order_payments_sum ops ON ops.order_id = i.order_id
 ),
 outstanding AS (
     SELECT 
         invoice_id,
         total_amount,
         paid_amount,
-        total_amount - paid_amount AS balance_due,
+        GREATEST(0, COALESCE(total_amount, 0) - paid_amount) AS balance_due,
         EXTRACT(DAY FROM NOW() - created_at) AS ageing_days
-    FROM invoice_payments
-    WHERE total_amount - paid_amount > 0
+    FROM invoice_proportional_payments
+    WHERE COALESCE(total_amount, 0) - paid_amount > 0
 )
 SELECT 
     COALESCE(SUM(balance_due), 0) AS total_outstanding,
@@ -348,18 +431,40 @@ FROM outstanding;
 GRANT SELECT ON v_receivables_kpis TO authenticated;
 
 -- -----------------------------------------------------------------------------
--- 11) v_ageing_buckets_summary - Ageing bucket aggregations
+-- 11) v_ageing_buckets_summary - Ageing bucket aggregations (FIXED)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW v_ageing_buckets_summary AS
-WITH invoice_payments AS (
+WITH 
+order_totals AS (
+    SELECT 
+        order_id,
+        SUM(COALESCE(total_amount, 0)) AS order_total
+    FROM invoices
+    GROUP BY order_id
+),
+order_payments_sum AS (
+    SELECT 
+        order_id,
+        COALESCE(SUM(amount), 0) AS total_paid
+    FROM order_payments
+    GROUP BY order_id
+),
+invoice_proportional_payments AS (
     SELECT 
         i.id AS invoice_id,
         i.total_amount,
         i.created_at,
-        COALESCE(SUM(p.amount), 0) AS paid_amount
+        CASE 
+            WHEN COALESCE(ot.order_total, 0) > 0 
+            THEN ROUND(
+                COALESCE(ops.total_paid, 0) * COALESCE(i.total_amount, 0) / ot.order_total, 
+                2
+            )
+            ELSE 0
+        END AS paid_amount
     FROM invoices i
-    LEFT JOIN order_payments p ON p.invoice_id = i.id OR p.order_id = i.order_id
-    GROUP BY i.id, i.total_amount, i.created_at
+    LEFT JOIN order_totals ot ON i.order_id = ot.order_id
+    LEFT JOIN order_payments_sum ops ON ops.order_id = i.order_id
 ),
 buckets AS (
     SELECT 
@@ -370,9 +475,9 @@ buckets AS (
             WHEN EXTRACT(DAY FROM NOW() - created_at) <= 60 THEN '31-60'
             ELSE '60+'
         END AS bucket,
-        total_amount - paid_amount AS balance_due
-    FROM invoice_payments
-    WHERE total_amount - paid_amount > 0
+        GREATEST(0, COALESCE(total_amount, 0) - paid_amount) AS balance_due
+    FROM invoice_proportional_payments
+    WHERE COALESCE(total_amount, 0) - paid_amount > 0
 )
 SELECT 
     bucket,

@@ -31,14 +31,19 @@ import {
     CheckCircle
 } from 'lucide-react'
 
-// View row type - EXACT match to v_payment_register (confirmed columns)
+// View row type - EXACT match to v_payment_register
 interface PaymentRow {
     payment_id: string
     payment_date: string
-    invoice_number: string | null
+    customer_id: string | null
     customer_name: string
-    amount: number
+    order_id: string
+    invoice_numbers: string | null  // All invoices: "INV-001, INV-002"
+    invoice_count: number | null    // Number of invoices for this order
     payment_mode: string
+    amount: number
+    created_by: string | null
+    created_at: string
 }
 
 export default function PaymentsReportPage() {
@@ -167,7 +172,7 @@ export default function PaymentsReportPage() {
             }
             if (search.trim()) {
                 const q = search.trim()
-                query = query.or(`customer_name.ilike.%${q}%,invoice_number.ilike.%${q}%`)
+                query = query.or(`customer_name.ilike.%${q}%,invoice_numbers.ilike.%${q}%,order_id.ilike.%${q}%`)
             }
 
             const { data: rows, error: fetchError } = await query.limit(500)
@@ -209,11 +214,13 @@ export default function PaymentsReportPage() {
     const exportCSV = () => {
         if (data.length === 0) return
 
-        const headers = ['Date', 'Customer', 'Invoice No', 'Amount', 'Mode']
+        const headers = ['Date', 'Customer', 'Order ID', 'Invoices', 'Invoice Count', 'Amount', 'Mode']
         const rows = data.map(r => [
-            r.payment_date,
+            `="${formatDate(r.payment_date)}"`,  // Force text in Excel
             `"${r.customer_name}"`,
-            r.invoice_number || '',
+            r.order_id || '',
+            `"${r.invoice_numbers || ''}"`,
+            r.invoice_count || 0,
             r.amount,
             r.payment_mode
         ])
@@ -307,13 +314,39 @@ export default function PaymentsReportPage() {
             )
         },
         {
-            key: 'invoice_number',
-            header: 'Invoice No',
+            key: 'order_id',
+            header: 'Order ID',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400 font-mono text-sm">
-                    {row.invoice_number || '-'}
+                <span className="text-gray-700 dark:text-gray-300 font-mono text-sm">
+                    {row.order_id ? row.order_id.slice(0, 8) + '...' : '-'}
                 </span>
             )
+        },
+        {
+            key: 'invoice_numbers',
+            header: 'Invoices',
+            render: (row) => {
+                const invoices = row.invoice_numbers || '-'
+                const count = row.invoice_count || 0
+                // If multiple invoices, show count with tooltip-style display
+                if (count > 1) {
+                    return (
+                        <div className="flex flex-col">
+                            <span className="text-xs text-gray-500 dark:text-gray-400">
+                                {count} invoices
+                            </span>
+                            <span className="text-gray-600 dark:text-gray-400 font-mono text-xs truncate max-w-[180px]" title={invoices}>
+                                {invoices}
+                            </span>
+                        </div>
+                    )
+                }
+                return (
+                    <span className="text-gray-600 dark:text-gray-400 font-mono text-sm">
+                        {invoices}
+                    </span>
+                )
+            }
         },
         {
             key: 'amount',

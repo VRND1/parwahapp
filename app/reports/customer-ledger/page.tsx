@@ -84,11 +84,12 @@ const formatDate = (dateString: string): string => {
 }
 
 const formatDateShort = (dateString: string): string => {
-    return new Date(dateString).toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: '2-digit'
-    })
+    if (!dateString) return '—'
+    const d = new Date(dateString)
+    const day = String(d.getDate()).padStart(2, '0')
+    const month = d.toLocaleDateString('en-IN', { month: 'short' })
+    const year = d.getFullYear()
+    return `${day}-${month}-${year}`
 }
 
 const getFinancialYearDates = () => {
@@ -412,7 +413,13 @@ function SummaryCards({
             {cards.map((card, idx) => {
                 const Icon = card.icon
                 const isPositive = card.value > 0
-                const balanceType = card.value > 0 ? 'Dr' : card.value < 0 ? 'Cr' : ''
+                // For Credit cards, positive value means Cr; for Debit cards, positive means Dr
+                // For balance cards (opening/closing), positive is Dr (customer owes us)
+                const balanceType = card.isCredit 
+                    ? (card.value > 0 ? 'Cr' : '') 
+                    : card.isDebit 
+                        ? (card.value > 0 ? 'Dr' : '')
+                        : (card.value > 0 ? 'Dr' : card.value < 0 ? 'Cr' : '')
 
                 return (
                     <div
@@ -525,13 +532,41 @@ function LedgerTable({
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                        {/* Opening Balance Row */}
+                        {data.length > 0 && (
+                            <tr className="bg-slate-50 dark:bg-slate-700/50">
+                                <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
+                                    {formatDateShort(data[0]?.txn_date || new Date().toISOString())}
+                                </td>
+                                <td className={`px-4 ${paddingY}`}>
+                                    <span className="font-semibold text-gray-900 dark:text-white">Opening Balance</span>
+                                </td>
+                                <td className={`px-4 ${paddingY} text-center`}>
+                                    <span className="text-gray-400">—</span>
+                                </td>
+                                <td className={`px-4 ${paddingY} font-mono text-gray-400`}>—</td>
+                                <td className={`px-4 ${paddingY} font-mono text-gray-400`}>—</td>
+                                <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
+                                <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
+                                <td className={`px-4 ${paddingY} text-right`}>
+                                    <span className="font-bold text-gray-600 dark:text-gray-300">
+                                        {formatCurrencyINR(0)}
+                                        <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">—</span>
+                                    </span>
+                                </td>
+                            </tr>
+                        )}
                         {data.map((row, idx) => {
                             const badge = getVoucherTypeBadge(row.txn_type)
+                            // Proper accounting narration
+                            const particulars = row.txn_type === 'invoice' 
+                                ? 'To Sales A/c' 
+                                : 'By Bank A/c'
                             return (
                                 <tr
                                     key={`${row.txn_date}-${row.ref_no}-${idx}`}
                                     onClick={() => onRowClick(row)}
-                                    className={`cursor-pointer transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-900/10 ${idx % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-gray-50/50 dark:bg-slate-800/50'
+                                    className={`cursor-pointer transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-900/10 ${(idx + 1) % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-gray-50/50 dark:bg-slate-800/50'
                                         }`}
                                 >
                                     <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
@@ -540,7 +575,7 @@ function LedgerTable({
                                     <td className={`px-4 ${paddingY}`}>
                                         <div className="flex flex-col">
                                             <span className="font-medium text-gray-900 dark:text-white">
-                                                {row.txn_type === 'invoice' ? 'To Sales' : 'By Cash/Bank'}
+                                                {particulars}
                                             </span>
                                             <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]">
                                                 {row.ref_no || '—'}
@@ -558,25 +593,28 @@ function LedgerTable({
                                     <td className={`px-4 ${paddingY} font-mono text-gray-500 dark:text-gray-400`}>
                                         —
                                     </td>
-                                    <td className={`px-4 ${paddingY} text-right font-medium`}>
+                                    <td className={`px-4 ${paddingY} text-right font-medium font-mono`}>
                                         {row.debit_amount > 0 ? (
                                             <span className="text-red-600 dark:text-red-400">{formatCurrencyINR(row.debit_amount)}</span>
                                         ) : (
                                             <span className="text-gray-300 dark:text-gray-600">—</span>
                                         )}
                                     </td>
-                                    <td className={`px-4 ${paddingY} text-right font-medium`}>
+                                    <td className={`px-4 ${paddingY} text-right font-medium font-mono`}>
                                         {row.credit_amount > 0 ? (
                                             <span className="text-green-600 dark:text-green-400">{formatCurrencyINR(row.credit_amount)}</span>
                                         ) : (
                                             <span className="text-gray-300 dark:text-gray-600">—</span>
                                         )}
                                     </td>
-                                    <td className={`px-4 ${paddingY} text-right`}>
-                                        <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
-                                            }`}>
+                                    <td className={`px-4 ${paddingY} text-right font-mono`}>
+                                        <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
                                             {formatCurrencyINR(row.running_balance)}
-                                            <span className="ml-1 text-xs">{row.balance_type}</span>
+                                            <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${row.balance_type === 'Dr' 
+                                                ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
+                                                : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
+                                                {row.balance_type}
+                                            </span>
                                         </span>
                                     </td>
                                 </tr>
@@ -596,17 +634,28 @@ function LedgerTable({
                     </div>
                     <div className="flex items-center gap-8">
                         <div className="text-right">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase">Total Debit</span>
-                            <p className="text-lg font-bold text-red-600 dark:text-red-400">{formatCurrencyINR(totals.debit)}</p>
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Total Debit</span>
+                            <p className="text-lg font-bold font-mono text-red-600 dark:text-red-400">
+                                {formatCurrencyINR(totals.debit)}
+                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">Dr</span>
+                            </p>
                         </div>
                         <div className="text-right">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase">Total Credit</span>
-                            <p className="text-lg font-bold text-green-600 dark:text-green-400">{formatCurrencyINR(totals.credit)}</p>
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Total Credit</span>
+                            <p className="text-lg font-bold font-mono text-green-600 dark:text-green-400">
+                                {formatCurrencyINR(totals.credit)}
+                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400">Cr</span>
+                            </p>
                         </div>
                         <div className="text-right border-l-2 border-gray-300 dark:border-slate-600 pl-6">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase">Closing Balance</span>
-                            <p className={`text-lg font-bold ${totals.closing > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
-                                {formatCurrencyINR(totals.closing)} {totals.closing > 0 ? 'Dr' : 'Cr'}
+                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Closing Balance</span>
+                            <p className={`text-lg font-bold font-mono ${totals.closing > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+                                {formatCurrencyINR(totals.closing)}
+                                <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${totals.closing > 0 
+                                    ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
+                                    : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
+                                    {totals.closing > 0 ? 'Dr' : 'Cr'}
+                                </span>
                             </p>
                         </div>
                     </div>
@@ -946,8 +995,32 @@ export default function CustomerLedgerPage() {
 
     // Export handlers
     const handleExport = (format: 'pdf' | 'excel') => {
-        console.log('Exporting as:', format)
-        // TODO: Implement export
+        if (format === 'excel') {
+            // Export as CSV
+            if (filteredData.length === 0) return
+            const exportCustomerName = customerName || 'customer'
+            const headers = ['Date', 'Particulars', 'Type', 'Reference', 'Debit', 'Credit', 'Balance', 'Dr/Cr']
+            const rows = filteredData.map(r => [
+                `="${formatDateShort(r.txn_date)}"`, // Wrap in ="..." to force Excel text
+                r.txn_type === 'invoice' ? 'To Sales A/c' : 'By Bank A/c',
+                r.txn_type,
+                r.ref_no || '',
+                r.debit_amount || 0,
+                r.credit_amount || 0,
+                Math.abs(r.running_balance),
+                r.balance_type
+            ])
+            const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
+            const blob = new Blob([csv], { type: 'text/csv' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `ledger-${exportCustomerName.replace(/\s+/g, '_')}-${new Date().toISOString().split('T')[0]}.csv`
+            a.click()
+        } else {
+            // PDF export - trigger print
+            window.print()
+        }
     }
 
     const handlePrint = () => {
