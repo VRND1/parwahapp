@@ -1,12 +1,12 @@
 -- =====================================================
 -- FIX: v_payment_register - Better representation for order-level payments
--- Shows Order ID + ALL related invoices (comma-separated)
+-- Shows Order Number + ALL related invoices (comma-separated)
 -- =====================================================
 
 DROP VIEW IF EXISTS v_payment_register;
 
 -- Create the improved view
--- Shows Order ID as primary reference + list of all related invoices
+-- Shows Order Number as primary reference + list of all related invoices
 CREATE OR REPLACE VIEW v_payment_register AS
 WITH order_invoices AS (
     -- Get ALL invoice numbers for each order as a comma-separated list
@@ -23,6 +23,7 @@ SELECT
     COALESCE(o.customer_id, NULL) AS customer_id,
     COALESCE(o.customer_name, 'Unknown') AS customer_name,
     p.order_id,
+    COALESCE(o.order_number, 'ORD-' || LEFT(p.order_id::text, 6)) AS order_number,  -- Human-readable order number
     oi.invoice_numbers,  -- All invoices: "INV-000001, INV-000002, INV-000003"
     oi.invoice_count,    -- Number of invoices for this order
     COALESCE(p.payment_mode, 'cash') AS payment_mode,
@@ -37,5 +38,5 @@ ORDER BY p.created_at DESC;
 -- Grant access
 GRANT SELECT ON v_payment_register TO authenticated;
 
--- Verify: Should show 1 row with all invoices listed
+-- Verify: Should show 1 row with order_number and all invoices listed
 -- SELECT * FROM v_payment_register;

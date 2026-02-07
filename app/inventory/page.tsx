@@ -99,6 +99,7 @@ export default function InventoryPage() {
   }>>([])
   const [adjustingStock, setAdjustingStock] = useState(false)
   const [productSearchInForm, setProductSearchInForm] = useState('')
+  const [bulkQuantity, setBulkQuantity] = useState<number>(0)  // For quick add all
 
   // Expanded categories
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
@@ -410,7 +411,7 @@ export default function InventoryPage() {
     return filtered
   }, [products, currentCategoryId, productSearchInForm, selectedProductsForAdjustment])
 
-  // Add product to selection
+  // Add product to selection - default to 'add' mode with bulk quantity
   const addProductToSelection = (productId: string) => {
     const product = products.find(p => p.id === productId)
     if (!product) return
@@ -424,10 +425,28 @@ export default function InventoryPage() {
         product_sku: product.sku,
         product_name: product.product_name,
         current_stock: currentStock,
-        adjustment_type: 'set',
-        quantity: currentStock
+        adjustment_type: 'add',  // Default to 'add' for easier stock additions
+        quantity: bulkQuantity || 0  // Use bulk quantity if set
       }
     ])
+  }
+
+  // Apply bulk quantity to all selected products
+  const applyBulkQuantityToAll = () => {
+    if (bulkQuantity <= 0) return
+    setSelectedProductsForAdjustment(prev => prev.map(item => ({
+      ...item,
+      adjustment_type: 'add',
+      quantity: bulkQuantity
+    })))
+  }
+
+  // Set all products to same type
+  const setAllToType = (type: 'set' | 'add' | 'subtract') => {
+    setSelectedProductsForAdjustment(prev => prev.map(item => ({
+      ...item,
+      adjustment_type: type
+    })))
   }
 
   // Remove product from selection
@@ -534,20 +553,53 @@ export default function InventoryPage() {
       // Show results
       if (successCount > 0 && errorCount === 0) {
         setSuccess(`Successfully updated ${successCount} product(s)`)
-        setShowStockForm(false)
+        // Clear selected products but keep form open for more adjustments
         setSelectedProductsForAdjustment([])
-        setCurrentCategoryId('')
-        setProductSearchInForm('')
+        // Don't close the form - let user continue adjusting more products
       } else if (successCount > 0 && errorCount > 0) {
         setSuccess(`Updated ${successCount} product(s). ${errorCount} failed: ${errors.join(', ')}`)
+        // Clear only successful items, keep form open
+        setSelectedProductsForAdjustment([])
       } else {
         setError(`Failed to update products: ${errors.join(', ')}`)
       }
 
-      // Refresh data
-      initialFetchDoneRef.current = false
-      await fetchInventoryItems()
-      await fetchInventory()
+      // Silent refresh - update data WITHOUT showing loading state (prevents UI shake)
+      try {
+        const freshInventoryData = await fetchInventoryItems()
+
+        if (freshInventoryData && freshInventoryData.length > 0) {
+          // Batch all state updates together to minimize re-renders
+          const newInventoryBySku: Record<string, number> = {}
+          const newInventoryIdBySku: Record<string, string> = {}
+
+          freshInventoryData.forEach((item: any) => {
+            if (item.sku) {
+              newInventoryBySku[item.sku] = item.quantity ?? 0
+              newInventoryIdBySku[item.sku] = item.id
+            }
+          })
+
+          // Build inventory with product info (same logic as fetchInventory but without loading state)
+          const currentProducts = productsRef.current
+          const currentCategories = categoriesRef.current
+
+          const inventoryWithProducts: InventoryWithProduct[] = freshInventoryData.map((item: any) => {
+            const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
+            const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
+            return { ...item, product, category }
+          })
+
+          // Update all states at once (React batches these automatically in v18+)
+          setInventoryBySku(newInventoryBySku)
+          setInventoryIdBySku(newInventoryIdBySku)
+          setInventoryItems(freshInventoryData)
+          setInventory(inventoryWithProducts)
+        }
+      } catch (refreshErr) {
+        console.error('Silent refresh failed:', refreshErr)
+        // Don't show error - the stock was already updated successfully
+      }
     } catch (err: any) {
       console.error('Error in handleStockAdjustment:', err)
       setError(err.message || 'Failed to adjust stock')
@@ -734,15 +786,29 @@ export default function InventoryPage() {
 
                     {/* Product Search */}
                     {currentCategoryId && (
-                      <div className="relative">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                        <input
-                          type="text"
-                          placeholder="Search products by name or SKU..."
-                          value={productSearchInForm}
-                          onChange={(e) => setProductSearchInForm(e.target.value)}
-                          className="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all"
-                        />
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                          <input
+                            type="text"
+                            placeholder="Search products by name or SKU..."
+                            value={productSearchInForm}
+                            onChange={(e) => setProductSearchInForm(e.target.value)}
+                            className="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-all"
+                          />
+                        </div>
+                        {/* Add All Button */}
+                        {categoryProducts.length > 0 && (
+                          <button
+                            onClick={() => {
+                              categoryProducts.forEach(p => addProductToSelection(p.id))
+                            }}
+                            className="w-full px-3 py-2 text-sm font-medium text-primary-700 bg-primary-50 hover:bg-primary-100 border border-primary-200 rounded-lg transition-colors flex items-center justify-center gap-2"
+                          >
+                            <Plus size={16} />
+                            Add All {categoryProducts.length} Products
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -804,7 +870,56 @@ export default function InventoryPage() {
                       </div>
                     ) : (
                       <div className="border border-gray-200 rounded-lg overflow-hidden">
-                        <div className="max-h-[300px] overflow-y-auto">
+                        {/* Quick Add Toolbar - NEW! */}
+                        <div className="bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 px-4 py-3 border-b border-gray-200">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Quick Add:</span>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min="0"
+                                value={bulkQuantity || ''}
+                                onChange={(e) => setBulkQuantity(parseInt(e.target.value) || 0)}
+                                placeholder="Qty"
+                                className="w-20 px-3 py-1.5 text-center border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 font-medium"
+                              />
+                              <button
+                                onClick={applyBulkQuantityToAll}
+                                disabled={bulkQuantity <= 0}
+                                className="px-3 py-1.5 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                              >
+                                Add to All
+                              </button>
+                            </div>
+                            <div className="h-4 w-px bg-gray-300 mx-1"></div>
+                            <span className="text-xs text-gray-500">Set all:</span>
+                            <div className="flex gap-1">
+                              <button
+                                onClick={() => setAllToType('add')}
+                                className="px-2 py-1 text-xs font-medium rounded bg-green-100 text-green-700 hover:bg-green-200 transition-colors"
+                                title="Add to stock"
+                              >
+                                + Add
+                              </button>
+                              <button
+                                onClick={() => setAllToType('subtract')}
+                                className="px-2 py-1 text-xs font-medium rounded bg-red-100 text-red-700 hover:bg-red-200 transition-colors"
+                                title="Subtract from stock"
+                              >
+                                − Sub
+                              </button>
+                              <button
+                                onClick={() => setAllToType('set')}
+                                className="px-2 py-1 text-xs font-medium rounded bg-gray-100 text-gray-700 hover:bg-gray-200 transition-colors"
+                                title="Set exact value"
+                              >
+                                = Set
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="max-h-[280px] overflow-y-auto">
                           <table className="w-full text-sm">
                             <thead className="bg-gray-50 sticky top-0">
                               <tr>
@@ -1082,10 +1197,10 @@ export default function InventoryPage() {
                               </td>
                               <td className="px-6 py-4 text-center">
                                 <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
-                                    ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
-                                    : item.quantity < 10
-                                      ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
-                                      : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                  ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                  : item.quantity < 10
+                                    ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                    : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
                                   }`}>
                                   {item.quantity}
                                 </span>

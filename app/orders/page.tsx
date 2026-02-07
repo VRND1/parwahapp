@@ -2784,9 +2784,14 @@ export default function OrdersPage() {
                   <tbody className="divide-y divide-gray-100 dark:divide-slate-700 bg-white dark:bg-slate-800">
                     {filteredOrders.map((order) => {
                       const isExpanded = expandedOrders[order.id]
+                      // Calculate paid amount - include POSTED status (ERP), completed, or null status (legacy)
+                      // Support both 'amount' (old) and 'amount_received' (new ERP) fields
                       const paidAmount = ((payments[order.id] || [])
-                        .filter(p => (p as any).status === 'completed' || !(p as any).status)
-                        .reduce((sum, p) => sum + p.amount, 0))
+                        .filter(p => {
+                          const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                          return status === 'POSTED' || status === 'completed' || !status
+                        })
+                        .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
 
                       // Use invoice total_amount if available (includes discounts), otherwise use order total
                       const invoiceInfo = invoices[order.id]
@@ -3418,18 +3423,29 @@ export default function OrdersPage() {
                                         {/* History List */}
                                         <div className="space-y-2.5">
                                           {payments[order.id]?.length > 0 ? (
-                                            payments[order.id].map(payment => (
-                                              <div key={payment.id} className="flex justify-between items-center p-3.5 bg-gradient-to-r from-gray-50 to-green-50/30 dark:from-slate-600 dark:to-green-900/20 rounded-xl border border-gray-100 dark:border-slate-500 hover:border-green-200 dark:hover:border-green-700 transition-colors">
-                                                <div className="flex gap-3 items-center">
-                                                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-green-400 to-green-600 shadow-sm"></div>
-                                                  <div className="flex flex-col">
-                                                    <span className="font-semibold text-gray-800 dark:text-gray-200 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
-                                                    <span className="text-gray-500 dark:text-gray-400 text-xs">{new Date(payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                            payments[order.id].map(payment => {
+                                              const paymentAmount = (payment as any).amount_received ?? payment.amount ?? 0
+                                              const paymentStatus = (payment as any).status?.toUpperCase?.() || (payment as any).status
+                                              const isVoid = paymentStatus === 'VOID'
+                                              return (
+                                                <div key={payment.id} className={`flex justify-between items-center p-3.5 rounded-xl border transition-colors ${isVoid
+                                                    ? 'bg-gradient-to-r from-gray-100 to-red-50/30 dark:from-slate-600 dark:to-red-900/20 border-gray-200 dark:border-slate-500 opacity-60 line-through'
+                                                    : 'bg-gradient-to-r from-gray-50 to-green-50/30 dark:from-slate-600 dark:to-green-900/20 border-gray-100 dark:border-slate-500 hover:border-green-200 dark:hover:border-green-700'
+                                                  }`}>
+                                                  <div className="flex gap-3 items-center">
+                                                    <div className={`w-2.5 h-2.5 rounded-full shadow-sm ${isVoid ? 'bg-gray-400' : 'bg-gradient-to-br from-green-400 to-green-600'}`}></div>
+                                                    <div className="flex flex-col">
+                                                      <span className="font-semibold text-gray-800 dark:text-gray-200 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
+                                                      <span className="text-gray-500 dark:text-gray-400 text-xs">{new Date((payment as any).payment_date || payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                                    </div>
+                                                  </div>
+                                                  <div className={`font-bold text-base ${isVoid ? 'text-gray-400 dark:text-gray-500' : 'text-green-700 dark:text-green-400'}`}>
+                                                    {isVoid && <span className="text-xs font-normal mr-1">(VOID)</span>}
+                                                    {'\u20B9'}{paymentAmount.toFixed(2)}
                                                   </div>
                                                 </div>
-                                                <div className="font-bold text-green-700 dark:text-green-400 text-base">{'\u20B9'}{payment.amount.toFixed(2)}</div>
-                                              </div>
-                                            ))
+                                              )
+                                            })
                                           ) : (
                                             <div className="text-center py-6">
                                               <div className="w-12 h-12 mx-auto mb-2 bg-gray-100 dark:bg-slate-600 rounded-xl flex items-center justify-center">
