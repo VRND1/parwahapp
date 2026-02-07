@@ -201,7 +201,55 @@ function CustomerSection({ order }: { order: Order | null }) {
   )
 }
 
-function InvoiceTable({ items, productInfoMap }: { items: InvoiceItem[], productInfoMap: Record<string, ProductInfo> }) {
+/**
+ * Get the correct pack size text based on product category and UOM
+ * Different categories have different UOM hierarchies:
+ * - Batteries: CARTON → BOX → SHEET → PCS
+ * - Hair Dye: CARTON → BOX → PCS  
+ * - Toothbrush (Banat): CARTON → BOX → PCS
+ * - Confectionery: CARTON → JAR → PCS
+ */
+function getPackSizeText(categoryName: string | undefined, uomCode: string, packSize: number): string {
+  const category = (categoryName || '').toLowerCase()
+  const uom = uomCode.toUpperCase()
+  
+  // Batteries: CARTON → BOX → SHEET → PCS
+  if (category.includes('batter')) {
+    switch (uom) {
+      case 'CARTON': return `${packSize} BOX/CARTON`
+      case 'BOX': return `${packSize} SHEETS/BOX`
+      case 'SHEET': return `${packSize} Pcs/SHEET`
+      default: return `${packSize} Pcs/${uom}`
+    }
+  }
+  
+  // Hair Dye: CARTON → BOX → PCS
+  if (category.includes('hair') || category.includes('dye')) {
+    switch (uom) {
+      case 'CARTON': return `${packSize} BOX/CARTON`
+      case 'BOX': return `${packSize} Pcs/BOX`
+      default: return `${packSize} Pcs/${uom}`
+    }
+  }
+  
+  // Toothbrush / Banat / Oral Care: CARTON → BOX → PCS
+  if (category.includes('toothbrush') || category.includes('banat') || category.includes('oral')) {
+    switch (uom) {
+      case 'CARTON': return `${packSize} BOX/CARTON`
+      case 'BOX': return `${packSize} Pcs/BOX`
+      default: return `${packSize} Pcs/${uom}`
+    }
+  }
+  
+  // Confectionery (default): CARTON → JAR → PCS
+  switch (uom) {
+    case 'CARTON': return `${packSize} JAR/CARTON`
+    case 'JAR': return `${packSize} Pcs/JAR`
+    default: return `${packSize} Pcs/${uom}`
+  }
+}
+
+function InvoiceTable({ items, productInfoMap, categoryName }: { items: InvoiceItem[], productInfoMap: Record<string, ProductInfo>, categoryName?: string }) {
   const tableHeaderStyle = {
     padding: '8px 4px',
     borderRight: '1px solid #000',
@@ -247,7 +295,7 @@ function InvoiceTable({ items, productInfoMap }: { items: InvoiceItem[], product
                 <td style={{ ...tableCellStyle, textAlign: 'left', paddingLeft: '8px' }}>
                   <div style={{ fontWeight: '500' }}>{item.product_name}</div>
                   <div style={{ fontSize: '9px', color: '#666', marginTop: '2px' }}>
-                    (Pack Size: {item.jar_per_carton} Pcs/{uomCode})
+                    (Pack Size: {getPackSizeText(categoryName, uomCode, item.jar_per_carton)})
                   </div>
                 </td>
                 <td style={{ ...tableCellStyle }}>{productInfo.hsn_sac || '-'}</td>
@@ -559,9 +607,11 @@ export default function InvoicePage() {
     if (selectedInvoice && invoice?.id !== invoiceIdParam) {
       setInvoice(selectedInvoice)
 
-      // Fetch invoice items for the selected invoice
-      const fetchItems = async () => {
+      // Fetch invoice items AND product info for the selected invoice
+      const fetchItemsAndProducts = async () => {
         if (!supabase) return
+        
+        // 1. Fetch invoice items
         const { data: itemsData } = await supabase
           .from('invoice_items')
           .select('*')
@@ -569,10 +619,65 @@ export default function InvoicePage() {
           .order('created_at', { ascending: true })
 
         if (itemsData) {
-          setInvoiceItems(itemsData)
+          // 2. Fetch order_items to get UOM for each invoice item
+          const orderItemIds = itemsData.map((i: any) => i.order_item_id).filter(Boolean)
+          let uomCodeMap: Record<string, string> = {}
+          
+          if (orderItemIds.length > 0) {
+            const { data: orderItemsData } = await supabase
+              .from('order_items')
+              .select('id, order_uom_id')
+              .in('id', orderItemIds)
+
+            if (orderItemsData) {
+              const uomIds = Array.from(new Set(orderItemsData.map((oi: any) => oi.order_uom_id).filter(Boolean)))
+              
+              if (uomIds.length > 0) {
+                const { data: uomsData } = await supabase
+                  .from('uoms')
+                  .select('id, code')
+                  .in('id', uomIds)
+
+                const uomIdToCode: Record<string, string> = {}
+                if (uomsData) {
+                  uomsData.forEach((u: any) => { uomIdToCode[u.id] = u.code })
+                }
+
+                orderItemsData.forEach((oi: any) => {
+                  if (oi.order_uom_id && uomIdToCode[oi.order_uom_id]) {
+                    uomCodeMap[oi.id] = uomIdToCode[oi.order_uom_id]
+                  }
+                })
+              }
+            }
+          }
+
+          // Add UOM code to each invoice item
+          const itemsWithUom = itemsData.map((item: any) => ({
+            ...item,
+            uom_code: uomCodeMap[item.order_item_id] || 'CARTON'
+          }))
+          setInvoiceItems(itemsWithUom)
+
+          // 3. Fetch product info (HSN/SAC, MRP) for these items' SKUs
+          const skus = itemsData.map((i: any) => i.sku).filter(Boolean)
+          if (skus.length > 0) {
+            const { data: pData } = await supabase
+              .from('products')
+              .select('sku, hsn_sac, mrp')
+              .in('sku', skus)
+            
+            if (pData) {
+              const map: Record<string, ProductInfo> = {}
+              pData.forEach((p: any) => { 
+                if (p.sku) map[p.sku] = { hsn_sac: p.hsn_sac, mrp: p.mrp } 
+              })
+              setProductInfoMap(map)
+            }
+          }
         }
       }
-      fetchItems()
+      fetchItemsAndProducts()
     }
   }, [invoiceIdParam, allInvoices])
 
@@ -685,7 +790,7 @@ export default function InvoicePage() {
         <div style={{ border: '1px solid #000', margin: '15mm' }}>
           <InvoiceHeader invoice={invoice} order={order} />
           <CustomerSection order={order} />
-          <InvoiceTable items={invoiceItems} productInfoMap={productInfoMap} />
+          <InvoiceTable items={invoiceItems} productInfoMap={productInfoMap} categoryName={invoice?.category_name} />
           <InvoiceFooter invoice={invoice} />
         </div>
       </div>

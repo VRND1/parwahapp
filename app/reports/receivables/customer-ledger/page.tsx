@@ -235,21 +235,28 @@ function LedgerTable({
     data,
     loading,
     density,
-    onRowClick
+    onRowClick,
+    openingBalance,
+    periodStartDate
 }: {
     data: LedgerRowWithBalance[]
     loading: boolean
     density: DensityMode
     onRowClick: (row: LedgerRowWithBalance) => void
+    openingBalance: number
+    periodStartDate: string
 }) {
     const paddingY = density === 'compact' ? 'py-2' : 'py-3.5'
+    
+    // Opening balance display formatting
+    const openingBalanceType = openingBalance > 0 ? 'Dr' : openingBalance < 0 ? 'Cr' : ''
 
     // Calculate totals
     const totals = useMemo(() => ({
         debit: data.reduce((sum, r) => sum + (r.debit_amount || 0), 0),
         credit: data.reduce((sum, r) => sum + (r.credit_amount || 0), 0),
-        closing: data.length > 0 ? data[data.length - 1].computed_balance : 0
-    }), [data])
+        closing: data.length > 0 ? data[data.length - 1].computed_balance : openingBalance
+    }), [data, openingBalance])
 
     if (loading) {
         return (
@@ -292,29 +299,34 @@ function LedgerTable({
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
-                        {/* Opening Balance Row */}
-                        {data.length > 0 && (
-                            <tr className="bg-slate-50 dark:bg-slate-700/50">
-                                <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
-                                    {formatDateShort(data[0]?.txn_date || new Date().toISOString())}
-                                </td>
-                                <td className={`px-4 ${paddingY}`}>
-                                    <span className="font-semibold text-gray-900 dark:text-white">Opening Balance</span>
-                                </td>
-                                <td className={`px-4 ${paddingY} text-center`}>
-                                    <span className="text-gray-400">—</span>
-                                </td>
-                                <td className={`px-4 ${paddingY} font-mono text-gray-400`}>—</td>
-                                <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
-                                <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
-                                <td className={`px-4 ${paddingY} text-right`}>
-                                    <span className="font-bold font-mono text-gray-600 dark:text-gray-300">
-                                        {formatCurrencyINR(0)}
-                                        <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">—</span>
+                        {/* Opening Balance Row - Shows period start date and calculated balance */}
+                        <tr className="bg-slate-50 dark:bg-slate-700/50">
+                            <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
+                                {formatDateShort(periodStartDate)}
+                            </td>
+                            <td className={`px-4 ${paddingY}`}>
+                                <span className="font-semibold text-gray-900 dark:text-white">Opening Balance</span>
+                                <span className="ml-2 text-xs text-gray-500">(B/F)</span>
+                            </td>
+                            <td className={`px-4 ${paddingY} text-center`}>
+                                <span className="text-gray-400">—</span>
+                            </td>
+                            <td className={`px-4 ${paddingY} font-mono text-gray-400`}>—</td>
+                            <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
+                            <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
+                            <td className={`px-4 ${paddingY} text-right font-mono`}>
+                                <span className={`font-bold ${openingBalance > 0 ? 'text-red-600 dark:text-red-400' : openingBalance < 0 ? 'text-green-600 dark:text-green-400' : 'text-gray-600 dark:text-gray-300'}`}>
+                                    {formatCurrencyINR(openingBalance)}
+                                    <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${openingBalance > 0 
+                                        ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
+                                        : openingBalance < 0 
+                                            ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+                                            : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'}`}>
+                                        {openingBalanceType || '—'}
                                     </span>
-                                </td>
-                            </tr>
-                        )}
+                                </span>
+                            </td>
+                        </tr>
                         {data.map((row, idx) => {
                             const badge = getVoucherTypeBadge(row.txn_type)
                             // Proper accounting narration
@@ -546,6 +558,7 @@ export default function CustomerLedgerPage() {
     const [customers, setCustomers] = useState<CustomerOption[]>([])
     const [selectedCustomerId, setSelectedCustomerId] = useState<string>(customerIdParam || '')
     const [data, setData] = useState<LedgerRow[]>([])
+    const [openingBalance, setOpeningBalance] = useState<number>(0)  // Calculated from prior period
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
 
@@ -605,9 +618,10 @@ export default function CustomerLedgerPage() {
         }
     }, [datePreset, customDateFrom, customDateTo])
 
-    // Compute ledger with running balance
+    // Compute ledger with running balance (starting from opening balance)
     const ledgerWithBalance: LedgerRowWithBalance[] = useMemo(() => {
-        let runningBalance = 0
+        // Start running balance from the calculated opening balance
+        let runningBalance = openingBalance
         return data.map(row => {
             runningBalance += (row.debit_amount || 0) - (row.credit_amount || 0)
             return {
@@ -616,7 +630,7 @@ export default function CustomerLedgerPage() {
                 balance_type: runningBalance > 0 ? 'Dr' : runningBalance < 0 ? 'Cr' : '' as 'Dr' | 'Cr' | ''
             }
         })
-    }, [data])
+    }, [data, openingBalance])
 
     // Filter data
     const filteredData = useMemo(() => {
@@ -636,13 +650,19 @@ export default function CustomerLedgerPage() {
         return result
     }, [ledgerWithBalance, voucherTypeFilter, searchQuery])
 
-    // Summary
-    const summary = useMemo(() => ({
-        openingBalance: 0,
-        totalDebit: filteredData.reduce((sum, r) => sum + (r.debit_amount || 0), 0),
-        totalCredit: filteredData.reduce((sum, r) => sum + (r.credit_amount || 0), 0),
-        closingBalance: filteredData.length > 0 ? filteredData[filteredData.length - 1].computed_balance : 0
-    }), [filteredData])
+    // Summary with proper opening balance
+    const summary = useMemo(() => {
+        const totalDebit = filteredData.reduce((sum, r) => sum + (r.debit_amount || 0), 0)
+        const totalCredit = filteredData.reduce((sum, r) => sum + (r.credit_amount || 0), 0)
+        // Closing = Opening + Debit - Credit
+        const closingBalance = openingBalance + totalDebit - totalCredit
+        return {
+            openingBalance,
+            totalDebit,
+            totalCredit,
+            closingBalance
+        }
+    }, [filteredData, openingBalance])
 
     // Filtered customers for dropdown
     const filteredCustomers = useMemo(() => {
@@ -676,11 +696,12 @@ export default function CustomerLedgerPage() {
         }
     }, [])
 
-    // Fetch ledger
+    // Fetch ledger data and opening balance
     const fetchData = useCallback(async () => {
         if (!supabase || !mountedRef.current || fetchingRef.current || !selectedCustomerId) {
             if (!selectedCustomerId) {
                 setData([])
+                setOpeningBalance(0)
                 setLoading(false)
             }
             return
@@ -691,6 +712,33 @@ export default function CustomerLedgerPage() {
         setError(null)
 
         try {
+            // ============================================
+            // FETCH OPENING BALANCE (transactions BEFORE period start)
+            // Yesterday's closing = Today's opening
+            // ============================================
+            let calculatedOpeningBalance = 0
+            if (dateRange.from) {
+                const { data: priorData, error: priorError } = await supabase
+                    .from('v_customer_ledger')
+                    .select('debit_amount, credit_amount')
+                    .eq('customer_id', selectedCustomerId)
+                    .lt('txn_date', dateRange.from)  // All transactions BEFORE period start
+
+                if (!priorError && priorData) {
+                    // Opening Balance = Sum(Debit) - Sum(Credit) of prior transactions
+                    calculatedOpeningBalance = priorData.reduce((sum, row) => {
+                        return sum + (row.debit_amount || 0) - (row.credit_amount || 0)
+                    }, 0)
+                }
+            }
+            
+            if (mountedRef.current) {
+                setOpeningBalance(calculatedOpeningBalance)
+            }
+
+            // ============================================
+            // FETCH CURRENT PERIOD LEDGER DATA
+            // ============================================
             let query = supabase
                 .from('v_customer_ledger')
                 .select('*')
@@ -1055,6 +1103,8 @@ export default function CustomerLedgerPage() {
                     loading={loading}
                     density={density}
                     onRowClick={setSelectedRow}
+                    openingBalance={openingBalance}
+                    periodStartDate={dateRange.from || new Date().toISOString().split('T')[0]}
                 />
             )}
 
