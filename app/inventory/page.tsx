@@ -30,6 +30,8 @@ import {
   buildInventoryIdBySkuMap,
   getOrCreateInventoryItemBySku,
   getProductConversions,
+  fetchAvailableUOMsForProduct,
+  getChainedConversionToPcs,
   type ProductCategory,
   type Product,
   type InventoryItem
@@ -76,15 +78,17 @@ export default function InventoryPage() {
   const [catalogLoaded, setCatalogLoaded] = useState(false)
 
   // UOM conversions cache
-  const [uomConversions, setUomConversions] = useState<Record<string, {
-    jar_per_carton?: number;
-    pcs_per_jar?: number;
-  }>>({}) // product_id -> conversions
+  const [uomConversions, setUomConversions] = useState<Record<string, Record<string, number>>>({}) // product_id -> uom_factors (UOM code -> factor to PCS)
 
   // Filters
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('')
   const [showLegacyItems, setShowLegacyItems] = useState(false)
   const [productSearchFilter, setProductSearchFilter] = useState('')
+
+
+  // Display UOM preference per category - how to show quantities in the list
+  const [categoryDisplayUom, setCategoryDisplayUom] = useState<Record<string, string>>({})
+
 
   // Stock adjustment form - Multi-product selection
   const [showStockForm, setShowStockForm] = useState(false)
@@ -95,11 +99,14 @@ export default function InventoryPage() {
     product_name: string;
     current_stock: number;
     adjustment_type: 'set' | 'add' | 'subtract';
-    quantity: number;
+    quantity: number | string;
+    uom: string;
+    availableUoms: string[];
+    conversionFactor: number; // How many base units (PCS) per selected UOM
   }>>([])
   const [adjustingStock, setAdjustingStock] = useState(false)
   const [productSearchInForm, setProductSearchInForm] = useState('')
-  const [bulkQuantity, setBulkQuantity] = useState<number>(0)  // For quick add all
+  const [bulkQuantity, setBulkQuantity] = useState<number | string>('')  // For quick add all
 
   // Expanded categories
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
@@ -109,7 +116,7 @@ export default function InventoryPage() {
   const mountedRef = useRef(true)
   const conversionsFetchingRef = useRef(false)
   const fetchedProductIdsRef = useRef<Set<string>>(new Set())
-  const conversionsCacheRef = useRef<Record<string, { jar_per_carton?: number; pcs_per_jar?: number; _loading?: boolean }>>({})
+  const conversionsCacheRef = useRef<Record<string, { data?: Record<string, number>; loading?: boolean }>>({})
   const productsRef = useRef<Product[]>([])
   const categoriesRef = useRef<ProductCategory[]>([])
   const catalogLoadedRef = useRef(false)
@@ -150,35 +157,36 @@ export default function InventoryPage() {
 
   // Fetch conversions for a product (with error handling and loading state)
   const fetchConversionsForProduct = useCallback(async (productId: string) => {
-    if (!productId || !mountedRef.current) return { jar_per_carton: undefined, pcs_per_jar: undefined }
+    if (!productId || !mountedRef.current) return {}
 
     // Check ref cache first
     const cached = conversionsCacheRef.current[productId]
-    if (cached && !cached._loading) {
-      return cached
+    if (cached?.data) {
+      return cached.data
     }
 
     // If already loading, return empty to prevent duplicate requests
-    if (cached?._loading) {
-      return { jar_per_carton: undefined, pcs_per_jar: undefined }
+    if (cached?.loading) {
+      return {}
     }
 
+
     // Mark as loading in ref only (avoid state updates during render)
-    conversionsCacheRef.current[productId] = { jar_per_carton: undefined, pcs_per_jar: undefined, _loading: true }
+    conversionsCacheRef.current[productId] = { loading: true }
 
     try {
       const result = await getProductConversions(productId)
       if (mountedRef.current) {
-        conversionsCacheRef.current[productId] = result
+        conversionsCacheRef.current[productId] = { data: result }
         setUomConversions(prev => ({ ...prev, [productId]: result }))
       }
       return result
     } catch (err) {
       if (mountedRef.current) {
-        const emptyResult = { jar_per_carton: undefined, pcs_per_jar: undefined }
-        conversionsCacheRef.current[productId] = emptyResult
+        const emptyResult = {}
+        conversionsCacheRef.current[productId] = { data: emptyResult }
       }
-      return { jar_per_carton: undefined, pcs_per_jar: undefined }
+      return {}
     }
   }, [])
 
@@ -412,11 +420,21 @@ export default function InventoryPage() {
   }, [products, currentCategoryId, productSearchInForm, selectedProductsForAdjustment])
 
   // Add product to selection - default to 'add' mode with bulk quantity
-  const addProductToSelection = (productId: string) => {
+  const addProductToSelection = async (productId: string) => {
     const product = products.find(p => p.id === productId)
     if (!product) return
 
     const currentStock = inventoryBySku[product.sku] ?? 0
+
+    // Fetch available UOMs for this product
+    const availableUoms = await fetchAvailableUOMsForProduct(product.sku)
+    const defaultUom = availableUoms[0] || 'PCS'
+
+    // Get FULL chained conversion factor to PCS (e.g., CARTON→BOX→SHEET→PCS = 1000)
+    let conversionFactor = 1
+    if (defaultUom !== 'PCS') {
+      conversionFactor = await getChainedConversionToPcs(product.id, defaultUom)
+    }
 
     setSelectedProductsForAdjustment(prev => [
       ...prev,
@@ -426,18 +444,58 @@ export default function InventoryPage() {
         product_name: product.product_name,
         current_stock: currentStock,
         adjustment_type: 'add',  // Default to 'add' for easier stock additions
-        quantity: bulkQuantity || 0  // Use bulk quantity if set
+        quantity: bulkQuantity || 0,  // Use bulk quantity if set
+        uom: defaultUom,
+        availableUoms: availableUoms,
+        conversionFactor: conversionFactor
       }
     ])
   }
 
+  // Update UOM for a product and recalculate conversion factor, and convert existing quantity
+  const updateProductUom = async (productId: string, newUom: string) => {
+    const item = selectedProductsForAdjustment.find(p => p.product_id === productId)
+    if (!item) return
+
+    let conversionFactor = 1
+    if (newUom !== 'PCS') {
+      conversionFactor = await getChainedConversionToPcs(item.product_id, newUom)
+    }
+
+    // Convert existing input quantity to new UOM
+    const currentQtyVal = typeof item.quantity === 'string' ? parseFloat(item.quantity) : item.quantity
+    let newQuantityVal: number | string = item.quantity
+
+    if (!isNaN(currentQtyVal) && currentQtyVal !== 0 && conversionFactor > 0 && item.conversionFactor > 0) {
+      // Calculate total PCS
+      const pcsQuantity = currentQtyVal * item.conversionFactor
+      // Convert to new UOM
+      const convertedQuantity = pcsQuantity / conversionFactor
+
+      // Preserve precision (up to 4 decimals) to avoid losing small values
+      newQuantityVal = Number.isInteger(convertedQuantity)
+        ? convertedQuantity
+        : parseFloat(convertedQuantity.toFixed(4))
+    }
+
+    setSelectedProductsForAdjustment(prev => prev.map(p =>
+      p.product_id === productId ? {
+        ...p,
+        uom: newUom,
+        conversionFactor,
+        quantity: newQuantityVal
+      } : p
+    ))
+  }
+
   // Apply bulk quantity to all selected products
   const applyBulkQuantityToAll = () => {
-    if (bulkQuantity <= 0) return
+    // Allow float comparison
+    if (Number(bulkQuantity) <= 0) return
     setSelectedProductsForAdjustment(prev => prev.map(item => ({
       ...item,
       adjustment_type: 'add',
-      quantity: bulkQuantity
+      quantity: bulkQuantity // Pass as string or number
     })))
   }
 
@@ -457,19 +515,88 @@ export default function InventoryPage() {
   // Update product in selection
   const updateProductInSelection = (productId: string, updates: Partial<{
     adjustment_type: 'set' | 'add' | 'subtract';
-    quantity: number;
+    quantity: number | string;
+    uom: string;
   }>) => {
     setSelectedProductsForAdjustment(prev => prev.map(p =>
       p.product_id === productId ? { ...p, ...updates } : p
     ))
   }
 
-  // Calculate new quantity based on adjustment type
-  const calculateNewQuantity = (current: number, type: 'set' | 'add' | 'subtract', qty: number) => {
-    if (type === 'set') return qty
-    if (type === 'add') return current + qty
-    if (type === 'subtract') return Math.max(0, current - qty)
+  // Calculate new quantity based on adjustment type AND UOM conversion
+  const calculateNewQuantity = (current: number, type: 'set' | 'add' | 'subtract', qty: number | string, conversionFactor: number = 1) => {
+    // Convert input quantity to base units (PCS) using conversion factor
+    const parsedQty = typeof qty === 'string' ? parseFloat(qty) : qty
+    if (isNaN(parsedQty)) return current
+
+    const baseQty = Math.round(parsedQty * conversionFactor)
+
+    if (type === 'set') return baseQty
+    if (type === 'add') return current + baseQty
+    if (type === 'subtract') return Math.max(0, current - baseQty)
     return current
+  }
+
+  // Format quantity for display in selected UOM
+  // Format quantity for display in selected UOM
+  const formatQuantityForDisplay = (pcsQuantity: number, productId: string | undefined, displayUom: string = 'PCS'): { value: number; uom: string; formatted: string } => {
+    if (!productId || displayUom === 'PCS') {
+      return { value: pcsQuantity, uom: 'PCS', formatted: `${pcsQuantity}` }
+    }
+
+    const conversions = uomConversions[productId] || {}
+    let conversionFactor = conversions[displayUom] || 1
+
+    if (conversionFactor <= 0) conversionFactor = 1
+
+    const convertedValue = pcsQuantity / conversionFactor
+    const roundedValue = Math.round(convertedValue * 100) / 100 // 2 decimal places
+
+    // Show whole number if it's exact, otherwise show decimal (e.g., 0.5, 1.5)
+    // Avoid trailing zeros like 1.50 -> 1.5
+    const displayValue = Number.isInteger(roundedValue) ? roundedValue.toString() : roundedValue.toFixed(2).replace(/\.?0+$/, '')
+
+    return {
+      value: roundedValue,
+      uom: displayUom,
+      formatted: `${displayValue}`
+    }
+  }
+
+  // Get available UOMs for a category based on its products
+  const getCategoryUoms = (categoryId: string): string[] => {
+    const categoryProducts = products.filter(p => p.category_id === categoryId)
+    const uomSet = new Set<string>(['PCS']) // PCS always available
+
+    categoryProducts.forEach(product => {
+      const conversions = uomConversions[product.id]
+      if (conversions) {
+        Object.keys(conversions).forEach(uom => {
+          if (uom !== 'PCS') uomSet.add(uom)
+        })
+      }
+    })
+
+    // Check category name to add some defaults if no conversions found yet
+    const category = categories.find(c => c.id === categoryId)
+    const catName = category?.name?.toLowerCase() || ''
+
+    // Define standard UOM sort order
+    const priority = ['PCS', 'SHEET', 'JAR', 'BOX', 'CARTON']
+
+    const sortedUoms = Array.from(uomSet).sort((a, b) => {
+      const idxA = priority.indexOf(a)
+      const idxB = priority.indexOf(b)
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB
+      if (idxA !== -1) return -1
+      if (idxB !== -1) return 1
+      return a.localeCompare(b)
+    })
+
+    // If only PCS, but category suggests others, maybe we haven't loaded conversions yet?
+    // But getCategoryUoms is called during render, conversions should be loading/loaded.
+
+    return sortedUoms
   }
 
   // Handle bulk stock adjustment
@@ -486,7 +613,7 @@ export default function InventoryPage() {
 
     // Validate all products
     for (const item of selectedProductsForAdjustment) {
-      if (item.quantity < 0) {
+      if (Number(item.quantity) < 0) {
         setError(`Quantity for ${item.product_name} must be >= 0`)
         return
       }
@@ -531,7 +658,7 @@ export default function InventoryPage() {
             }
           }
 
-          const newQuantity = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity)
+          const newQuantity = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity, item.conversionFactor)
 
           const { error: updateError } = await supabase
             .from('inventory_items')
@@ -878,14 +1005,14 @@ export default function InventoryPage() {
                               <input
                                 type="number"
                                 min="0"
-                                value={bulkQuantity || ''}
-                                onChange={(e) => setBulkQuantity(parseInt(e.target.value) || 0)}
+                                value={bulkQuantity}
+                                onChange={(e) => setBulkQuantity(e.target.value)}
                                 placeholder="Qty"
                                 className="w-20 px-3 py-1.5 text-center border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 font-medium"
                               />
                               <button
                                 onClick={applyBulkQuantityToAll}
-                                disabled={bulkQuantity <= 0}
+                                disabled={Number(bulkQuantity) <= 0}
                                 className="px-3 py-1.5 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                               >
                                 Add to All
@@ -919,33 +1046,43 @@ export default function InventoryPage() {
                           </div>
                         </div>
 
-                        <div className="max-h-[280px] overflow-y-auto">
+                        <div className="max-h-[320px] overflow-y-auto">
                           <table className="w-full text-sm">
                             <thead className="bg-gray-50 sticky top-0">
                               <tr>
-                                <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
-                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">Current</th>
-                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">Type</th>
-                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">Qty</th>
-                                <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">New</th>
-                                <th className="px-3 py-2 w-10"></th>
+                                <th className="px-2 py-2 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
+                                <th className="px-2 py-2 text-center text-xs font-medium text-gray-500 uppercase w-16">Current</th>
+                                <th className="px-2 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">Type</th>
+                                <th className="px-2 py-2 text-center text-xs font-medium text-gray-500 uppercase w-16">Qty</th>
+                                <th className="px-2 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">UOM</th>
+                                <th className="px-2 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">New</th>
+                                <th className="px-2 py-2 w-8"></th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
                               {selectedProductsForAdjustment.map((item) => {
-                                const newQty = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity)
+                                const newQty = calculateNewQuantity(item.current_stock, item.adjustment_type, item.quantity, item.conversionFactor)
                                 return (
                                   <tr key={item.product_id} className="hover:bg-gray-50">
-                                    <td className="px-3 py-2">
-                                      <div className="font-medium text-gray-900 truncate max-w-[150px]" title={item.product_name}>
+                                    <td className="px-2 py-2">
+                                      <div className="font-medium text-gray-900 truncate max-w-[120px]" title={item.product_name}>
                                         {item.product_name}
                                       </div>
                                       <div className="text-xs text-gray-500 font-mono">{item.product_sku}</div>
                                     </td>
-                                    <td className="px-3 py-2 text-center">
-                                      <span className="text-gray-600 font-medium">{item.current_stock}</span>
+                                    <td className="px-2 py-2 text-center">
+                                      <div className="flex flex-col items-center">
+                                        <span className="text-gray-600 font-medium text-xs">
+                                          {Number.isInteger(item.current_stock / item.conversionFactor)
+                                            ? (item.current_stock / item.conversionFactor)
+                                            : (item.current_stock / item.conversionFactor).toFixed(2).replace(/\.?0+$/, '')}
+                                        </span>
+                                        {item.conversionFactor > 1 && (
+                                          <span className="text-[10px] text-gray-400">({item.current_stock})</span>
+                                        )}
+                                      </div>
                                     </td>
-                                    <td className="px-3 py-2">
+                                    <td className="px-2 py-2">
                                       <select
                                         value={item.adjustment_type}
                                         onChange={(e) => updateProductInSelection(item.product_id, {
@@ -958,26 +1095,49 @@ export default function InventoryPage() {
                                         <option value="subtract">-</option>
                                       </select>
                                     </td>
-                                    <td className="px-3 py-2">
+                                    <td className="px-2 py-2">
                                       <input
                                         type="number"
                                         min="0"
                                         value={item.quantity}
                                         onChange={(e) => updateProductInSelection(item.product_id, {
-                                          quantity: parseInt(e.target.value) || 0
+                                          quantity: e.target.value
                                         })}
-                                        className="w-full px-2 py-1 text-center border border-gray-200 rounded focus:ring-1 focus:ring-primary-500 text-sm"
+                                        className="w-full px-1 py-1 text-center border border-gray-200 rounded focus:ring-1 focus:ring-primary-500 text-xs"
                                       />
                                     </td>
-                                    <td className="px-3 py-2 text-center">
-                                      <span className={`font-bold ${newQty > item.current_stock ? 'text-green-600' :
-                                        newQty < item.current_stock ? 'text-red-600' :
-                                          'text-gray-600'
-                                        }`}>
-                                        {newQty}
-                                      </span>
-                                    </td>
                                     <td className="px-2 py-2">
+                                      <select
+                                        value={item.uom}
+                                        onChange={(e) => updateProductUom(item.product_id, e.target.value)}
+                                        className="w-full px-1 py-1 text-xs border border-blue-200 bg-blue-50 rounded focus:ring-1 focus:ring-blue-500 font-medium text-blue-700"
+                                      >
+                                        {item.availableUoms.map(uom => (
+                                          <option key={uom} value={uom}>{uom}</option>
+                                        ))}
+                                      </select>
+                                      {item.conversionFactor > 1 && (
+                                        <div className="text-[10px] text-blue-500 text-center mt-0.5">
+                                          ×{item.conversionFactor}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-2 py-2 text-center">
+                                      <div className="flex flex-col items-center">
+                                        <span className={`font-bold text-sm ${newQty > item.current_stock ? 'text-green-600' :
+                                          newQty < item.current_stock ? 'text-red-600' :
+                                            'text-gray-600'
+                                          }`}>
+                                          {Number.isInteger(newQty / item.conversionFactor)
+                                            ? (newQty / item.conversionFactor)
+                                            : (newQty / item.conversionFactor).toFixed(2).replace(/\.?0+$/, '')}
+                                        </span>
+                                        {item.conversionFactor > 1 && (
+                                          <span className="text-[10px] text-gray-400">({newQty})</span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="px-1 py-2">
                                       <button
                                         onClick={() => removeProductFromSelection(item.product_id)}
                                         className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
@@ -1089,6 +1249,8 @@ export default function InventoryPage() {
                 {Object.entries(groupedInventory.grouped).map(([categoryId, items]) => {
                   const category = categories.find(c => c.id === categoryId)
                   const isExpanded = expandedCategories[categoryId] !== false
+                  const availableUoms = getCategoryUoms(categoryId)
+                  const currentUom = categoryDisplayUom[categoryId] || 'PCS'
 
                   return (
                     <div key={categoryId} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
@@ -1109,18 +1271,39 @@ export default function InventoryPage() {
 
                       {isExpanded && (
                         <div className="overflow-x-auto">
+                          {/* Per-Category UOM Selector */}
+                          <div className="px-6 py-2 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2">
+                            <span className="text-xs text-gray-500 font-medium">View as:</span>
+                            <select
+                              value={currentUom}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                e.stopPropagation()
+                                setCategoryDisplayUom(prev => ({ ...prev, [categoryId]: e.target.value }))
+                              }}
+                              className="px-2 py-1 text-xs font-medium border border-blue-200 bg-blue-50 text-blue-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                              {availableUoms.map(uom => (
+                                <option key={uom} value={uom}>{uom}</option>
+                              ))}
+                            </select>
+                          </div>
+
                           <table className="w-full table-fixed">
                             <thead className="bg-gray-50 border-t border-gray-200">
                               <tr>
                                 <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Product Name</th>
-                                <th className="w-[12%] px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Quantity</th>
+                                <th className="w-[15%] px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                  Quantity <span className="text-blue-600">({currentUom})</span>
+                                </th>
                                 <th className="w-[15%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-200">
                               {items.map((item) => {
                                 const conversions = item.product ? uomConversions[item.product.id] : null
+                                const displayData = formatQuantityForDisplay(item.quantity, item.product?.id, currentUom)
 
                                 return (
                                   <tr key={item.id} className="hover:bg-gray-50">
@@ -1131,23 +1314,48 @@ export default function InventoryPage() {
                                       <div className="text-sm font-medium text-gray-900 truncate">
                                         {item.product?.product_name || item.product_name}
                                       </div>
-                                      {conversions && (conversions.jar_per_carton || conversions.pcs_per_jar) && (
-                                        <div className="text-xs text-gray-500 mt-1">
-                                          {conversions.jar_per_carton && `${conversions.jar_per_carton} JAR/CARTON`}
-                                          {conversions.jar_per_carton && conversions.pcs_per_jar && ' • '}
-                                          {conversions.pcs_per_jar && `${conversions.pcs_per_jar} PCS/JAR`}
+                                      {conversions && (
+                                        <div className="text-xs text-gray-500 mt-1 space-x-2">
+                                          {/* Try to show standard relationships if they exist */}
+                                          {conversions['CARTON'] && conversions['JAR'] && (
+                                            <span>{Math.round(conversions['CARTON'] / conversions['JAR'])} JAR/CARTON</span>
+                                          )}
+                                          {conversions['CARTON'] && conversions['BOX'] && !conversions['JAR'] && (
+                                            <span>{Math.round(conversions['CARTON'] / conversions['BOX'])} BOX/CARTON</span>
+                                          )}
+                                          {conversions['BOX'] && conversions['SHEET'] && (
+                                            <span>{Math.round(conversions['BOX'] / conversions['SHEET'])} SHEET/BOX</span>
+                                          )}
+                                          {conversions['SHEET'] && (
+                                            <span>{conversions['SHEET']} PCS/SHEET</span>
+                                          )}
+                                          {conversions['JAR'] && !conversions['CARTON'] && (
+                                            <span>{conversions['JAR']} PCS/JAR</span>
+                                          )}
+                                          {/* Default fallback for CARTON if no intermediate UOM */}
+                                          {conversions['CARTON'] && !conversions['JAR'] && !conversions['BOX'] && (
+                                            <span>{conversions['CARTON']} PCS/CARTON</span>
+                                          )}
                                         </div>
                                       )}
                                     </td>
                                     <td className="px-6 py-4 text-center">
-                                      <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
-                                        ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
-                                        : item.quantity < 10
-                                          ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
-                                          : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
-                                        }`}>
-                                        {item.quantity}
-                                      </span>
+                                      <div className="flex flex-col items-center">
+                                        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
+                                          ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                          : item.quantity < 10
+                                            ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                            : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                          }`}>
+                                          <span className="font-bold">{displayData.formatted}</span>
+                                          <span className="text-xs opacity-80">{displayData.uom}</span>
+                                        </span>
+                                        {currentUom !== 'PCS' && (
+                                          <span className="text-[10px] text-gray-400 mt-0.5">
+                                            ({item.quantity} PCS)
+                                          </span>
+                                        )}
+                                      </div>
                                     </td>
                                     <td className="px-6 py-4 text-sm text-gray-500">
                                       {new Date((item as any).updated_at || (item as any).created_at || Date.now()).toLocaleDateString()}
