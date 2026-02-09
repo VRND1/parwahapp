@@ -422,28 +422,77 @@ export async function getConversionFactor(
 }
 
 /**
- * Get all conversion factors for a product (returns map of conversion factors)
- * Silently returns empty object if table doesn't exist
+ * Get all conversion factors for a product relative to PCS
+ * Returns a map of UOM code -> multiplication factor to get PCS
+ * Example: { CARTON: 1000, BOX: 100, SHEET: 10, PCS: 1 }
  */
-export async function getProductConversions(productId: string): Promise<{
-  jar_per_carton?: number;
-  pcs_per_jar?: number;
-}> {
+export async function getProductConversions(productId: string): Promise<Record<string, number>> {
   if (!supabase || !productId) return {}
 
   try {
-    // Fetch both conversions in parallel, but handle errors gracefully
-    const [jarPerCarton, pcsPerJar] = await Promise.all([
-      getConversionFactor(productId, 'CARTON', 'JAR').catch(() => null),
-      getConversionFactor(productId, 'JAR', 'PCS').catch(() => null)
-    ])
+    const tableAccessible = await checkUomConversionsTableAccessible()
+    if (!tableAccessible) return {}
 
-    return {
-      jar_per_carton: jarPerCarton || undefined,
-      pcs_per_jar: pcsPerJar || undefined
+    // Fetch all UOMs to map IDs to codes
+    const { data: allUoms, error: uomError } = await supabase
+      .from('uoms')
+      .select('id, code')
+
+    if (uomError || !allUoms) return {}
+
+    const uomMap = new Map(allUoms.map(u => [u.id, u.code.toUpperCase()]))
+
+    // Fetch all conversions for this product
+    const { data: conversions, error: convError } = await supabase
+      .from('product_uom_conversions')
+      .select('from_uom_id, to_uom_id, conversion_factor, multiplier')
+      .eq('product_id', productId)
+
+    if (convError || !conversions) return {}
+
+    // Build reverse graph: to_uom -> list of { from_uom, factor }
+    // We want to find Factor(from) = Factor(to) * conversion_factor
+    const reverseGraph = new Map<string, Array<{ from: string, factor: number }>>()
+
+    conversions.forEach((conv: any) => {
+      const fromCode = uomMap.get(conv.from_uom_id)
+      const toCode = uomMap.get(conv.to_uom_id)
+      const factor = conv.conversion_factor || conv.multiplier || 1
+
+      if (fromCode && toCode) {
+        if (!reverseGraph.has(toCode)) {
+          reverseGraph.set(toCode, [])
+        }
+        reverseGraph.get(toCode)!.push({ from: fromCode, factor })
+      }
+    })
+
+    // BFS to calculate factors relative to PCS
+    const factors: Record<string, number> = { 'PCS': 1 }
+    const queue = ['PCS']
+    const visited = new Set<string>(['PCS'])
+
+    while (queue.length > 0) {
+      const currentUom = queue.shift()!
+      const currentFactor = factors[currentUom]
+
+      // Find all UOMs that convert TO this one
+      const incoming = reverseGraph.get(currentUom)
+      if (incoming) {
+        for (const { from, factor } of incoming) {
+          if (!visited.has(from)) {
+            // Factor(from) = Factor(current) * conversion_factor
+            factors[from] = currentFactor * factor
+            visited.add(from)
+            queue.push(from)
+          }
+        }
+      }
     }
+
+    return factors
   } catch (err) {
-    // Silently return empty - table might not exist
+    console.error('Error in getProductConversions:', err)
     return {}
   }
 }
@@ -512,3 +561,131 @@ export async function getOrCreateInventoryItemBySku(
   }
 }
 
+/**
+ * Get the FULL chained conversion factor from a UOM to PCS (base unit)
+ * This traverses through all intermediate UOMs to get the total conversion
+ * 
+ * Example for Magic Cell Battery:
+ * - CARTON → BOX (10) × BOX → SHEET (10) × SHEET → PCS (10) = 1000 PCS
+ * - BOX → SHEET (10) × SHEET → PCS (10) = 100 PCS
+ * - SHEET → PCS (10) = 10 PCS
+ * - PCS = 1 PCS
+ */
+export async function getChainedConversionToPcs(
+  productId: string,
+  fromUomCode: string
+): Promise<number> {
+  if (!supabase || !productId) return 1
+
+  // If already PCS, return 1
+  if (fromUomCode.toUpperCase() === 'PCS') return 1
+
+  try {
+    const tableAccessible = await checkUomConversionsTableAccessible()
+    if (!tableAccessible) {
+      // Return sensible defaults based on UOM
+      return getDefaultConversion(fromUomCode)
+    }
+
+    // Fetch all UOMs
+    const { data: allUoms, error: uomError } = await supabase
+      .from('uoms')
+      .select('id, code')
+
+    if (uomError || !allUoms) {
+      return getDefaultConversion(fromUomCode)
+    }
+
+    const uomMap = new Map(allUoms.map(u => [u.id, u.code]))
+    const uomIdMap = new Map(allUoms.map(u => [u.code.toUpperCase(), u.id]))
+
+    // Fetch all conversions for this product
+    const { data: conversions, error: convError } = await supabase
+      .from('product_uom_conversions')
+      .select('from_uom_id, to_uom_id, conversion_factor, multiplier')
+      .eq('product_id', productId)
+
+    if (convError || !conversions || conversions.length === 0) {
+      return getDefaultConversion(fromUomCode)
+    }
+
+    // Build a conversion graph
+    const conversionGraph = new Map<string, Map<string, number>>()
+    conversions.forEach((conv: any) => {
+      const fromCode = uomMap.get(conv.from_uom_id)?.toUpperCase()
+      const toCode = uomMap.get(conv.to_uom_id)?.toUpperCase()
+      const factor = conv.conversion_factor || conv.multiplier || 1
+
+      if (fromCode && toCode) {
+        if (!conversionGraph.has(fromCode)) {
+          conversionGraph.set(fromCode, new Map())
+        }
+        conversionGraph.get(fromCode)!.set(toCode, factor)
+      }
+    })
+
+    // BFS to find path from fromUomCode to PCS
+    const startUom = fromUomCode.toUpperCase()
+    const targetUom = 'PCS'
+
+    // Track visited UOMs and their cumulative factors
+    const visited = new Set<string>()
+    const queue: Array<{ uom: string, factor: number }> = [{ uom: startUom, factor: 1 }]
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+
+      if (visited.has(current.uom)) continue
+      visited.add(current.uom)
+
+      // Found target
+      if (current.uom === targetUom) {
+        return Math.round(current.factor)
+      }
+
+      // Explore neighbors
+      const neighbors = conversionGraph.get(current.uom)
+      if (neighbors) {
+        neighbors.forEach((factor, nextUom) => {
+          if (!visited.has(nextUom)) {
+            queue.push({
+              uom: nextUom,
+              factor: current.factor * factor
+            })
+          }
+        })
+      }
+    }
+
+    // If no path found, return default
+    return getDefaultConversion(fromUomCode)
+
+  } catch (err) {
+    console.error('Error in getChainedConversionToPcs:', err)
+    return getDefaultConversion(fromUomCode)
+  }
+}
+
+/**
+ * Get sensible default conversion when database is unavailable
+ * These defaults are based on typical confectionery pack sizes:
+ * - CARTON = 16 JAR × 220 PCS = 3520 PCS
+ * - JAR = 220 PCS (typical for candies/eclairs)
+ */
+function getDefaultConversion(uomCode: string): number {
+  const code = uomCode.toUpperCase()
+  switch (code) {
+    case 'CARTON':
+      return 3520 // 16 JAR × 220 PCS (typical for confectionery)
+    case 'BOX':
+      return 100  // Default for box
+    case 'JAR':
+      return 220  // Typical for candies/eclairs jar
+    case 'SHEET':
+      return 10   // Sheet typically 10 pcs (for batteries)
+    case 'PCS':
+    case 'UNIT':
+    default:
+      return 1
+  }
+}
