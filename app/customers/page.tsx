@@ -105,7 +105,11 @@ export default function CustomersPage() {
   const [priceLists, setPriceLists] = useState<PriceList[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
   const [success, setSuccess] = useState<string | null>(null)
+
+  // Mobile sidebar state
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
   // Filters
   const [searchFilter, setSearchFilter] = useState('')
@@ -609,10 +613,10 @@ export default function CustomersPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
-      <Sidebar userRole={profile?.role} />
+      <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-      <div className="md:ml-64 transition-all duration-300">
-        <Header userEmail={user.email} onSignOut={handleSignOut} />
+      <div className="sidebar-offset transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
         <main className="p-6 md:p-8">
           {/* Page Header */}
@@ -1002,7 +1006,7 @@ export default function CustomersPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full">
+                <table className="w-full min-w-[800px]">
                   <thead>
                     <tr className="bg-gray-50/50 dark:bg-slate-700 border-b border-gray-200 dark:border-slate-600 text-xs uppercase tracking-wider text-gray-500 dark:text-gray-300 font-semibold">
                       <th className="px-6 py-4 text-left">Customer</th>

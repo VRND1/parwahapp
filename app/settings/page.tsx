@@ -44,6 +44,7 @@ export default function SettingsPage() {
     const [mounted, setMounted] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [success, setSuccess] = useState<string | null>(null)
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
     // Password change state
     const [showPasswordForm, setShowPasswordForm] = useState(false)
@@ -186,10 +187,10 @@ export default function SettingsPage() {
 
     return (
         <div className="min-h-screen bg-gray-50 dark:bg-slate-900 transition-colors duration-200">
-            <Sidebar userRole={profile?.role} />
+            <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-            <div className="md:ml-64 transition-all duration-300">
-                <Header userEmail={user.email} onSignOut={handleSignOut} />
+            <div className="sidebar-offset transition-all duration-300">
+                <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
                 <main className="p-6 md:p-8">
                     {/* Page Header */}
@@ -330,8 +331,8 @@ export default function SettingsPage() {
                                         <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
                                             <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Role</p>
                                             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm ${resolvedTheme === 'dark'
-                                                    ? 'bg-blue-600 text-white'
-                                                    : 'bg-blue-100 text-blue-800'
+                                                ? 'bg-blue-600 text-white'
+                                                : 'bg-blue-100 text-blue-800'
                                                 }`}>
                                                 {profile?.role?.replace('_', ' ').toUpperCase() || 'USER'}
                                             </span>
@@ -339,8 +340,8 @@ export default function SettingsPage() {
                                         <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
                                             <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Account Status</p>
                                             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm ${profile?.status === 'active'
-                                                    ? (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
-                                                    : (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                                ? (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                                : (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
                                                 }`}>
                                                 {profile?.status?.toUpperCase() || 'UNKNOWN'}
                                             </span>

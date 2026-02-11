@@ -9,7 +9,7 @@
  * - Header
  */
 
-import { ReactNode, useMemo } from 'react'
+import { ReactNode, useMemo, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import {
     FileText,
@@ -79,6 +79,8 @@ const reportTabs = [
 export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
     const router = useRouter()
     const pathname = usePathname()
+    // Mobile sidebar state
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
     // Check if user is admin
     const isAdmin = useMemo(() =>
@@ -107,10 +109,10 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
 
     return (
         <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
-            <Sidebar userRole={profile?.role} />
+            <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-            <div className="md:ml-64 transition-all duration-300">
-                <Header userEmail={user?.email} onSignOut={handleSignOut} />
+            <div className="sidebar-offset transition-all duration-300">
+                <Header userEmail={user?.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
                 <main className="p-6 md:p-8">
                     {/* Page Header */}
@@ -142,8 +144,8 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
                                         key={tab.id}
                                         onClick={() => router.push(tab.href)}
                                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${isActive
-                                                ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                                : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
+                                            ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
                                             }`}
                                     >
                                         <Icon size={18} />

@@ -50,6 +50,7 @@ export default function DashboardPage() {
   const { resolvedTheme } = useTheme()
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
   // ... (rest of state) ...
 
@@ -291,10 +292,10 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-900 transition-colors duration-200">
-      <Sidebar userRole={profile?.role} />
+      <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-      <div className="md:ml-64 transition-all duration-300">
-        <Header userEmail={user.email} onSignOut={handleSignOut} />
+      <div className="sidebar-offset transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
         <main className="p-6 md:p-8 max-w-7xl mx-auto">
           {/* Welcome Section */}

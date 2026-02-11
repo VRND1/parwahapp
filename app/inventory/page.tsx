@@ -69,6 +69,9 @@ export default function InventoryPage() {
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
 
+  // Mobile sidebar state
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
+
   // Catalog data
   const [categories, setCategories] = useState<ProductCategory[]>([])
   const [products, setProducts] = useState<Product[]>([])
@@ -793,10 +796,10 @@ export default function InventoryPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <Sidebar userRole={profile?.role} />
+      <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-      <div className="md:ml-64 transition-all duration-300">
-        <Header userEmail={user.email} onSignOut={handleSignOut} />
+      <div className="sidebar-offset transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
         <main className="p-6 md:p-8">
           {/* Page Header */}
@@ -1289,7 +1292,7 @@ export default function InventoryPage() {
                             </select>
                           </div>
 
-                          <table className="w-full table-fixed">
+                          <table className="w-full min-w-[800px] table-fixed">
                             <thead className="bg-gray-50 border-t border-gray-200">
                               <tr>
                                 <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>
@@ -1385,7 +1388,7 @@ export default function InventoryPage() {
                       </div>
                     </div>
                     <div className="overflow-x-auto">
-                      <table className="w-full table-fixed">
+                      <table className="w-full min-w-[800px] table-fixed">
                         <thead className="bg-gray-50">
                           <tr>
                             <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>

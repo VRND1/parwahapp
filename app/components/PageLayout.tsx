@@ -1,6 +1,6 @@
 'use client'
 
-import { ReactNode } from 'react'
+import { ReactNode, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Sidebar } from './dashboard/Sidebar'
 import { Header } from './dashboard/Header'
@@ -16,6 +16,8 @@ interface PageLayoutProps {
 export function PageLayout({ children, title, subtitle, userRole }: PageLayoutProps) {
     const { user } = useAuth()
     const router = useRouter()
+    // Mobile sidebar state
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
     const handleSignOut = async () => {
         await signOut()
@@ -24,10 +26,10 @@ export function PageLayout({ children, title, subtitle, userRole }: PageLayoutPr
 
     return (
         <div className="min-h-screen bg-gray-50">
-            <Sidebar userRole={userRole} />
+            <Sidebar userRole={userRole} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-            <div className="md:ml-64 transition-all duration-300">
-                <Header userEmail={user?.email} onSignOut={handleSignOut} />
+            <div className="sidebar-offset transition-all duration-300">
+                <Header userEmail={user?.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
                 <main className="p-6 md:p-8">
                     {/* Page Header */}

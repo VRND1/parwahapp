@@ -65,6 +65,7 @@ export default function UsersPage() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
   const [deleteConfirmEmail, setDeleteConfirmEmail] = useState<string>('')
   const [deleting, setDeleting] = useState(false)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
   const fetchUsers = useCallback(async () => {
     if (fetchInProgressRef.current) {
@@ -441,12 +442,12 @@ export default function UsersPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <Sidebar userRole={profile?.role} />
+      <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-      <div className="md:ml-64 transition-all duration-300">
-        <Header userEmail={user.email} onSignOut={handleSignOut} />
+      <div className="sidebar-offset transition-all duration-300">
+        <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
-        <main className="p-6 md:p-8 max-w-7xl mx-auto">
+        <main className="p-4 md:p-8 max-w-7xl mx-auto">
           {/* Page Header */}
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
             <div>
@@ -606,7 +607,7 @@ export default function UsersPage() {
           {/* Users Table */}
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full">
+              <table className="w-full min-w-[800px]">
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
                     <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">User</th>

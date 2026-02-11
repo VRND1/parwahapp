@@ -94,7 +94,7 @@ export function DataTable<T>({
         return (
             <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
                 <div className="overflow-x-auto">
-                    <table className="w-full">
+                    <table className="w-full min-w-[1200px]">
                         <thead className="bg-gray-50 dark:bg-slate-700/50">
                             <tr>
                                 {columns.map(col => (
@@ -145,7 +145,7 @@ export function DataTable<T>({
     return (
         <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
             <div className="overflow-x-auto" style={containerStyle}>
-                <table className="w-full">
+                <table className="w-full min-w-[1200px]">
                     <thead className={`bg-gray-50 dark:bg-slate-700/50 ${stickyHeader ? 'sticky top-0 z-10' : ''}`}>
                         <tr>
                             {columns.map(col => (
@@ -164,15 +164,15 @@ export function DataTable<T>({
                                                 <ChevronUp
                                                     size={12}
                                                     className={`-mb-1 ${sortConfig?.key === col.key && sortConfig.direction === 'asc'
-                                                            ? 'text-primary-600'
-                                                            : 'text-gray-300 dark:text-gray-600'
+                                                        ? 'text-primary-600'
+                                                        : 'text-gray-300 dark:text-gray-600'
                                                         }`}
                                                 />
                                                 <ChevronDown
                                                     size={12}
                                                     className={`${sortConfig?.key === col.key && sortConfig.direction === 'desc'
-                                                            ? 'text-primary-600'
-                                                            : 'text-gray-300 dark:text-gray-600'
+                                                        ? 'text-primary-600'
+                                                        : 'text-gray-300 dark:text-gray-600'
                                                         }`}
                                                 />
                                             </span>
@@ -187,8 +187,8 @@ export function DataTable<T>({
                             <tr
                                 key={rowKey(row)}
                                 className={`transition-colors ${onRowClick
-                                        ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/50'
-                                        : 'hover:bg-gray-50/50 dark:hover:bg-slate-700/30'
+                                    ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/50'
+                                    : 'hover:bg-gray-50/50 dark:hover:bg-slate-700/30'
                                     }`}
                                 onClick={() => onRowClick?.(row)}
                             >

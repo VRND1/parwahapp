@@ -38,6 +38,14 @@
   --border-color: #e5e7eb;
   --border-light: #f3f4f6;
   --shadow-color: rgba(0, 0, 0, 0.05);
+  --sidebar-width: 256px;
+}
+
+/* Dynamic sidebar margin - replaces lg:ml-64 */
+@media (min-width: 768px) {
+  .sidebar-offset {
+    margin-left: var(--sidebar-width, 256px);
+  }
 }
 
 /* Dark theme */

@@ -9,9 +9,11 @@
  * - Role-based access control
  * - Dark mode support
  * - Smooth animations
+ * - Mobile responsive slide-in drawer
+ * - Resizable sidebar (drag handle like VS Code)
  */
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
@@ -33,6 +35,8 @@ import {
     BarChart3,
     ShoppingBag,
     AlertCircle,
+    X,
+    GripVertical,
     type LucideIcon
 } from 'lucide-react'
 
@@ -86,8 +90,15 @@ const navItems: NavItem[] = [
     { href: '/settings', label: 'Settings', icon: Settings },
 ]
 
+const SIDEBAR_MIN_WIDTH = 200
+const SIDEBAR_MAX_WIDTH = 420
+const SIDEBAR_DEFAULT_WIDTH = 256
+const STORAGE_KEY = 'parwahfin-sidebar-width'
+
 interface SidebarProps {
     userRole?: string
+    isOpen?: boolean
+    onClose?: () => void
 }
 
 // Individual nav item component
@@ -95,12 +106,14 @@ function NavItemComponent({
     item,
     pathname,
     depth = 0,
-    userRole
+    userRole,
+    onNavigate
 }: {
     item: NavItem
     pathname: string
     depth?: number
     userRole?: string
+    onNavigate?: () => void
 }) {
     const hasChildren = item.children && item.children.length > 0
     const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
@@ -155,6 +168,7 @@ function NavItemComponent({
                                 pathname={pathname}
                                 depth={depth + 1}
                                 userRole={userRole}
+                                onNavigate={onNavigate}
                             />
                         ))}
                     </div>
@@ -167,6 +181,7 @@ function NavItemComponent({
     return (
         <Link
             href={item.href}
+            onClick={onNavigate}
             className={`flex items-center gap-3 ${paddingLeft} pr-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
                 ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 border-l-3 border-primary-600'
                 : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
@@ -178,14 +193,151 @@ function NavItemComponent({
     )
 }
 
-export function Sidebar({ userRole }: SidebarProps) {
+export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
     const pathname = usePathname()
+    const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH)
+    const [isDragging, setIsDragging] = useState(false)
+    const dragRef = useRef<{ startX: number; startWidth: number } | null>(null)
 
-    return (
-        <aside className="w-64 bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-700 hidden md:flex flex-col h-screen fixed left-0 top-0 z-40">
+    // Load saved width from localStorage
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem(STORAGE_KEY)
+            if (saved) {
+                const w = parseInt(saved, 10)
+                if (w >= SIDEBAR_MIN_WIDTH && w <= SIDEBAR_MAX_WIDTH) {
+                    setSidebarWidth(w)
+                }
+            }
+        } catch { }
+    }, [])
+
+    // Set CSS custom property so all pages can use it
+    useEffect(() => {
+        document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`)
+    }, [sidebarWidth])
+
+    // Drag handlers
+    const handleMouseDown = useCallback((e: React.MouseEvent) => {
+        e.preventDefault()
+        e.stopPropagation()
+        setIsDragging(true)
+        dragRef.current = { startX: e.clientX, startWidth: sidebarWidth }
+    }, [sidebarWidth])
+
+    const handleTouchStart = useCallback((e: React.TouchEvent) => {
+        e.stopPropagation()
+        setIsDragging(true)
+        const touch = e.touches[0]
+        dragRef.current = { startX: touch.clientX, startWidth: sidebarWidth }
+    }, [sidebarWidth])
+
+    useEffect(() => {
+        if (!isDragging) return
+
+        const handleMouseMove = (e: MouseEvent) => {
+            if (!dragRef.current) return
+            const delta = e.clientX - dragRef.current.startX
+            const newWidth = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, dragRef.current.startWidth + delta))
+            setSidebarWidth(newWidth)
+            document.documentElement.style.setProperty('--sidebar-width', `${newWidth}px`)
+        }
+
+        const handleTouchMove = (e: TouchEvent) => {
+            if (!dragRef.current) return
+            const touch = e.touches[0]
+            const delta = touch.clientX - dragRef.current.startX
+            const newWidth = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, dragRef.current.startWidth + delta))
+            setSidebarWidth(newWidth)
+            document.documentElement.style.setProperty('--sidebar-width', `${newWidth}px`)
+        }
+
+        const handleMouseUp = () => {
+            setIsDragging(false)
+            dragRef.current = null
+            // Save to localStorage
+            try {
+                localStorage.setItem(STORAGE_KEY, String(sidebarWidth))
+            } catch { }
+        }
+
+        const handleTouchEnd = () => {
+            setIsDragging(false)
+            dragRef.current = null
+            try {
+                localStorage.setItem(STORAGE_KEY, String(sidebarWidth))
+            } catch { }
+        }
+
+        // Add listeners to document for smooth dragging even when mouse leaves the handle
+        document.addEventListener('mousemove', handleMouseMove)
+        document.addEventListener('mouseup', handleMouseUp)
+        document.addEventListener('touchmove', handleTouchMove)
+        document.addEventListener('touchend', handleTouchEnd)
+
+        // Prevent text selection while dragging
+        document.body.style.userSelect = 'none'
+        document.body.style.cursor = 'col-resize'
+
+        return () => {
+            document.removeEventListener('mousemove', handleMouseMove)
+            document.removeEventListener('mouseup', handleMouseUp)
+            document.removeEventListener('touchmove', handleTouchMove)
+            document.removeEventListener('touchend', handleTouchEnd)
+            document.body.style.userSelect = ''
+            document.body.style.cursor = ''
+        }
+    }, [isDragging, sidebarWidth])
+
+    // Save width when dragging ends
+    useEffect(() => {
+        if (!isDragging) {
+            try {
+                localStorage.setItem(STORAGE_KEY, String(sidebarWidth))
+            } catch { }
+        }
+    }, [isDragging, sidebarWidth])
+
+    // Close sidebar on route change (mobile)
+    useEffect(() => {
+        if (onClose) onClose()
+    }, [pathname])
+
+    // Close on Escape key
+    useEffect(() => {
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && isOpen && onClose) {
+                onClose()
+            }
+        }
+        document.addEventListener('keydown', handleEscape)
+        return () => document.removeEventListener('keydown', handleEscape)
+    }, [isOpen, onClose])
+
+    // Prevent body scroll when mobile sidebar is open
+    useEffect(() => {
+        if (isOpen) {
+            document.body.style.overflow = 'hidden'
+        } else {
+            document.body.style.overflow = ''
+        }
+        return () => { document.body.style.overflow = '' }
+    }, [isOpen])
+
+    // Double-click to reset
+    const handleDoubleClick = useCallback(() => {
+        setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+        document.documentElement.style.setProperty('--sidebar-width', `${SIDEBAR_DEFAULT_WIDTH}px`)
+        try {
+            localStorage.setItem(STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH))
+        } catch { }
+    }, [])
+
+    const sidebarContent = (
+        <>
             {/* Logo / Brand */}
-            <div className="p-5 border-b border-gray-200 dark:border-slate-700">
-                <Link href="/dashboard" className="flex items-center gap-3">
+            <div className="p-5 border-b border-gray-200 dark:border-slate-700 flex items-center justify-between">
+                <Link href="/dashboard" className="flex items-center gap-3" onClick={onClose}>
                     <div className="w-10 h-10 bg-gradient-to-br from-primary-600 to-primary-700 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-primary-600/25">
                         P
                     </div>
@@ -194,6 +346,16 @@ export function Sidebar({ userRole }: SidebarProps) {
                         <p className="text-xs text-gray-500 dark:text-gray-400">Enterprise v1.0</p>
                     </div>
                 </Link>
+                {/* Close button - only visible on mobile */}
+                {onClose && (
+                    <button
+                        onClick={onClose}
+                        className="lg:hidden p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                        aria-label="Close sidebar"
+                    >
+                        <X size={20} />
+                    </button>
+                )}
             </div>
 
             {/* Navigation */}
@@ -209,6 +371,7 @@ export function Sidebar({ userRole }: SidebarProps) {
                             item={item}
                             pathname={pathname}
                             userRole={userRole}
+                            onNavigate={onClose}
                         />
                     ))}
                 </div>
@@ -224,6 +387,7 @@ export function Sidebar({ userRole }: SidebarProps) {
                             item={item}
                             pathname={pathname}
                             userRole={userRole}
+                            onNavigate={onClose}
                         />
                     ))}
                 </div>
@@ -239,6 +403,7 @@ export function Sidebar({ userRole }: SidebarProps) {
                             item={item}
                             pathname={pathname}
                             userRole={userRole}
+                            onNavigate={onClose}
                         />
                     ))}
                 </div>
@@ -261,6 +426,55 @@ export function Sidebar({ userRole }: SidebarProps) {
                     </div>
                 </div>
             </div>
-        </aside>
+        </>
+    )
+
+    return (
+        <>
+            {/* Desktop sidebar - always visible on lg+ screens */}
+            <aside
+                className="bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-700 hidden md:flex flex-col h-screen fixed left-0 top-0 z-40"
+                style={{ width: `${sidebarWidth}px` }}
+            >
+                {sidebarContent}
+
+                {/* Resize Handle */}
+                <div
+                    className={`absolute right-0 top-0 h-full w-[5px] cursor-col-resize z-50 group transition-colors duration-150
+                        ${isDragging ? 'bg-primary-500' : 'bg-transparent hover:bg-primary-400/50'}`}
+                    onMouseDown={handleMouseDown}
+                    onTouchStart={handleTouchStart}
+                    onDoubleClick={handleDoubleClick}
+                    title="Drag to resize sidebar. Double-click to reset."
+                >
+                    {/* Visual indicator line */}
+                    <div className={`absolute right-0 top-1/2 -translate-y-1/2 w-[3px] h-8 rounded-full transition-all duration-200
+                        ${isDragging
+                            ? 'bg-primary-500 opacity-100 h-full'
+                            : 'bg-gray-300 dark:bg-slate-600 opacity-0 group-hover:opacity-100'
+                        }`}
+                    />
+                </div>
+            </aside>
+
+            {/* Mobile/Tablet sidebar - slide-in drawer */}
+            <div
+                className={`lg:hidden fixed inset-0 z-50 transition-opacity duration-300 ${isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    }`}
+            >
+                {/* Backdrop overlay */}
+                <div
+                    className="absolute inset-0 bg-black/50 backdrop-blur-sm"
+                    onClick={onClose}
+                />
+                {/* Sidebar drawer */}
+                <aside
+                    className={`absolute left-0 top-0 h-full w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-700 flex flex-col shadow-2xl transition-transform duration-300 ease-in-out ${isOpen ? 'translate-x-0' : '-translate-x-full'
+                        }`}
+                >
+                    {sidebarContent}
+                </aside>
+            </div>
+        </>
     )
 }
