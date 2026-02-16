@@ -1,0 +1,729 @@
+'use client'
+
+import { useState, useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { useAuth } from '@/lib/auth'
+import { supabase } from '@/lib/supabase'
+import { Sidebar } from '@/app/components/dashboard/Sidebar'
+import { Header } from '@/app/components/dashboard/Header'
+import { 
+    Package, 
+    Plus, 
+    Search, 
+    Loader2, 
+    Edit2, 
+    Filter,
+    X,
+    CheckCircle,
+    AlertCircle,
+    Box,
+    Trash2
+} from 'lucide-react'
+
+// ─── Interfaces ────────────────────────────────────────────────────────────
+interface Product {
+    id: string
+    sku: string
+    product_name: string
+    category_id: string
+    mrp: number
+    gst_percent: number
+    is_active: boolean
+    category: { name: string } | null
+}
+
+interface Category {
+    id: string
+    name: string
+}
+
+interface UOM {
+    id: string
+    code: string
+    name: string
+}
+
+interface ConversionRow {
+    tempId: string // internal UI ID for keying
+    fromUomId: string
+    toUomId: string
+    multiplier: string
+}
+
+// ─── Component ─────────────────────────────────────────────────────────────
+export default function ManageProductsPage() {
+    const { user, profile } = useAuth()
+    const router = useRouter()
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false)
+    
+    // List Data
+    const [products, setProducts] = useState<Product[]>([])
+    const [loading, setLoading] = useState(true)
+    const [searchQuery, setSearchQuery] = useState('')
+    
+    // Pagination (simple)
+    const [page, setPage] = useState(1)
+    const PAGE_SIZE = 20
+
+    // ─── Create Modal State ──────────────────────────────────────────────── 
+    const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
+    const [creating, setCreating] = useState(false)
+    const [createError, setCreateError] = useState<string | null>(null)
+    const [createSuccess, setCreateSuccess] = useState<string | null>(null)
+
+    // Form Dropdowns
+    const [categories, setCategories] = useState<Category[]>([])
+    const [uoms, setUoms] = useState<UOM[]>([])
+    
+    // Form Fields
+    const [formCategoryId, setFormCategoryId] = useState('')
+    const [formSku, setFormSku] = useState('')
+    const [formName, setFormName] = useState('')
+    const [formMrp, setFormMrp] = useState('')
+    const [formBasePrice, setFormBasePrice] = useState('')
+    const [formGst, setFormGst] = useState('5')
+    const [formBaseUomId, setFormBaseUomId] = useState('')
+    
+    // Level prices
+    const [levelPrices, setLevelPrices] = useState<Record<string, string>>({
+        cf: '',
+        ss: '',
+        dbr: '',
+        retailer: ''
+    })
+    
+    // Conversion Rows
+    const [conversionRows, setConversionRows] = useState<ConversionRow[]>([])
+
+    useEffect(() => {
+        if (user) {
+            fetchProducts()
+            fetchDropdowns()
+        }
+    }, [user, page])
+
+    const fetchProducts = async () => {
+        setLoading(true)
+        try {
+            const { data, error } = await supabase
+                .from('products')
+                .select(`
+                    *,
+                    category:category_id (name)
+                `)
+                .order('created_at', { ascending: false })
+                .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1)
+            
+            if (error) throw error
+            setProducts(data || [])
+        } catch (error) {
+            console.error('Error fetching products:', error)
+        } finally {
+            setLoading(false)
+        }
+    }
+
+    const fetchDropdowns = async () => {
+        const { data: catData } = await supabase.from('product_categories').select('id, name').order('name')
+        setCategories(catData || [])
+        
+        const { data: uomData } = await supabase.from('uoms').select('id, code, name').order('code')
+        setUoms(uomData || [])
+    }
+
+    // ─── Convertion Utils ──────────────────────────────────────────────────
+    const addConversionRow = () => {
+        setConversionRows([
+            ...conversionRows,
+            { tempId: Math.random().toString(36), fromUomId: '', toUomId: formBaseUomId, multiplier: '' }
+        ])
+    }
+
+    const removeConversionRow = (tempId: string) => {
+        setConversionRows(conversionRows.filter(r => r.tempId !== tempId))
+    }
+
+    const updateConversionRow = (tempId: string, field: keyof ConversionRow, value: string) => {
+        setConversionRows(conversionRows.map(r => 
+            r.tempId === tempId ? { ...r, [field]: value } : r
+        ))
+    }
+
+    // ─── Create Logic ────────────────────────────────────────────────────── 
+    const handleCreateProduct = async () => {
+        // Validate
+        if (!formCategoryId || !formSku || !formName || !formBaseUomId) {
+            setCreateError('Please fill in all required fields (Category, SKU, Name, Base UOM)')
+            return
+        }
+        
+        // Validate Conversion Rows
+        for (const row of conversionRows) {
+            if (!row.fromUomId || !row.toUomId || !row.multiplier) {
+                setCreateError('Please complete all conversion rows or remove empty ones.')
+                return
+            }
+            if (row.fromUomId === row.toUomId) {
+                setCreateError('FROM UOM and TO UOM cannot be the same.')
+                return
+            }
+        }
+        
+        setCreating(true)
+        setCreateError(null)
+
+        try {
+            // Step A: Insert Product
+            const { data: prodData, error: prodError } = await supabase
+                .from('products')
+                .insert({
+                    category_id: formCategoryId,
+                    sku: formSku.toUpperCase(),
+                    product_name: formName,
+                    mrp: parseFloat(formMrp) || 0,
+                    gst_percent: parseFloat(formGst) || 0,
+                    base_uom_id: formBaseUomId,
+                    is_active: true
+                })
+                .select()
+                .single()
+
+            if (prodError) throw prodError
+            const newProduct = prodData
+
+            // Step B: Set Price List Item (Universal)
+            const { data: plData } = await supabase.from('price_lists').select('id').ilike('name', '%Universal%').limit(1)
+            
+            if (plData && plData.length > 0) {
+                const plId = plData[0].id
+                const basePrice = parseFloat(formBasePrice) || 0
+                
+                if (basePrice > 0) {
+                    const { data: pliData, error: pliError } = await supabase.from('price_list_items').insert({
+                        price_list_id: plId,
+                        product_id: newProduct.id,
+                        price_uom_id: formBaseUomId,
+                        base_price: basePrice
+                    }).select().single()
+
+                    if (pliError) {
+                         console.error('Error creating price list item:', pliError)
+                    } else if (pliData) {
+                        // Step B.2: Set Customer Level Prices
+                        const levelsToInsert = []
+                        for (const [level, priceStr] of Object.entries(levelPrices)) {
+                            const price = parseFloat(priceStr)
+                            if (price > 0) {
+                                levelsToInsert.push({
+                                    price_list_item_id: pliData.id,
+                                    customer_level: level, 
+                                    landed_price: price
+                                })
+                            }
+                        }
+
+                        if (levelsToInsert.length > 0) {
+                            await supabase.from('price_list_item_levels').insert(levelsToInsert)
+                        }
+                    }
+                }
+            }
+
+            // Step C: Set UOM Conversions (Multiple Rows)
+            if (conversionRows.length > 0) {
+                const conversionsToInsert = conversionRows.map(row => ({
+                    product_id: newProduct.id,
+                    from_uom_id: row.fromUomId, 
+                    to_uom_id: row.toUomId,   
+                    multiplier: parseFloat(row.multiplier),
+                    conversion_factor: parseFloat(row.multiplier)
+                }))
+                
+                const { error: convError } = await supabase
+                    .from('product_uom_conversions')
+                    .insert(conversionsToInsert)
+                
+                if (convError) {
+                    console.error('Error inserting conversions:', convError)
+                    // We don't stop success here, but log it. Product is created.
+                }
+            }
+
+            // Success
+            setCreateSuccess(`Product "${newProduct.product_name}" created!`)
+            fetchProducts()
+            
+            // Reset Form (delayed)
+            setTimeout(() => {
+                closeCreateModal()
+            }, 1500)
+
+        } catch (error: any) {
+            console.error('Create error:', error)
+            setCreateError(error.message || 'Failed to create product')
+        } finally {
+            setCreating(false)
+        }
+    }
+
+    const openCreateModal = () => {
+        setCreateError(null)
+        setCreateSuccess(null)
+        // Defaults
+        setFormSku('')
+        setFormName('')
+        setFormMrp('')
+        setFormBasePrice('')
+        setFormGst('5')
+        setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
+        setConversionRows([])
+        
+        // Auto-select PCS if available
+        const pcs = uoms.find(u => u.code === 'PCS')
+        if (pcs) setFormBaseUomId(pcs.id)
+            
+        setIsCreateModalOpen(true)
+    }
+
+    const closeCreateModal = () => {
+        setIsCreateModalOpen(false)
+    }
+
+    const filteredProducts = products.filter(p => 
+        p.product_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        p.sku.toLowerCase().includes(searchQuery.toLowerCase())
+    )
+
+    if (!user) return null
+
+    return (
+        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+            <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
+            
+            <div className="sidebar-offset transition-all duration-300">
+                <Header userEmail={user.email} onMenuClick={() => setIsSidebarOpen(true)} />
+                
+                <main className="p-4 md:p-8 max-w-7xl mx-auto">
+                    {/* Page Header */}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+                        <div>
+                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                                <Package className="text-primary-600" />
+                                Manage Products
+                            </h1>
+                            <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">
+                                Browse and edit product details, pricing, and pack sizes
+                            </p>
+                        </div>
+                        <button
+                            onClick={openCreateModal}
+                            className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2.5 rounded-lg flex items-center gap-2 transition-colors shadow-sm"
+                        >
+                            <Plus size={18} />
+                            Create Product
+                        </button>
+                    </div>
+
+                    {/* Search & List */}
+                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                        <div className="p-4 border-b border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row gap-4">
+                            <div className="relative flex-1 max-w-md">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                                <input
+                                    type="text"
+                                    placeholder="Search by name or SKU..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="w-full pl-10 pr-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none transition-all"
+                                />
+                            </div>
+                        </div>
+
+                        {loading ? (
+                            <div className="p-12 text-center text-gray-500">
+                                <Loader2 className="animate-spin mx-auto mb-2" />
+                                Loading products...
+                            </div>
+                        ) : filteredProducts.length === 0 ? (
+                            <div className="p-12 text-center text-gray-500">
+                                No products found.
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-sm">
+                                    <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
+                                        <tr>
+                                            <th className="px-6 py-3">SKU</th>
+                                            <th className="px-6 py-3">Product Name</th>
+                                            <th className="px-6 py-3">Category</th>
+                                            <th className="px-6 py-3 text-right">MRP</th>
+                                            <th className="px-6 py-3 text-center">GST %</th>
+                                            <th className="px-6 py-3 text-center">Status</th>
+                                            <th className="px-6 py-3 text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
+                                        {filteredProducts.map((product) => (
+                                            <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
+                                                <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
+                                                    {product.sku}
+                                                </td>
+                                                <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
+                                                    {product.product_name}
+                                                </td>
+                                                <td className="px-6 py-4 text-gray-600 dark:text-gray-400">
+                                                    {product.category?.name || '—'}
+                                                </td>
+                                                <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
+                                                    ₹{product.mrp?.toFixed(2) || '0.00'}
+                                                </td>
+                                                <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
+                                                    {product.gst_percent}%
+                                                </td>
+                                                <td className="px-6 py-4 text-center">
+                                                    <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
+                                                        product.is_active 
+                                                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' 
+                                                            : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                                                    }`}>
+                                                        {product.is_active ? 'Active' : 'Inactive'}
+                                                    </span>
+                                                </td>
+                                                <td className="px-6 py-4 text-right">
+                                                    <Link
+                                                        href={`/catalog/products/${product.id}`}
+                                                        className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                                                        title="Edit Product"
+                                                    >
+                                                        <Edit2 size={18} />
+                                                    </Link>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                        
+                        <div className="p-4 border-t border-gray-200 dark:border-slate-700 flex justify-between items-center text-sm text-gray-500">
+                            <span>Showing {filteredProducts.length} items</span>
+                            <div className="flex gap-2">
+                                <button 
+                                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                                    disabled={page === 1}
+                                    className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50"
+                                >
+                                    Previous
+                                </button>
+                                <button 
+                                    onClick={() => setPage(p => p + 1)}
+                                    disabled={products.length < PAGE_SIZE}
+                                    className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50"
+                                >
+                                    Next
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </main>
+            </div>
+
+            {/* ─── Create Product Modal ──────────────────────────────────────── */}
+            {isCreateModalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-2xl overflow-y-auto max-h-[90vh] animate-in md:scale-95 duration-200">
+                        {/* Modal Header */}
+                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between sticky top-0 bg-white dark:bg-slate-800 z-10">
+                            <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                                <Package className="text-primary-600" />
+                                Create New Product
+                            </h2>
+                            <button onClick={closeCreateModal} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-2 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg">
+                                <X size={20} />
+                            </button>
+                        </div>
+
+                        {/* Modal Body */}
+                        <div className="p-6">
+                            {/* Messages */}
+                            {createError && (
+                                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start gap-3">
+                                    <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
+                                    <div>
+                                        <p className="text-red-800 dark:text-red-200 font-medium">Validation Error</p>
+                                        <p className="text-red-600 dark:text-red-300 text-sm mt-0.5">{createError}</p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {createSuccess && (
+                                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl flex items-start gap-3 justify-center text-center">
+                                    <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={24} />
+                                    <div>
+                                        <p className="text-green-800 dark:text-green-200 font-semibold text-lg">Success!</p>
+                                        <p className="text-green-600 dark:text-green-300 mt-1">{createSuccess}</p>
+                                    </div>
+                                </div>
+                            )}
+
+                            {!createSuccess && (
+                                <div className="space-y-6">
+                                    {/* Section 1: Basic Info */}
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Basic Information</h3>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    Category <span className="text-red-500">*</span>
+                                                </label>
+                                                <select
+                                                    value={formCategoryId}
+                                                    onChange={(e) => setFormCategoryId(e.target.value)}
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                >
+                                                    <option value="">Select Category</option>
+                                                    {categories.map(c => (
+                                                        <option key={c.id} value={c.id}>{c.name}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    SKU <span className="text-red-500">*</span>
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    value={formSku}
+                                                    onChange={(e) => setFormSku(e.target.value.toUpperCase())}
+                                                    placeholder="e.g. PROD-001"
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none font-mono"
+                                                />
+                                            </div>
+                                            <div className="md:col-span-2">
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    Product Name <span className="text-red-500">*</span>
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    value={formName}
+                                                    onChange={(e) => setFormName(e.target.value)}
+                                                    placeholder="e.g. Premium Item 500g"
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    Base UOM <span className="text-red-500">*</span>
+                                                </label>
+                                                <select
+                                                    value={formBaseUomId}
+                                                    onChange={(e) => setFormBaseUomId(e.target.value)}
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                >
+                                                    <option value="">Select UOM (e.g. PCS)</option>
+                                                    {uoms.map(u => (
+                                                        <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    GST Percent
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    value={formGst}
+                                                    onChange={(e) => setFormGst(e.target.value)}
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <hr className="border-gray-100 dark:border-slate-700" />
+
+                                    {/* Section 2: Pricing */}
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Pricing Configuration</h3>
+                                        
+                                        {/* Base & MRP */}
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    MRP (₹)
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    value={formMrp}
+                                                    onChange={(e) => setFormMrp(e.target.value)}
+                                                    placeholder="0.00"
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    Base Price (Universal) (₹)
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    value={formBasePrice}
+                                                    onChange={(e) => setFormBasePrice(e.target.value)}
+                                                    placeholder="0.00"
+                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                />
+                                                <p className="text-xs text-gray-500 mt-1">Fallback price if no level price is found.</p>
+                                            </div>
+                                        </div>
+
+                                        {/* Level Prices */}
+                                        <div>
+                                            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Customer Level Prices</h4>
+                                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                                {['CF', 'SS', 'DISTRIBUTOR', 'RETAILER'].map((label) => {
+                                                    const key = label === 'DISTRIBUTOR' ? 'dbr' : label.toLowerCase()
+                                                    return (
+                                                        <div key={key}>
+                                                            <label className="block text-xs font-medium text-gray-500 uppercase mb-1">{label}</label>
+                                                            <div className="relative">
+                                                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">₹</span>
+                                                                <input
+                                                                    type="number"
+                                                                    value={levelPrices[key] || ''}
+                                                                    onChange={(e) => setLevelPrices({ ...levelPrices, [key]: e.target.value })}
+                                                                    className="w-full pl-6 pr-3 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                    placeholder="0.00"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    )
+                                                })}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <hr className="border-gray-100 dark:border-slate-700" />
+
+                                    {/* Section 3: Conversions (Pack Sizes) */}
+                                    <div className="bg-blue-50 dark:bg-slate-800/50 p-6 rounded-xl border border-blue-100 dark:border-slate-700">
+                                        <div className="flex items-center justify-between mb-4">
+                                            <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider flex items-center gap-2">
+                                                <Box size={16} /> Conversion Edges
+                                            </h3>
+                                            <button
+                                                type="button"
+                                                onClick={addConversionRow}
+                                                className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:bg-white dark:hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-primary-200 dark:border-primary-900 transition-colors shadow-sm"
+                                            >
+                                                + Add Row
+                                            </button>
+                                        </div>
+                                        
+                                        <div className="overflow-x-auto">
+                                            {conversionRows.length === 0 ? (
+                                                <div className="text-center py-6 text-gray-500 text-sm bg-white dark:bg-slate-900/50 rounded-lg border border-dashed border-gray-300 dark:border-slate-700">
+                                                    No conversions defined. Add a row to define pack sizes (e.g. 1 Carton = 12 PCS)
+                                                </div>
+                                            ) : (
+                                                <table className="w-full text-sm">
+                                                    <thead>
+                                                        <tr className="text-xs text-gray-500 uppercase tracking-wider text-left">
+                                                            <th className="pb-2 w-8">#</th>
+                                                            <th className="pb-2 pl-1">From UOM</th>
+                                                            <th className="pb-2 pl-1">To UOM</th>
+                                                            <th className="pb-2 pl-1 w-24">Multiplier</th>
+                                                            <th className="pb-2 w-10 text-right">Action</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="space-y-2">
+                                                        {conversionRows.map((row, idx) => (
+                                                            <tr key={row.tempId} className="group">
+                                                                <td className="py-1 pr-2 align-middle text-gray-400 font-mono text-xs">{idx + 1}</td>
+                                                                <td className="py-1 pr-2 align-middle">
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="text-gray-400 text-xs font-medium">1</span>
+                                                                        <select
+                                                                            value={row.fromUomId}
+                                                                            onChange={(e) => updateConversionRow(row.tempId, 'fromUomId', e.target.value)}
+                                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                        >
+                                                                            <option value="">From...</option>
+                                                                            {uoms.map(u => (
+                                                                                <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </div>
+                                                                </td>
+                                                                <td className="py-1 pr-2 align-middle">
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="text-gray-400 text-xs font-medium">=</span>
+                                                                        <select
+                                                                            value={row.toUomId}
+                                                                            onChange={(e) => updateConversionRow(row.tempId, 'toUomId', e.target.value)}
+                                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                        >
+                                                                            <option value="">To...</option>
+                                                                            {uoms.map(u => (
+                                                                                <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
+                                                                            ))}
+                                                                        </select>
+                                                                    </div>
+                                                                </td>
+                                                                <td className="py-1 pr-2 align-middle">
+                                                                    <input
+                                                                        type="number"
+                                                                        value={row.multiplier}
+                                                                        onChange={(e) => updateConversionRow(row.tempId, 'multiplier', e.target.value)}
+                                                                        placeholder="Qty"
+                                                                        className="w-24 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm font-mono text-center"
+                                                                    />
+                                                                </td>
+                                                                <td className="py-1 align-middle text-right">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => removeConversionRow(row.tempId)}
+                                                                        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                                                                    >
+                                                                        <Trash2 size={16} />
+                                                                    </button>
+                                                                </td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            )}
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-3">
+                                            Define how different UOMs relate for this product (e.g. 1 CARTON = 12 PCS)
+                                        </p>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Modal Footer */}
+                        {!createSuccess && (
+                            <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 flex justify-end gap-3 sticky bottom-0 z-10">
+                                <button
+                                    onClick={closeCreateModal}
+                                    disabled={creating}
+                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={handleCreateProduct}
+                                    disabled={creating}
+                                    className="px-6 py-2.5 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 rounded-lg flex items-center gap-2 disabled:opacity-70 shadow-lg shadow-primary-600/20 transition-all transform active:scale-95"
+                                >
+                                    {creating ? <Loader2 className="animate-spin" size={18} /> : <Plus size={18} />}
+                                    Create Product
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}

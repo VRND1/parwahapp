@@ -39,6 +39,7 @@ import {
     GripVertical,
     PackagePlus,
     Boxes,
+    Layers,
     type LucideIcon
 } from 'lucide-react'
 
@@ -93,9 +94,10 @@ const navItems: NavItem[] = [
         href: '/catalog',
         label: 'Catalog',
         icon: Boxes,
-        roles: ['superadmin', 'operations_admin'],
+        roles: ['superadmin', 'operations_admin', 'admin'],
         children: [
-            { href: '/catalog/create-product', label: 'Create Product', icon: PackagePlus },
+            { href: '/catalog/products', label: 'Manage Products', icon: Package },
+            { href: '/catalog/categories', label: 'Manage Categories', icon: Layers },
         ]
     },
     { href: '/settings', label: 'Settings', icon: Settings },
