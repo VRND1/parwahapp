@@ -37,6 +37,8 @@ import {
     AlertCircle,
     X,
     GripVertical,
+    PackagePlus,
+    Boxes,
     type LucideIcon
 } from 'lucide-react'
 
@@ -85,6 +87,15 @@ const navItems: NavItem[] = [
                     { href: '/reports/sales/products', label: 'Product Sales', icon: ShoppingBag },
                 ]
             },
+        ]
+    },
+    {
+        href: '/catalog',
+        label: 'Catalog',
+        icon: Boxes,
+        roles: ['superadmin', 'operations_admin'],
+        children: [
+            { href: '/catalog/create-product', label: 'Create Product', icon: PackagePlus },
         ]
     },
     { href: '/settings', label: 'Settings', icon: Settings },
@@ -392,12 +403,28 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
                     ))}
                 </div>
 
+                {/* Section: Catalog */}
+                <div className="mb-6">
+                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+                        Catalog
+                    </p>
+                    {navItems.slice(6, 7).map((item) => (
+                        <NavItemComponent
+                            key={item.href}
+                            item={item}
+                            pathname={pathname}
+                            userRole={userRole}
+                            onNavigate={onClose}
+                        />
+                    ))}
+                </div>
+
                 {/* Section: System */}
                 <div>
                     <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                         System
                     </p>
-                    {navItems.slice(6).map((item) => (
+                    {navItems.slice(7).map((item) => (
                         <NavItemComponent
                             key={item.href}
                             item={item}

@@ -87,6 +87,7 @@ export default function UsersPage() {
       const { data, error: queryError } = await supabase
         .from('profiles')
         .select('*')
+        .is('customer_id', null)
         .order('id', { ascending: true })
 
       if (queryError) {

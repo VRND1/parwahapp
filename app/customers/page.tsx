@@ -97,6 +97,19 @@ const CUSTOMER_LEVELS = [
 // Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
 
+// All Indian States and Union Territories (for CF State dropdown fallback)
+const INDIAN_STATES = [
+  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
+  'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand',
+  'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur',
+  'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab',
+  'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
+  'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+  // Union Territories
+  'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu',
+  'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'
+].map(name => ({ id: name, name }))
+
 export default function CustomersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
   const { resolvedTheme } = useTheme()
@@ -125,10 +138,20 @@ export default function CustomersPage() {
     address: '',
     customer_level: '' as string,
     gstin: '',
-    status: 'active' as 'active' | 'inactive'
+    status: 'active' as 'active' | 'inactive',
+    email: '',
+    password: '',
+    cf_state_id: '',
+    ss_cf_id: '',
+    dbr_super_stockist_id: ''
   })
   const [gstinError, setGstinError] = useState<string | null>(null)
   const [formLoading, setFormLoading] = useState(false)
+
+  // Hierarchy lookup data for CF/SS/DBR creation
+  const [states, setStates] = useState<{ id: string; name: string }[]>([])
+  const [cfList, setCfList] = useState<{ id: string; name: string }[]>([])
+  const [ssList, setSsList] = useState<{ id: string; name: string }[]>([])
 
   // Delete confirmation
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
@@ -273,6 +296,15 @@ export default function CustomersPage() {
     }
   }, [user, profile, authLoading, isSuperadmin, router, fetchCustomers])
 
+  // Load states for CF/SS/DBR when form opens
+  useEffect(() => {
+    if (!showForm || editingCustomer) return
+
+    if (['cf', 'ss', 'dbr'].includes(formData.customer_level) && states.length === 0) {
+      setStates(INDIAN_STATES)
+    }
+  }, [showForm, formData.customer_level, editingCustomer])
+
   // Form handlers
   const openCreateForm = () => {
     setEditingCustomer(null)
@@ -282,7 +314,12 @@ export default function CustomersPage() {
       address: '',
       customer_level: '',
       gstin: '',
-      status: 'active'
+      status: 'active',
+      email: '',
+      password: '',
+      cf_state_id: '',
+      ss_cf_id: '',
+      dbr_super_stockist_id: ''
     })
     setGstinError(null)
     setShowForm(true)
@@ -297,7 +334,12 @@ export default function CustomersPage() {
       address: customer.address || '',
       customer_level: customer.customer_level || '',
       gstin: customer.gstin || '',
-      status: customer.status as 'active' | 'inactive'
+      status: customer.status as 'active' | 'inactive',
+      email: '',
+      password: '',
+      cf_state_id: '',
+      ss_cf_id: '',
+      dbr_super_stockist_id: ''
     })
     setGstinError(null)
     setShowForm(true)
@@ -313,7 +355,12 @@ export default function CustomersPage() {
       address: '',
       customer_level: '',
       gstin: '',
-      status: 'active'
+      status: 'active',
+      email: '',
+      password: '',
+      cf_state_id: '',
+      ss_cf_id: '',
+      dbr_super_stockist_id: ''
     })
     setGstinError(null)
     setError(null)
@@ -335,6 +382,25 @@ export default function CustomersPage() {
       setError('Customer level is required')
       return
     }
+
+    // Validate login credentials for CF/SS/DBR
+    const needsLogin = ['cf', 'ss', 'dbr'].includes(formData.customer_level)
+    if (needsLogin && !editingCustomer) {
+      if (!formData.email.trim() || !formData.password) {
+        setError('Login email and password are required')
+        return
+      }
+    }
+
+    // Validate state for CF/SS/DBR
+    if (['cf', 'ss', 'dbr'].includes(formData.customer_level) && !editingCustomer) {
+      if (!formData.cf_state_id) {
+        setError('State is required')
+        return
+      }
+    }
+
+
 
     // Validate GSTIN if provided
     const gstinValue = formData.gstin.trim().toUpperCase()
@@ -380,18 +446,31 @@ export default function CustomersPage() {
           setSuccess('Customer updated successfully')
         }
       } else {
-        // Create new customer
-        const { error: insertError } = await supabase
-          .from('customers')
-          .insert(payload)
+        // Create new customer via API
+        const res = await fetch('/api/admin/customers/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customer_level: payload.customer_level,
+            name: payload.name,
+            phone: payload.phone,
+            address: payload.address,
+            gstin: payload.gstin,
+            email: formData.email.trim() || null,
+            password: formData.password || null,
+            cf_state_id: formData.cf_state_id || null
+          })
+        })
 
-        if (insertError) {
-          console.error('Error creating customer:', insertError)
-          // Check for GSTIN constraint error
-          if (insertError.message.includes('gstin') || insertError.code === '23514') {
+        const result = await res.json()
+
+        if (!res.ok || result.error) {
+          const message = result.error || 'Unknown error'
+          console.error('Error creating customer:', message)
+          if (message.toLowerCase().includes('gst')) {
             setGstinError('Invalid GST number. Please check and try again.')
           } else {
-            setError(`Failed to create customer: ${insertError.message}`)
+            setError(`Failed to create customer: ${message}`)
           }
           return
         }
@@ -478,53 +557,32 @@ export default function CustomersPage() {
         // Ignore invoices check errors - table may not exist
       }
 
-      // Attempt the delete with .select() to get the deleted row back
-      // This forces Supabase to return an error if RLS blocks the delete
-      const { data: deletedData, error: deleteError } = await supabase
-        .from('customers')
-        .delete()
-        .eq('id', customerId)
-        .select('id')
+      // Use the API route for cascading deletion (handles hierarchy and auth user cleanup)
+      const response = await fetch(`/api/admin/customers/${customerId}`, {
+        method: 'DELETE',
+      })
+      const result = await response.json()
 
-      if (deleteError) {
-        console.error('Error deleting customer:', deleteError)
+      if (!response.ok) {
+        const errorMsg = result.error || 'Failed to delete customer'
+        console.error('Error deleting customer:', errorMsg)
 
-        // Check for foreign key constraint errors
-        if (deleteError.message.includes('foreign key') || deleteError.message.includes('violates') || deleteError.code === '23503') {
-          setError('Cannot delete this customer because they are referenced in other records. Please remove those references first.')
-        } else if (deleteError.message.includes('permission') || deleteError.message.includes('policy')) {
-          setError('Database permission denied. RLS policies may be blocking this delete. Please check database permissions.')
+        if (errorMsg.toLowerCase().includes('foreign key') || errorMsg.toLowerCase().includes('referenced') || errorMsg.toLowerCase().includes('dependent')) {
+          setError('Cannot delete this customer because they are referenced in other records (e.g., invoices, orders, or child hierarchy). Please remove those references first.')
         } else {
-          setError(`Failed to delete customer: ${deleteError.message}`)
+          setError(errorMsg)
         }
         setDeleteConfirmId(null)
         return
       }
 
-      // Check if delete returned the deleted row (meaning it worked)
-      if (!deletedData || deletedData.length === 0) {
-        // No row was deleted - likely RLS blocked it silently
-        console.error('Delete returned no data - RLS may have blocked the operation')
-
-        // Verify by checking if customer still exists
-        const { data: verifyData } = await supabase
-          .from('customers')
-          .select('id')
-          .eq('id', customerId)
-          .maybeSingle()
-
-        if (verifyData) {
-          setError('Unable to delete this customer. This is likely due to database Row Level Security (RLS) policies. Please ensure your database user has DELETE permissions on the customers table, or disable RLS for superadmin operations.')
-          setDeleteConfirmId(null)
-          await fetchCustomers()
-          return
-        }
-      }
-
-      // Delete was successful
+      // Success
       setSuccess('Customer deleted successfully')
       setDeleteConfirmId(null)
-      await fetchCustomers()
+      await fetchCustomers() // Refresh list
+      return
+
+
     } catch (err: any) {
       console.error('Error in handleDelete:', err)
       setError(err.message || 'Failed to delete customer')
@@ -819,6 +877,54 @@ export default function CustomersPage() {
                     )}
                     <p className="text-xs text-gray-400">Optional. Enter valid 15-character GSTIN.</p>
                   </div>
+
+                  {/* Login fields - only for CF/SS/DBR when creating */}
+                  {!editingCustomer && ['cf', 'ss', 'dbr'].includes(formData.customer_level) && (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium text-gray-700">Login Email *</label>
+                        <input
+                          type="email"
+                          value={formData.email}
+                          onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                          placeholder="user@example.com"
+                          className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
+                          disabled={formLoading}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium text-gray-700">Password *</label>
+                        <input
+                          type="password"
+                          value={formData.password}
+                          onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                          placeholder="Enter password"
+                          className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none"
+                          disabled={formLoading}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* State selector - for CF/SS/DBR when creating */}
+                  {!editingCustomer && ['cf', 'ss', 'dbr'].includes(formData.customer_level) && (
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700">State *</label>
+                      <select
+                        value={formData.cf_state_id}
+                        onChange={(e) => setFormData({ ...formData, cf_state_id: e.target.value })}
+                        className="w-full h-11 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm shadow-sm outline-none cursor-pointer"
+                        disabled={formLoading}
+                      >
+                        <option value="">Select state...</option>
+                        {states.map(s => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+
 
                   {editingCustomer && (
                     <div className="space-y-2">
