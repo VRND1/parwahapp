@@ -2,16 +2,16 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useRouter, useParams } from 'next/navigation'
-import { useAuth } from '@/lib/auth'
+import { useAuth, signOut } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '@/app/components/dashboard/Sidebar'
 import { Header } from '@/app/components/dashboard/Header'
-import { 
-    Package, 
-    ArrowLeft, 
-    Save, 
-    Loader2, 
-    AlertCircle, 
+import {
+    Package,
+    ArrowLeft,
+    Save,
+    Loader2,
+    AlertCircle,
     CheckCircle,
     DollarSign,
     Box,
@@ -66,7 +66,7 @@ export default function EditProductPage() {
     const { user, profile } = useAuth()
     const router = useRouter()
     const params = useParams()
-    const productId = params?.id as string
+    const productId = params?.productId as string
 
     const [isSidebarOpen, setIsSidebarOpen] = useState(false)
     const [loading, setLoading] = useState(true)
@@ -77,11 +77,11 @@ export default function EditProductPage() {
     const [product, setProduct] = useState<Product | null>(null)
     const [categories, setCategories] = useState<Category[]>([])
     const [uoms, setUoms] = useState<UOM[]>([])
-    
+
     // Editable State
     const [mrp, setMrp] = useState<string>('')
     const [basePrice, setBasePrice] = useState<string>('')
-    
+
     // Level prices
     const [levelPrices, setLevelPrices] = useState<Record<string, string>>({
         cf: '',
@@ -110,24 +110,24 @@ export default function EditProductPage() {
         setLoading(true)
         try {
             // 1. Fetch Product
-            const { data: prodData, error: prodError } = await supabase
+            const { data: prodData, error: prodError } = await supabase!
                 .from('products')
                 .select('*')
                 .eq('id', productId)
                 .single()
-            
+
             if (prodError) throw prodError
             setProduct(prodData)
             setMrp(prodData.mrp?.toString() || '')
 
             // 2. Fetch Categories & UOMs
-            const { data: catData } = await supabase.from('product_categories').select('*')
+            const { data: catData } = await supabase!.from('product_categories').select('*')
             setCategories(catData || [])
-            const { data: uomData } = await supabase.from('uoms').select('*')
+            const { data: uomData } = await supabase!.from('uoms').select('*')
             setUoms(uomData || [])
 
             // 3. Fetch Conversions
-            const { data: convData } = await supabase
+            const { data: convData } = await supabase!
                 .from('product_uom_conversions')
                 .select('*')
                 .eq('product_id', productId)
@@ -137,35 +137,35 @@ export default function EditProductPage() {
             // First get the Universal Price List (usually active one or with 'Universal' in name)
             // Or use the one linked to orders by default.
             // Let's search for "Universal Price List - 8%" as a default or just any active list.
-            const { data: plData } = await supabase
+            const { data: plData } = await supabase!
                 .from('price_lists')
                 .select('id')
                 .ilike('name', '%Universal%')
                 .eq('is_active', true)
                 .limit(1)
-            
+
             if (plData && plData.length > 0) {
                 const plId = plData[0].id
                 setPriceListId(plId)
 
                 // Get Item Pricing
-                const { data: pliData } = await supabase
+                const { data: pliData } = await supabase!
                     .from('price_list_items')
                     .select('*')
                     .eq('price_list_id', plId)
                     .eq('product_id', productId)
                     .single()
-                
+
                 if (pliData) {
                     setPriceListItemId(pliData.id)
                     setBasePrice(pliData.base_price?.toString() || '')
 
                     // Get Levels
-                    const { data: levelsData } = await supabase
+                    const { data: levelsData } = await supabase!
                         .from('price_list_item_levels')
                         .select('*')
                         .eq('price_list_item_id', pliData.id)
-                    
+
                     if (levelsData) {
                         const newLevels = { ...levelPrices }
                         levelsData.forEach((l: PriceLevel) => {
@@ -194,20 +194,20 @@ export default function EditProductPage() {
         try {
             // 1. Update Product Basic Info (MRP, Name, etc.)
             // We only expose MRP here for simplicity, but could add others.
-            const { error: prodUpdateError } = await supabase
+            const { error: prodUpdateError } = await supabase!
                 .from('products')
-                .update({ 
+                .update({
                     mrp: parseFloat(mrp) || 0,
                     // Add other fields if editable
                 })
                 .eq('id', product.id)
-            
+
             if (prodUpdateError) throw prodUpdateError
 
             // 2. Update Pricing
             if (priceListItemId) {
                 // Update Base Price
-                await supabase
+                await supabase!
                     .from('price_list_items')
                     .update({ base_price: parseFloat(basePrice) || 0 })
                     .eq('id', priceListItemId)
@@ -217,13 +217,13 @@ export default function EditProductPage() {
                 // But there is no unique constraint on (item_id, level) in schema explicit check?
                 // Actually usually there is. Let's try to upsert by finding ID first or assume logic.
                 // Since we fetched them, we know if they exist.
-                
+
                 const levelsToUpdate = ['cf', 'ss', 'dbr', 'retailer']
                 for (const level of levelsToUpdate) {
                     const price = parseFloat(levelPrices[level]) || 0
-                    
+
                     // Check if exists
-                    const { data: existing } = await supabase
+                    const { data: existing } = await supabase!
                         .from('price_list_item_levels')
                         .select('id')
                         .eq('price_list_item_id', priceListItemId)
@@ -231,12 +231,12 @@ export default function EditProductPage() {
                         .single()
 
                     if (existing) {
-                        await supabase
+                        await supabase!
                             .from('price_list_item_levels')
                             .update({ landed_price: price })
                             .eq('id', existing.id)
                     } else {
-                        await supabase
+                        await supabase!
                             .from('price_list_item_levels')
                             .insert({
                                 price_list_item_id: priceListItemId,
@@ -251,9 +251,9 @@ export default function EditProductPage() {
             // For now, we just save the ones we have in state if user edited them.
             // (Code for editing conversions not fully shown in UI yet, but placeholder logic)
             for (const conv of conversions) {
-                 await supabase
+                await supabase!
                     .from('product_uom_conversions')
-                    .update({ 
+                    .update({
                         conversion_factor: conv.conversion_factor,
                         multiplier: conv.conversion_factor // Sync both for safety
                     })
@@ -279,11 +279,11 @@ export default function EditProductPage() {
     return (
         <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
-            
+
             <div className="sidebar-offset transition-all duration-300">
-                <Header userEmail={user.email} onMenuClick={() => setIsSidebarOpen(true)} />
-                
-                <main className="p-4 md:p-8 max-w-5xl mx-auto">
+                <Header userEmail={user.email} onSignOut={async () => { await signOut(); router.push('/login') }} onMenuClick={() => setIsSidebarOpen(true)} />
+
+                <main className="p-4 md:p-8 w-full">
                     {/* Header */}
                     <div className="flex items-center gap-4 mb-6">
                         <button
@@ -311,11 +311,10 @@ export default function EditProductPage() {
                     ) : (
                         <div className="space-y-6">
                             {message && (
-                                <div className={`p-4 rounded-xl flex items-center gap-3 ${
-                                    message.type === 'success' 
-                                        ? 'bg-green-50 text-green-700 border border-green-200' 
-                                        : 'bg-red-50 text-red-700 border border-red-200'
-                                }`}>
+                                <div className={`p-4 rounded-xl flex items-center gap-3 ${message.type === 'success'
+                                    ? 'bg-green-50 text-green-700 border border-green-200'
+                                    : 'bg-red-50 text-red-700 border border-red-200'
+                                    }`}>
                                     {message.type === 'success' ? <CheckCircle size={20} /> : <AlertCircle size={20} />}
                                     {message.text}
                                 </div>
@@ -379,7 +378,7 @@ export default function EditProductPage() {
                                     <DollarSign size={20} className="text-green-600" />
                                     Pricing Configuration
                                 </h2>
-                                
+
                                 <div className="mb-6">
                                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Base Price (Universal)</label>
                                     <div className="relative max-w-sm">

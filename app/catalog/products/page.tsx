@@ -1,24 +1,26 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { useAuth } from '@/lib/auth'
+import { useAuth, signOut } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '@/app/components/dashboard/Sidebar'
 import { Header } from '@/app/components/dashboard/Header'
-import { 
-    Package, 
-    Plus, 
-    Search, 
-    Loader2, 
-    Edit2, 
+import {
+    Package,
+    Plus,
+    Search,
+    Loader2,
+    Edit2,
     Filter,
     X,
     CheckCircle,
     AlertCircle,
     Box,
-    Trash2
+    Trash2,
+    ChevronDown,
+    ChevronUp
 } from 'lucide-react'
 
 // ─── Interfaces ────────────────────────────────────────────────────────────
@@ -56,26 +58,30 @@ export default function ManageProductsPage() {
     const { user, profile } = useAuth()
     const router = useRouter()
     const [isSidebarOpen, setIsSidebarOpen] = useState(false)
-    
+
     // List Data
     const [products, setProducts] = useState<Product[]>([])
     const [loading, setLoading] = useState(true)
     const [searchQuery, setSearchQuery] = useState('')
-    
-    // Pagination (simple)
-    const [page, setPage] = useState(1)
-    const PAGE_SIZE = 20
 
-    // ─── Create Modal State ──────────────────────────────────────────────── 
+    // Grouping
+    const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
+
+    // Dialogs
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [creating, setCreating] = useState(false)
     const [createError, setCreateError] = useState<string | null>(null)
     const [createSuccess, setCreateSuccess] = useState<string | null>(null)
 
+    // Delete Dialog
+    const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
+    const [productToDelete, setProductToDelete] = useState<Product | null>(null)
+    const [isDeleting, setIsDeleting] = useState(false)
+
     // Form Dropdowns
     const [categories, setCategories] = useState<Category[]>([])
     const [uoms, setUoms] = useState<UOM[]>([])
-    
+
     // Form Fields
     const [formCategoryId, setFormCategoryId] = useState('')
     const [formSku, setFormSku] = useState('')
@@ -84,7 +90,7 @@ export default function ManageProductsPage() {
     const [formBasePrice, setFormBasePrice] = useState('')
     const [formGst, setFormGst] = useState('5')
     const [formBaseUomId, setFormBaseUomId] = useState('')
-    
+
     // Level prices
     const [levelPrices, setLevelPrices] = useState<Record<string, string>>({
         cf: '',
@@ -92,7 +98,7 @@ export default function ManageProductsPage() {
         dbr: '',
         retailer: ''
     })
-    
+
     // Conversion Rows
     const [conversionRows, setConversionRows] = useState<ConversionRow[]>([])
 
@@ -101,22 +107,29 @@ export default function ManageProductsPage() {
             fetchProducts()
             fetchDropdowns()
         }
-    }, [user, page])
+    }, [user])
 
     const fetchProducts = async () => {
         setLoading(true)
         try {
-            const { data, error } = await supabase
+            const { data, error } = await supabase!
                 .from('products')
                 .select(`
                     *,
                     category:category_id (name)
                 `)
                 .order('created_at', { ascending: false })
-                .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1)
-            
+
             if (error) throw error
             setProducts(data || [])
+
+            // Expand all categories by default
+            if (data) {
+                const uniqueCats = new Set(data.map(p => p.category_id).filter(Boolean))
+                const expanded: Record<string, boolean> = {}
+                uniqueCats.forEach(id => { expanded[id] = true })
+                setExpandedCategories(expanded)
+            }
         } catch (error) {
             console.error('Error fetching products:', error)
         } finally {
@@ -125,10 +138,10 @@ export default function ManageProductsPage() {
     }
 
     const fetchDropdowns = async () => {
-        const { data: catData } = await supabase.from('product_categories').select('id, name').order('name')
+        const { data: catData } = await supabase!.from('product_categories').select('id, name').order('name')
         setCategories(catData || [])
-        
-        const { data: uomData } = await supabase.from('uoms').select('id, code, name').order('code')
+
+        const { data: uomData } = await supabase!.from('uoms').select('id, code, name').order('code')
         setUoms(uomData || [])
     }
 
@@ -145,7 +158,7 @@ export default function ManageProductsPage() {
     }
 
     const updateConversionRow = (tempId: string, field: keyof ConversionRow, value: string) => {
-        setConversionRows(conversionRows.map(r => 
+        setConversionRows(conversionRows.map(r =>
             r.tempId === tempId ? { ...r, [field]: value } : r
         ))
     }
@@ -157,7 +170,7 @@ export default function ManageProductsPage() {
             setCreateError('Please fill in all required fields (Category, SKU, Name, Base UOM)')
             return
         }
-        
+
         // Validate Conversion Rows
         for (const row of conversionRows) {
             if (!row.fromUomId || !row.toUomId || !row.multiplier) {
@@ -169,13 +182,13 @@ export default function ManageProductsPage() {
                 return
             }
         }
-        
+
         setCreating(true)
         setCreateError(null)
 
         try {
             // Step A: Insert Product
-            const { data: prodData, error: prodError } = await supabase
+            const { data: prodData, error: prodError } = await supabase!
                 .from('products')
                 .insert({
                     category_id: formCategoryId,
@@ -193,14 +206,14 @@ export default function ManageProductsPage() {
             const newProduct = prodData
 
             // Step B: Set Price List Item (Universal)
-            const { data: plData } = await supabase.from('price_lists').select('id').ilike('name', '%Universal%').limit(1)
-            
+            const { data: plData } = await supabase!.from('price_lists').select('id').ilike('name', '%Universal%').limit(1)
+
             if (plData && plData.length > 0) {
                 const plId = plData[0].id
                 const basePrice = parseFloat(formBasePrice) || 0
-                
+
                 if (basePrice > 0) {
-                    const { data: pliData, error: pliError } = await supabase.from('price_list_items').insert({
+                    const { data: pliData, error: pliError } = await supabase!.from('price_list_items').insert({
                         price_list_id: plId,
                         product_id: newProduct.id,
                         price_uom_id: formBaseUomId,
@@ -208,7 +221,7 @@ export default function ManageProductsPage() {
                     }).select().single()
 
                     if (pliError) {
-                         console.error('Error creating price list item:', pliError)
+                        console.error('Error creating price list item:', pliError)
                     } else if (pliData) {
                         // Step B.2: Set Customer Level Prices
                         const levelsToInsert = []
@@ -217,14 +230,14 @@ export default function ManageProductsPage() {
                             if (price > 0) {
                                 levelsToInsert.push({
                                     price_list_item_id: pliData.id,
-                                    customer_level: level, 
+                                    customer_level: level,
                                     landed_price: price
                                 })
                             }
                         }
 
                         if (levelsToInsert.length > 0) {
-                            await supabase.from('price_list_item_levels').insert(levelsToInsert)
+                            await supabase!.from('price_list_item_levels').insert(levelsToInsert)
                         }
                     }
                 }
@@ -234,16 +247,16 @@ export default function ManageProductsPage() {
             if (conversionRows.length > 0) {
                 const conversionsToInsert = conversionRows.map(row => ({
                     product_id: newProduct.id,
-                    from_uom_id: row.fromUomId, 
-                    to_uom_id: row.toUomId,   
+                    from_uom_id: row.fromUomId,
+                    to_uom_id: row.toUomId,
                     multiplier: parseFloat(row.multiplier),
                     conversion_factor: parseFloat(row.multiplier)
                 }))
-                
-                const { error: convError } = await supabase
+
+                const { error: convError } = await supabase!
                     .from('product_uom_conversions')
                     .insert(conversionsToInsert)
-                
+
                 if (convError) {
                     console.error('Error inserting conversions:', convError)
                     // We don't stop success here, but log it. Product is created.
@@ -253,7 +266,7 @@ export default function ManageProductsPage() {
             // Success
             setCreateSuccess(`Product "${newProduct.product_name}" created!`)
             fetchProducts()
-            
+
             // Reset Form (delayed)
             setTimeout(() => {
                 closeCreateModal()
@@ -278,11 +291,11 @@ export default function ManageProductsPage() {
         setFormGst('5')
         setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
         setConversionRows([])
-        
+
         // Auto-select PCS if available
         const pcs = uoms.find(u => u.code === 'PCS')
         if (pcs) setFormBaseUomId(pcs.id)
-            
+
         setIsCreateModalOpen(true)
     }
 
@@ -290,21 +303,75 @@ export default function ManageProductsPage() {
         setIsCreateModalOpen(false)
     }
 
-    const filteredProducts = products.filter(p => 
+    // ─── Delete Logic ──────────────────────────────────────────────────────
+    const openDeleteModal = (product: Product) => {
+        setProductToDelete(product)
+        setIsDeleteModalOpen(true)
+    }
+
+    const closeDeleteModal = () => {
+        setIsDeleteModalOpen(false)
+        setProductToDelete(null)
+    }
+
+    const handleDeleteProduct = async () => {
+        if (!productToDelete) return
+
+        setIsDeleting(true)
+        try {
+            const { error } = await supabase!
+                .from('products')
+                .delete()
+                .eq('id', productToDelete.id)
+
+            if (error) throw error
+
+            // Success
+            setProducts(products.filter(p => p.id !== productToDelete.id))
+            closeDeleteModal()
+        } catch (error: any) {
+            console.error('Error deleting product:', error)
+            alert('Failed to delete product: ' + error.message)
+        } finally {
+            setIsDeleting(false)
+        }
+    }
+
+    const filteredProducts = products.filter(p =>
         p.product_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         p.sku.toLowerCase().includes(searchQuery.toLowerCase())
     )
+
+    const groupedProducts = useMemo(() => {
+        const groups: Record<string, Product[]> = {}
+        const others: Product[] = []
+
+        filteredProducts.forEach(p => {
+            if (p.category_id) {
+                if (!groups[p.category_id]) groups[p.category_id] = []
+                groups[p.category_id].push(p)
+            } else {
+                others.push(p)
+            }
+        })
+
+        return { groups, others }
+    }, [filteredProducts])
+
+    const toggleCategory = (catId: string) => {
+        setExpandedCategories(prev => ({ ...prev, [catId]: !prev[catId] }))
+    }
 
     if (!user) return null
 
     return (
         <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
-            
+
             <div className="sidebar-offset transition-all duration-300">
-                <Header userEmail={user.email} onMenuClick={() => setIsSidebarOpen(true)} />
-                
-                <main className="p-4 md:p-8 max-w-7xl mx-auto">
+                <Header userEmail={user.email} onSignOut={async () => { await signOut(); router.push('/login') }} onMenuClick={() => setIsSidebarOpen(true)} />
+
+                <main className="p-4 md:p-8 w-full">
                     {/* Page Header */}
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                         <div>
@@ -326,9 +393,10 @@ export default function ManageProductsPage() {
                     </div>
 
                     {/* Search & List */}
-                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                        <div className="p-4 border-b border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row gap-4">
-                            <div className="relative flex-1 max-w-md">
+                    <div className="space-y-6">
+                        {/* Search Bar - Extracted to standalone card */}
+                        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-4">
+                            <div className="relative max-w-md">
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                                 <input
                                     type="text"
@@ -341,90 +409,162 @@ export default function ManageProductsPage() {
                         </div>
 
                         {loading ? (
-                            <div className="p-12 text-center text-gray-500">
+                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center text-gray-500">
                                 <Loader2 className="animate-spin mx-auto mb-2" />
                                 Loading products...
                             </div>
                         ) : filteredProducts.length === 0 ? (
-                            <div className="p-12 text-center text-gray-500">
+                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center text-gray-500">
                                 No products found.
                             </div>
                         ) : (
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-sm">
-                                    <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
-                                        <tr>
-                                            <th className="px-6 py-3">SKU</th>
-                                            <th className="px-6 py-3">Product Name</th>
-                                            <th className="px-6 py-3">Category</th>
-                                            <th className="px-6 py-3 text-right">MRP</th>
-                                            <th className="px-6 py-3 text-center">GST %</th>
-                                            <th className="px-6 py-3 text-center">Status</th>
-                                            <th className="px-6 py-3 text-right">Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
-                                        {filteredProducts.map((product) => (
-                                            <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
-                                                <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
-                                                    {product.sku}
-                                                </td>
-                                                <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
-                                                    {product.product_name}
-                                                </td>
-                                                <td className="px-6 py-4 text-gray-600 dark:text-gray-400">
-                                                    {product.category?.name || '—'}
-                                                </td>
-                                                <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
-                                                    ₹{product.mrp?.toFixed(2) || '0.00'}
-                                                </td>
-                                                <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
-                                                    {product.gst_percent}%
-                                                </td>
-                                                <td className="px-6 py-4 text-center">
-                                                    <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-                                                        product.is_active 
-                                                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' 
-                                                            : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                                                    }`}>
-                                                        {product.is_active ? 'Active' : 'Inactive'}
+                            <div className="space-y-4">
+                                {/* Grouped Categories */}
+                                {Object.entries(groupedProducts.groups).map(([catId, items]) => {
+                                    const categoryName = items[0]?.category?.name || 'Unknown Category'
+                                    const isExpanded = expandedCategories[catId] !== false // Default to true
+
+                                    return (
+                                        <div key={catId} className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                                            <button
+                                                onClick={() => toggleCategory(catId)}
+                                                className="w-full px-6 py-4 flex items-center justify-between bg-gray-50 dark:bg-slate-700/30 hover:bg-gray-100 dark:hover:bg-slate-700/50 transition-colors"
+                                            >
+                                                <div className="flex items-center gap-3">
+                                                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                                                        {categoryName}
+                                                    </h3>
+                                                    <span className="bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 px-2.5 py-0.5 text-sm font-medium rounded-full">
+                                                        {items.length} items
                                                     </span>
-                                                </td>
-                                                <td className="px-6 py-4 text-right">
-                                                    <Link
-                                                        href={`/catalog/products/${product.id}`}
-                                                        className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
-                                                        title="Edit Product"
-                                                    >
-                                                        <Edit2 size={18} />
-                                                    </Link>
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                                                </div>
+                                                {isExpanded ? <ChevronUp size={20} className="text-gray-400" /> : <ChevronDown size={20} className="text-gray-400" />}
+                                            </button>
+
+                                            {isExpanded && (
+                                                <div className="overflow-x-auto">
+                                                    <table className="w-full text-left text-sm">
+                                                        <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
+                                                            <tr>
+                                                                <th className="px-6 py-3">SKU</th>
+                                                                <th className="px-6 py-3">Product Name</th>
+                                                                <th className="px-6 py-3 text-right">MRP</th>
+                                                                <th className="px-6 py-3 text-center">GST %</th>
+                                                                <th className="px-6 py-3 text-center">Status</th>
+                                                                <th className="px-6 py-3 text-right">Actions</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
+                                                            {items.map((product) => (
+                                                                <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
+                                                                    <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
+                                                                        {product.sku}
+                                                                    </td>
+                                                                    <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
+                                                                        {product.product_name}
+                                                                    </td>
+                                                                    <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
+                                                                        ₹{product.mrp?.toFixed(2) || '0.00'}
+                                                                    </td>
+                                                                    <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
+                                                                        {product.gst_percent}%
+                                                                    </td>
+                                                                    <td className="px-6 py-4 text-center">
+                                                                        <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
+                                                                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
+                                                                            : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                                                                            }`}>
+                                                                            {product.is_active ? 'Active' : 'Inactive'}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-6 py-4 text-right">
+                                                                        <Link
+                                                                            href={`/catalog/products/${product.id}`}
+                                                                            className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                                                                            title="Edit Product"
+                                                                        >
+                                                                            <Edit2 size={18} />
+                                                                        </Link>
+                                                                        <button
+                                                                            onClick={() => openDeleteModal(product)}
+                                                                            className="inline-flex items-center justify-center p-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors ml-2"
+                                                                            title="Delete Product"
+                                                                        >
+                                                                            <Trash2 size={18} />
+                                                                        </button>
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )
+                                })}
+
+                                {/* Other/Uncategorized Items */}
+                                {groupedProducts.others.length > 0 && (
+                                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                                        <div className="px-6 py-4 flex items-center gap-3 bg-gray-100 dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700">
+                                            <h3 className="text-lg font-semibold text-gray-500">Uncategorized</h3>
+                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-600 dark:text-gray-300 px-2.5 py-0.5 text-sm font-medium rounded-full">
+                                                {groupedProducts.others.length} items
+                                            </span>
+                                        </div>
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left text-sm">
+                                                <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
+                                                    <tr>
+                                                        <th className="px-6 py-3">SKU</th>
+                                                        <th className="px-6 py-3">Product Name</th>
+                                                        <th className="px-6 py-3 text-right">MRP</th>
+                                                        <th className="px-6 py-3 text-center">GST %</th>
+                                                        <th className="px-6 py-3 text-center">Status</th>
+                                                        <th className="px-6 py-3 text-right">Actions</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
+                                                    {groupedProducts.others.map((product) => (
+                                                        <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
+                                                            <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
+                                                                {product.sku}
+                                                            </td>
+                                                            <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
+                                                                {product.product_name}
+                                                            </td>
+                                                            <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
+                                                                ₹{product.mrp?.toFixed(2) || '0.00'}
+                                                            </td>
+                                                            <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
+                                                                {product.gst_percent}%
+                                                            </td>
+                                                            <td className="px-6 py-4 text-center">
+                                                                <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
+                                                                    ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
+                                                                    : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                                                                    }`}>
+                                                                    {product.is_active ? 'Active' : 'Inactive'}
+                                                                </span>
+                                                            </td>
+                                                            <td className="px-6 py-4 text-right">
+                                                                <Link
+                                                                    href={`/catalog/products/${product.id}`}
+                                                                    className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                                                                    title="Edit Product"
+                                                                >
+                                                                    <Edit2 size={18} />
+                                                                </Link>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         )}
-                        
-                        <div className="p-4 border-t border-gray-200 dark:border-slate-700 flex justify-between items-center text-sm text-gray-500">
-                            <span>Showing {filteredProducts.length} items</span>
-                            <div className="flex gap-2">
-                                <button 
-                                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                                    disabled={page === 1}
-                                    className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50"
-                                >
-                                    Previous
-                                </button>
-                                <button 
-                                    onClick={() => setPage(p => p + 1)}
-                                    disabled={products.length < PAGE_SIZE}
-                                    className="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50"
-                                >
-                                    Next
-                                </button>
-                            </div>
-                        </div>
                     </div>
                 </main>
             </div>
@@ -546,7 +686,7 @@ export default function ManageProductsPage() {
                                     {/* Section 2: Pricing */}
                                     <div>
                                         <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Pricing Configuration</h3>
-                                        
+
                                         {/* Base & MRP */}
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                                             <div>
@@ -618,7 +758,7 @@ export default function ManageProductsPage() {
                                                 + Add Row
                                             </button>
                                         </div>
-                                        
+
                                         <div className="overflow-x-auto">
                                             {conversionRows.length === 0 ? (
                                                 <div className="text-center py-6 text-gray-500 text-sm bg-white dark:bg-slate-900/50 rounded-lg border border-dashed border-gray-300 dark:border-slate-700">
@@ -721,6 +861,44 @@ export default function ManageProductsPage() {
                                 </button>
                             </div>
                         )}
+                    </div>
+                </div>
+            )}
+            {/* ─── Delete Confirmation Modal ─────────────────────────────────── */}
+            {isDeleteModalOpen && productToDelete && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md animate-in zoom-in-95 duration-200 overflow-hidden">
+                        <div className="p-6 text-center">
+                            <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                                <AlertCircle size={32} />
+                            </div>
+                            <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+                                Delete Product?
+                            </h2>
+                            <p className="text-gray-500 dark:text-gray-400 mb-6">
+                                Are you sure you want to delete <span className="font-semibold text-gray-900 dark:text-white">"{productToDelete.product_name}"</span>?
+                                <br />
+                                This action cannot be undone.
+                            </p>
+
+                            <div className="flex items-center justify-center gap-3">
+                                <button
+                                    onClick={closeDeleteModal}
+                                    disabled={isDeleting}
+                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={handleDeleteProduct}
+                                    disabled={isDeleting}
+                                    className="px-6 py-2.5 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg flex items-center gap-2 shadow-lg shadow-red-600/20 transition-all"
+                                >
+                                    {isDeleting ? <Loader2 className="animate-spin" size={18} /> : <Trash2 size={18} />}
+                                    Delete Product
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             )}

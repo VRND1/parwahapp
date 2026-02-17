@@ -2,20 +2,20 @@
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { useAuth } from '@/lib/auth'
+import { useAuth, signOut } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '@/app/components/dashboard/Sidebar'
 import { Header } from '@/app/components/dashboard/Header'
-import { 
-    Layers, 
-    Plus, 
-    Search, 
-    Loader2, 
-    Edit2, 
-    Trash2, 
-    CheckCircle, 
-    AlertCircle, 
-    X 
+import {
+    Layers,
+    Plus,
+    Search,
+    Loader2,
+    Edit2,
+    Trash2,
+    CheckCircle,
+    AlertCircle,
+    X
 } from 'lucide-react'
 
 interface Category {
@@ -29,12 +29,12 @@ export default function ManageCategoriesPage() {
     const { user, profile } = useAuth()
     const router = useRouter()
     const [isSidebarOpen, setIsSidebarOpen] = useState(false)
-    
+
     // Data
     const [categories, setCategories] = useState<Category[]>([])
     const [loading, setLoading] = useState(true)
     const [searchQuery, setSearchQuery] = useState('')
-    
+
     // Edit/Add Modal
     const [isModalOpen, setIsModalOpen] = useState(false)
     const [editingCategory, setEditingCategory] = useState<Category | null>(null)
@@ -53,7 +53,7 @@ export default function ManageCategoriesPage() {
                 .from('product_categories')
                 .select('*')
                 .order('name')
-            
+
             if (error) throw error
             setCategories(data || [])
         } catch (error) {
@@ -68,10 +68,10 @@ export default function ManageCategoriesPage() {
             setModalError('Category name is required')
             return
         }
-        
+
         setSaving(true)
         setModalError('')
-        
+
         try {
             if (editingCategory) {
                 // Update
@@ -79,14 +79,14 @@ export default function ManageCategoriesPage() {
                     .from('product_categories')
                     .update({ name: categoryName.trim() })
                     .eq('id', editingCategory.id)
-                
+
                 if (error) throw error
             } else {
                 // Create
                 const { error } = await supabase
                     .from('product_categories')
                     .insert([{ name: categoryName.trim() }])
-                
+
                 if (error) throw error
             }
 
@@ -118,7 +118,7 @@ export default function ManageCategoriesPage() {
         setModalError('')
     }
 
-    const filteredCategories = categories.filter(c => 
+    const filteredCategories = categories.filter(c =>
         c.name.toLowerCase().includes(searchQuery.toLowerCase())
     )
 
@@ -127,11 +127,11 @@ export default function ManageCategoriesPage() {
     return (
         <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
-            
+
             <div className="sidebar-offset transition-all duration-300">
-                <Header userEmail={user.email} onMenuClick={() => setIsSidebarOpen(true)} />
-                
-                <main className="p-4 md:p-8 max-w-7xl mx-auto">
+                <Header userEmail={user.email} onSignOut={async () => { await signOut(); router.push('/login') }} onMenuClick={() => setIsSidebarOpen(true)} />
+
+                <main className="p-4 md:p-8 w-full">
                     {/* Header */}
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                         <div>
@@ -188,7 +188,7 @@ export default function ManageCategoriesPage() {
                                                 <h3 className="font-medium text-gray-900 dark:text-white">{cat.name}</h3>
                                             </div>
                                         </div>
-                                        <button 
+                                        <button
                                             onClick={() => openModal(cat)}
                                             className="p-2 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors"
                                         >

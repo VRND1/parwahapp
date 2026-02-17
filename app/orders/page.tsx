@@ -64,7 +64,11 @@ import {
   Box,
   Hash,
   Pencil,
-  Edit2
+  Edit2,
+  Archive,
+  AlertTriangle,
+  Undo2,
+  Loader2
 } from 'lucide-react'
 
 // Global error handler to catch and suppress extension-related errors
@@ -294,6 +298,16 @@ export default function OrdersPage() {
   // Customer search filter for orders list
   const [orderCustomerSearchFilter, setOrderCustomerSearchFilter] = useState('')
 
+  // ─── Recycle Bin state ────────────────────────────────────────────────
+  const [activeTab, setActiveTab] = useState<'orders' | 'recyclebin'>('orders')
+  const [deletedOrders, setDeletedOrders] = useState<any[]>([])         // soft-deleted orders
+  const [loadingDeletedOrders, setLoadingDeletedOrders] = useState(false)
+  const [deletedOrderSearchFilter, setDeletedOrderSearchFilter] = useState('')
+  const [restoringOrder, setRestoringOrder] = useState<Record<string, boolean>>({})     // order_id -> loading
+  const [showPermanentDeleteModal, setShowPermanentDeleteModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
+  const [permanentDeleteLoading, setPermanentDeleteLoading] = useState<Record<string, boolean>>({})    // order_id -> loading
+  const fetchedDeletedRef = useRef(false)
+  const [softDeleteConfigured, setSoftDeleteConfigured] = useState<boolean | null>(null) // null = unknown, true = column exists, false = missing
 
   // Subcategory selection for product filtering (index -> subcategory)
   const [selectedSubcategory, setSelectedSubcategory] = useState<Record<number, string>>({})
@@ -490,11 +504,35 @@ export default function OrdersPage() {
         await fetchProductCatalog()
       }
 
-      // Fetch orders with order_items
-      const { data: ordersData, error: ordersError } = await supabase
+      // Fetch orders with order_items (exclude soft-deleted)
+      // First try with deleted_at filter; if column doesn't exist yet, fall back
+      let ordersData: any[] | null = null
+      let ordersError: any = null
+
+      const result = await supabase
         .from('orders')
         .select('*, order_items(*)')
+        .is('deleted_at', null)
         .order('created_at', { ascending: false })
+
+      ordersData = result.data
+      ordersError = result.error
+
+      // If deleted_at column doesn't exist (code 42703), retry without the filter
+      if (ordersError && (ordersError.code === '42703' || ordersError.message?.includes('deleted_at'))) {
+        console.warn('[Orders] deleted_at column not found, fetching all orders without soft-delete filter')
+        if (mountedRef.current) setSoftDeleteConfigured(false)
+        const fallback = await supabase
+          .from('orders')
+          .select('*, order_items(*)')
+          .order('created_at', { ascending: false })
+
+        ordersData = fallback.data
+        ordersError = fallback.error
+      } else if (!ordersError) {
+        // Column exists and query succeeded
+        if (mountedRef.current) setSoftDeleteConfigured(true)
+      }
 
       if (ordersError) {
         console.error('Error fetching orders:', ordersError)
@@ -1069,6 +1107,16 @@ export default function OrdersPage() {
         itemsError = err
         break
       }
+
+      // FIX PRICE: Correct the price if backend failed to apply UOM conversion
+      if (!itemsError && product) {
+        await fixOrderItemPrice(
+          orderId,
+          product.id,
+          product.product_name,
+          item.order_uom
+        )
+      }
     }
 
     if (itemsError) {
@@ -1349,6 +1397,22 @@ export default function OrdersPage() {
 
       // Targeted refetch: reload this order's items + total_amount from DB
       await refetchSingleOrder(orderId)
+
+      // FIX PRICE: Correct the price if backend failed to apply UOM conversion
+      if (mountedRef.current && itemData.product_id) {
+        // itemData.product_id is holding SKU in this context (see line 1195)
+        const productSku = itemData.product_id
+        const catalogProduct = products.find(p => p.sku === productSku)
+        if (catalogProduct) {
+          await fixOrderItemPrice(
+            orderId,
+            catalogProduct.id,
+            catalogProduct.product_name,
+            itemData.order_uom
+          )
+        }
+      }
+
     } catch (err: any) {
       console.error('Error adding order item:', err)
       if (mountedRef.current) {
@@ -1384,6 +1448,93 @@ export default function OrdersPage() {
       if (mountedRef.current) {
         setAddingItem(prev => ({ ...prev, [orderId]: false }))
       }
+    }
+  }
+
+  /**
+   * Helper to verify and fix order item price if backend RPC failed to apply UOM conversion.
+   * This handles cases where 1 CARTON = 100 PCS, but price comes as 1 PCS price.
+   */
+  const fixOrderItemPrice = async (orderId: string, productId: string, productName: string, uomCode: string) => {
+    if (!supabase) return
+
+    try {
+      // 1. Get conversion factor
+      const factor = await getChainedConversionToPcs(productId, uomCode);
+
+      // If check for factor 1 is skipped, we might fix base price errors too.
+      // But let's keep it robust. If factor is 0 or null, default to 1 for safety.
+      const safeFactor = factor || 1;
+
+
+      // 2. Fetch Order Data to get Price List & Level
+      const { data: order } = await supabase
+        .from('orders')
+        .select('price_list_id, customer_level_snapshot')
+        .eq('id', orderId)
+        .single();
+
+      if (!order || !order.price_list_id) return;
+
+      // 3. Fetch Base Price for Product + Price List
+      const { data: pli } = await supabase
+        .from('price_list_items')
+        .select('id, base_price')
+        .eq('price_list_id', order.price_list_id)
+        .eq('product_id', productId)
+        .maybeSingle();
+
+      if (!pli) return;
+
+      // 4. Calculate Expected Unit Price (with Level override)
+      let finalBasePrice = pli.base_price || 0;
+
+      if (order.customer_level_snapshot) {
+        const { data: levelPrice } = await supabase
+          .from('price_list_item_levels')
+          .select('landed_price')
+          .eq('price_list_item_id', pli.id)
+          .eq('customer_level', order.customer_level_snapshot.toLowerCase()) // ensure lowercase match
+          .maybeSingle();
+
+        if (levelPrice) {
+          finalBasePrice = levelPrice.landed_price;
+        }
+      }
+
+      const expectedUnitPrice = finalBasePrice * safeFactor;
+
+      // 5. Check actual inserted item price
+      const { data: items } = await supabase
+        .from('order_items')
+        .select('id, unit_price, quantity')
+        .eq('order_id', orderId)
+        .ilike('product_name', productName) // Use fuzzy match on name since SKU might be missing in columns
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (items && items.length > 0) {
+        const item = items[0];
+
+        // Check for discrepancy (> 1% diff)
+        if (Math.abs(item.unit_price - expectedUnitPrice) > (expectedUnitPrice * 0.01)) {
+          console.log(`[Price Fix] Correcting price for ${productName}. found: ${item.unit_price}, expected: ${expectedUnitPrice} (Factor: ${safeFactor})`);
+
+          await supabase
+            .from('order_items')
+            .update({
+              unit_price: expectedUnitPrice,
+              total_price: expectedUnitPrice * item.quantity
+            })
+            .eq('id', item.id);
+
+          // Force a refetch to update UI
+          await refetchSingleOrder(orderId);
+        }
+      }
+
+    } catch (err) {
+      console.error('Error in fixOrderItemPrice:', err);
     }
   }
 
@@ -1507,13 +1658,180 @@ export default function OrdersPage() {
     customer.name.toLowerCase().includes(customerSearchFilter.toLowerCase())
   )
 
-  // Handle delete order (superadmin only)
-  // When an invoice has been generated, deleting the order requires:
-  // 1. Delete invoice_items (references order_items via FK)
-  // 2. Delete invoices (references order via FK)
-  // 3. Delete order_items
-  // 4. Delete payments, dispatches
-  // 5. Delete the order
+  // ─── Recycle Bin: Fetch deleted (soft-deleted) orders ──────────────────
+  const fetchDeletedOrders = useCallback(async () => {
+    if (!supabase || !user || !isSuperadmin) return
+
+    // If we already know the column doesn't exist, don't make a failing request
+    if (softDeleteConfigured === false) {
+      if (mountedRef.current) setDeletedOrders([])
+      return
+    }
+
+    setLoadingDeletedOrders(true)
+    try {
+      const { data, error: fetchErr } = await supabase
+        .from('orders')
+        .select('*')
+        .not('deleted_at', 'is', null)
+        .order('deleted_at', { ascending: false })
+
+      if (fetchErr) {
+        // If deleted_at column doesn't exist yet, mark as unconfigured
+        if (fetchErr.code === '42703' || fetchErr.message?.includes('deleted_at') || fetchErr.message?.includes('does not exist')) {
+          console.warn('[Recycle Bin] deleted_at column not found, soft-delete not configured')
+          if (mountedRef.current) {
+            setSoftDeleteConfigured(false)
+            setDeletedOrders([])
+          }
+        } else {
+          console.error('Error fetching deleted orders:', fetchErr)
+          if (mountedRef.current) setError(`Failed to fetch deleted orders: ${fetchErr.message}`)
+        }
+      } else if (mountedRef.current) {
+        setSoftDeleteConfigured(true)
+        setDeletedOrders(data || [])
+      }
+    } catch (err: any) {
+      console.error('Error in fetchDeletedOrders:', err)
+    } finally {
+      if (mountedRef.current) setLoadingDeletedOrders(false)
+    }
+  }, [supabase, user, isSuperadmin, softDeleteConfigured])
+
+  // Fetch deleted orders when switching to recycle bin tab
+  useEffect(() => {
+    if (activeTab === 'recyclebin' && isSuperadmin) {
+      fetchDeletedOrders()
+    }
+  }, [activeTab, isSuperadmin, fetchDeletedOrders])
+
+  // Filtered deleted orders by search
+  const filteredDeletedOrders = useMemo(() => {
+    if (!deletedOrderSearchFilter.trim()) return deletedOrders
+    const term = deletedOrderSearchFilter.toLowerCase().trim()
+    return deletedOrders.filter(o =>
+      (o.customer_name?.toLowerCase().includes(term)) ||
+      (o.order_number?.toLowerCase().includes(term))
+    )
+  }, [deletedOrders, deletedOrderSearchFilter])
+
+  // ─── Recycle Bin: Restore a soft-deleted order ────────────────────────
+  const handleRestoreOrder = async (orderId: string) => {
+    if (!supabase || !isSuperadmin) {
+      setError('Only superadmins can restore orders')
+      return
+    }
+
+    setRestoringOrder(prev => ({ ...prev, [orderId]: true }))
+    setError(null)
+
+    try {
+      const { error: restoreErr } = await supabase
+        .from('orders')
+        .update({ deleted_at: null })
+        .eq('id', orderId)
+
+      if (restoreErr) {
+        console.error('Error restoring order:', restoreErr)
+        if (mountedRef.current) setError(`Failed to restore order: ${restoreErr.message}`)
+        return
+      }
+
+      if (mountedRef.current) {
+        setSuccess('Order restored successfully')
+        // Remove from deleted list locally
+        setDeletedOrders(prev => prev.filter(o => o.id !== orderId))
+        // Refresh the main orders list so the restored order appears there
+        fetchOrders()
+      }
+    } catch (err: any) {
+      console.error('Error in handleRestoreOrder:', err)
+      if (mountedRef.current) setError(err.message || 'Failed to restore order')
+    } finally {
+      if (mountedRef.current) setRestoringOrder(prev => ({ ...prev, [orderId]: false }))
+    }
+  }
+
+  // ─── Recycle Bin: Permanently delete an order ─────────────────────────
+  const handlePermanentDeleteOrder = async (orderId: string) => {
+    if (!supabase || !isSuperadmin) {
+      setError('Only superadmins can permanently delete orders')
+      return
+    }
+
+    setPermanentDeleteLoading(prev => ({ ...prev, [orderId]: true }))
+    setError(null)
+
+    try {
+      // Full cascade hard-delete (same steps as the old handleDeleteOrder)
+
+      // 1. Check / delete invoices
+      const { data: orderInvoices } = await supabase
+        .from('invoices')
+        .select('id')
+        .eq('order_id', orderId)
+
+      if (orderInvoices && orderInvoices.length > 0) {
+        const invoiceIds = orderInvoices.map(inv => inv.id)
+        // Delete invoice_items
+        await supabase.from('invoice_items').delete().in('invoice_id', invoiceIds)
+        // Delete invoices
+        await supabase.from('invoices').delete().eq('order_id', orderId)
+      }
+
+      // 2. Clear invoice refs
+      await supabase
+        .from('orders')
+        .update({ invoice_id: null, invoice_status: 'pending' })
+        .eq('id', orderId)
+        .then(() => { }) // ignore errors for missing columns
+
+      // 3. Delete order_items
+      await supabase.from('order_items').delete().eq('order_id', orderId)
+
+      // 4. Delete payments
+      await supabase.from('order_payments').delete().eq('order_id', orderId).then(() => { })
+
+      // 5. Delete dispatches from order_dispatches table (ignore errors if table/rows don't exist)
+      const { error: dispatchDeleteErr } = await supabase
+        .from('order_dispatches')
+        .delete()
+        .eq('order_id', orderId)
+      if (dispatchDeleteErr) {
+        // Only log as info, not an error — table may not exist or have no rows
+        console.info('[Permanent Delete] order_dispatches cleanup:', dispatchDeleteErr.message)
+      }
+
+      // 6. Delete the order itself
+      const { error: orderDeleteError } = await supabase
+        .from('orders')
+        .delete()
+        .eq('id', orderId)
+
+      if (orderDeleteError) {
+        console.error('Error permanently deleting order:', orderDeleteError)
+        if (mountedRef.current) setError(`Failed to permanently delete order: ${orderDeleteError.message}`)
+        return
+      }
+
+      console.log(`[Recycle Bin] Order ${orderId} permanently deleted by superadmin`)
+
+      if (mountedRef.current) {
+        setSuccess('Order permanently deleted')
+        setShowPermanentDeleteModal(prev => ({ ...prev, [orderId]: false }))
+        setDeletedOrders(prev => prev.filter(o => o.id !== orderId))
+      }
+    } catch (err: any) {
+      console.error('Error in handlePermanentDeleteOrder:', err)
+      if (mountedRef.current) setError(err.message || 'Failed to permanently delete order')
+    } finally {
+      if (mountedRef.current) setPermanentDeleteLoading(prev => ({ ...prev, [orderId]: false }))
+    }
+  }
+
+  // Handle delete order — now SOFT-DELETE (moves to recycle bin)
+  // Superadmin only — sets deleted_at = NOW() instead of removing from DB
   const handleDeleteOrder = async (orderId: string, reason: string) => {
     if (!supabase || !isSuperadmin) {
       setError('Only superadmins can delete orders')
@@ -1529,146 +1847,53 @@ export default function OrdersPage() {
     setError(null)
 
     try {
-      // Step 1: Check if this order has an invoice
-      const { data: orderInvoices, error: invoiceFetchError } = await supabase
-        .from('invoices')
-        .select('id, invoice_number')
-        .eq('order_id', orderId)
+      // Soft-delete: set deleted_at timestamp and save reason
+      const now = new Date().toISOString()
+      let softDeleteError: any = null
 
-      if (invoiceFetchError && !invoiceFetchError.message.includes('does not exist')) {
-        console.warn('Warning fetching invoices:', invoiceFetchError)
-      }
-
-      // If the order has an invoice, stop and show a user-friendly message
-      // Industry best practice: Don't allow deleting orders with invoices directly
-      // User must delete the invoice first from the Reports page
-      if (orderInvoices && orderInvoices.length > 0) {
-        const invoiceNumbers = orderInvoices.map(inv => inv.invoice_number).join(', ')
-        setError(
-          `⚠️ This order has an associated invoice (${invoiceNumbers}) and cannot be deleted directly.\n\n` +
-          `To delete this order, please follow these steps:\n` +
-          `1. Go to Reports → Invoice Management\n` +
-          `2. Search for invoice "${invoiceNumbers}"\n` +
-          `3. Delete the invoice first\n` +
-          `4. Return here to delete the order\n\n` +
-          `This ensures proper accounting records are maintained.`
-        )
-        setShowDeleteOrderModal(prev => ({ ...prev, [orderId]: false }))
-        return
-      }
-
-      // Step 2: No invoice exists, proceed with normal deletion
-      // Check if invoice_id reference exists on the order (belt and suspenders check)
-      const { error: orderClearError } = await supabase
+      // Try with deletion_reason column first
+      const result1 = await supabase
         .from('orders')
-        .update({ invoice_id: null, invoice_status: 'pending' })
+        .update({ deleted_at: now, deletion_reason: reason.trim() })
         .eq('id', orderId)
 
-      if (orderClearError && !orderClearError.message.includes('does not exist') && !orderClearError.message.includes('column')) {
-        console.warn('Warning clearing invoice reference:', orderClearError)
+      softDeleteError = result1.error
+
+      // If deletion_reason column doesn't exist, retry with just deleted_at
+      if (softDeleteError && (softDeleteError.code === '42703' || softDeleteError.message?.includes('does not exist'))) {
+        console.warn('[Soft Delete] deletion_reason column not found, saving without reason')
+        const result2 = await supabase
+          .from('orders')
+          .update({ deleted_at: now })
+          .eq('id', orderId)
+
+        softDeleteError = result2.error
       }
 
-
-      // Step 3: Delete all order items associated with this order
-      const { error: itemsDeleteError } = await supabase
-        .from('order_items')
-        .delete()
-        .eq('order_id', orderId)
-
-      if (itemsDeleteError) {
-        console.error('Error deleting order items:', itemsDeleteError)
-        setError(`Failed to delete order items: ${itemsDeleteError.message}`)
+      if (softDeleteError) {
+        setError(`Failed to delete order: ${softDeleteError.message}`)
         return
       }
 
-      // Step 4: Delete any payments associated with this order
-      const { error: paymentsDeleteError } = await supabase
-        .from('order_payments')
-        .delete()
-        .eq('order_id', orderId)
-
-      // Ignore payment deletion errors (table might not exist or no payments)
-      if (paymentsDeleteError && !paymentsDeleteError.message.includes('does not exist')) {
-        console.warn('Warning deleting payments:', paymentsDeleteError)
-      }
-
-      // Step 5: Delete any dispatches associated with this order (only if table exists)
-      // Check table existence first to avoid 404 errors in console
-      try {
-        const { error: dispatchDeleteError } = await supabase
-          .from('dispatches')
-          .delete()
-          .eq('order_id', orderId)
-
-        if (dispatchDeleteError) {
-          // Only log if it's not a "table doesn't exist" type error
-          if (!dispatchDeleteError.message.includes('does not exist') &&
-            !dispatchDeleteError.message.includes('404') &&
-            dispatchDeleteError.code !== 'PGRST116') {
-            console.warn('Warning deleting dispatches:', dispatchDeleteError.message)
-          }
-        }
-      } catch (dispatchErr) {
-        // Silently ignore - table may not exist
-        console.log('[Order Delete] Dispatches table may not exist, skipping')
-      }
-
-      // Step 6: Delete any order_dispatches associated with this order (only if table exists)
-      try {
-        const { error: orderDispatchDeleteError } = await supabase
-          .from('order_dispatches')
-          .delete()
-          .eq('order_id', orderId)
-
-        if (orderDispatchDeleteError) {
-          // Only log if it's not a "table doesn't exist" type error
-          if (!orderDispatchDeleteError.message.includes('does not exist') &&
-            !orderDispatchDeleteError.message.includes('404') &&
-            orderDispatchDeleteError.code !== 'PGRST116') {
-            console.warn('Warning deleting order_dispatches:', orderDispatchDeleteError.message)
-          }
-        }
-      } catch (orderDispatchErr) {
-        // Silently ignore - table may not exist
-        console.log('[Order Delete] Order_dispatches table may not exist, skipping')
-      }
-
-      // Step 7: Finally delete the order itself
-      const { error: orderDeleteError } = await supabase
-        .from('orders')
-        .delete()
-        .eq('id', orderId)
-
-      if (orderDeleteError) {
-        console.error('Error deleting order:', orderDeleteError)
-        setError(`Failed to delete order: ${orderDeleteError.message}`)
-        return
-      }
-
-      // Verify order was actually deleted
-      const { data: verifyData } = await supabase
-        .from('orders')
-        .select('id')
-        .eq('id', orderId)
-        .maybeSingle()
-
-      if (verifyData) {
-        setError('Order could not be deleted. It may have associated records that prevent deletion.')
-        return
-      }
-
-      // Log the deletion reason (could be sent to an audit log table if needed)
-      console.log(`Order ${orderId} deleted by superadmin. Reason: ${reason}`)
+      // Log the deletion reason
+      console.log(`[Soft Delete] Order ${orderId} moved to recycle bin. Reason: ${reason}`)
 
       if (mountedRef.current) {
-        setSuccess('Order deleted successfully')
+        setSuccess('Order moved to Recycle Bin')
         setShowDeleteOrderModal(prev => ({ ...prev, [orderId]: false }))
         setDeleteOrderData(prev => ({ ...prev, [orderId]: { reason: '' } }))
       }
 
-      // Refresh orders list
+      // Refresh orders list (will exclude soft-deleted)
       await fetchOrders()
     } catch (err: any) {
+      // Suppress browser-extension errors
+      if (err?.message && (
+        err.message.includes('disconnected port') ||
+        err.message.includes('proxy.js') ||
+        err.message.includes('backendManager.js')
+      )) return
+
       console.error('Error in handleDeleteOrder:', err)
       if (mountedRef.current) {
         setError(err.message || 'Failed to delete order')
@@ -2987,1551 +3212,1602 @@ export default function OrdersPage() {
             </div>
           )}
 
-          {/* Orders List Data Table */}
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-lg border border-gray-200/60 dark:border-slate-700 overflow-hidden">
-            {/* Premium Header with Gradient */}
-            <div className="px-6 py-5 border-b border-gray-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 via-white to-slate-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-gradient-to-br from-primary-500 to-primary-600 rounded-xl shadow-lg shadow-primary-500/20">
-                    <ShoppingCart className="text-white" size={20} />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-bold text-gray-900 dark:text-white">Orders List</h2>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">Manage and track all customer orders</p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-                  <div className="relative w-full sm:w-auto">
-                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                    <input
-                      type="text"
-                      placeholder="Search by customer name..."
-                      value={orderCustomerSearchFilter}
-                      onChange={(e) => setOrderCustomerSearchFilter(e.target.value)}
-                      className="w-full sm:w-72 h-10 pl-10 pr-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-700 dark:text-gray-200 placeholder:text-gray-400 focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none shadow-sm"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/30 dark:to-blue-900/30 rounded-xl border border-primary-100 dark:border-primary-800">
-                    <div className="w-2 h-2 rounded-full bg-primary-500 animate-pulse"></div>
-                    <span className="text-sm font-semibold text-primary-700 dark:text-primary-300">{filteredOrders.length}</span>
-                    <span className="text-xs text-primary-600 dark:text-primary-400">Records</span>
-                  </div>
-                </div>
-              </div>
+          {/* Tab Switcher: Orders List | Recycle Bin */}
+          {isSuperadmin && (
+            <div className="flex items-center gap-1 mb-4 p-1 bg-gray-100 dark:bg-slate-700 rounded-xl w-fit">
+              <button
+                onClick={() => setActiveTab('orders')}
+                className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'orders'
+                  ? 'bg-white dark:bg-slate-800 text-primary-700 dark:text-primary-400 shadow-md'
+                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+                  }`}
+              >
+                <ShoppingCart size={16} />
+                Orders List
+                <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'orders'
+                  ? 'bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-300'
+                  : 'bg-gray-200 dark:bg-slate-600 text-gray-600 dark:text-gray-400'
+                  }`}>{filteredOrders.length}</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('recyclebin')}
+                className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'recyclebin'
+                  ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-md'
+                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+                  }`}
+              >
+                <Trash2 size={16} />
+                Recycle Bin
+                {deletedOrders.length > 0 && (
+                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'recyclebin'
+                    ? 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                    : 'bg-gray-200 dark:bg-slate-600 text-gray-600 dark:text-gray-400'
+                    }`}>{deletedOrders.length}</span>
+                )}
+              </button>
             </div>
+          )}
 
-            {filteredOrders.length === 0 ? (
-              <div className="p-16 text-center">
-                <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-700 dark:to-slate-800 rounded-2xl flex items-center justify-center">
-                  <ShoppingCart className="text-gray-400 dark:text-gray-500" size={36} />
+          {/* ═══ Tab: Orders List ═══ */}
+          {activeTab === 'orders' && (
+            <>
+              {/* Orders List Data Table */}
+              <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-lg border border-gray-200/60 dark:border-slate-700 overflow-hidden">
+                {/* Premium Header with Gradient */}
+                <div className="px-6 py-5 border-b border-gray-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 via-white to-slate-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 bg-gradient-to-br from-primary-500 to-primary-600 rounded-xl shadow-lg shadow-primary-500/20">
+                        <ShoppingCart className="text-white" size={20} />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-bold text-gray-900 dark:text-white">Orders List</h2>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">Manage and track all customer orders</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                      <div className="relative w-full sm:w-auto">
+                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                        <input
+                          type="text"
+                          placeholder="Search by customer name..."
+                          value={orderCustomerSearchFilter}
+                          onChange={(e) => setOrderCustomerSearchFilter(e.target.value)}
+                          className="w-full sm:w-72 h-10 pl-10 pr-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-700 dark:text-gray-200 placeholder:text-gray-400 focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none shadow-sm"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/30 dark:to-blue-900/30 rounded-xl border border-primary-100 dark:border-primary-800">
+                        <div className="w-2 h-2 rounded-full bg-primary-500 animate-pulse"></div>
+                        <span className="text-sm font-semibold text-primary-700 dark:text-primary-300">{filteredOrders.length}</span>
+                        <span className="text-xs text-primary-600 dark:text-primary-400">Records</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No orders found</h3>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Create a new order or adjust your search filters</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                {/* Mobile Card View */}
-                <div className="lg:hidden space-y-4 p-4">
-                  {filteredOrders.map((order) => {
-                    const isExpanded = expandedOrders[order.id]
-                    const paidAmount = ((payments[order.id] || [])
-                      .filter(p => {
-                        const status = (p as any).status?.toUpperCase?.() || (p as any).status
-                        return status === 'POSTED' || status === 'completed' || !status
-                      })
-                      .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
 
-                    const invoiceInfo = invoices[order.id]
-                    const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
-                    // Always use DB total_amount; never compute totals in JS
-                    const orderSubtotal = order.total_amount ?? 0
-                    const orderTotal = allOrderInvoices.length > 0
-                      ? allOrderInvoices.reduce((sum: number, inv: any) => sum + (inv.total_amount || 0), 0)
-                      : (invoiceInfo?.total_amount !== undefined && invoiceInfo?.total_amount !== null)
-                        ? invoiceInfo.total_amount
-                        : orderSubtotal
+                {filteredOrders.length === 0 ? (
+                  <div className="p-16 text-center">
+                    <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-700 dark:to-slate-800 rounded-2xl flex items-center justify-center">
+                      <ShoppingCart className="text-gray-400 dark:text-gray-500" size={36} />
+                    </div>
+                    <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No orders found</h3>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Create a new order or adjust your search filters</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    {/* Mobile Card View */}
+                    <div className="lg:hidden space-y-4 p-4">
+                      {filteredOrders.map((order) => {
+                        const isExpanded = expandedOrders[order.id]
+                        const paidAmount = ((payments[order.id] || [])
+                          .filter(p => {
+                            const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                            return status === 'POSTED' || status === 'completed' || !status
+                          })
+                          .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
 
-                    const getStatusColor = (status: string) => {
-                      const isDark = resolvedTheme === 'dark';
-                      switch (status) {
-                        case 'completed': case 'paid': case 'invoiced':
-                          return isDark ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200';
-                        case 'processing': case 'partial':
-                          return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200';
-                        case 'cancelled': case 'unpaid':
-                          return isDark ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200';
-                        case 'dispatched':
-                          return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200';
-                        default:
-                          return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-700 border-gray-200';
-                      }
-                    }
+                        const invoiceInfo = invoices[order.id]
+                        const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
+                        // Always use DB total_amount; never compute totals in JS
+                        const orderSubtotal = order.total_amount ?? 0
+                        const orderTotal = allOrderInvoices.length > 0
+                          ? allOrderInvoices.reduce((sum: number, inv: any) => sum + (inv.total_amount || 0), 0)
+                          : (invoiceInfo?.total_amount !== undefined && invoiceInfo?.total_amount !== null)
+                            ? invoiceInfo.total_amount
+                            : orderSubtotal
 
-                    return (
-                      <div key={order.id} className="bg-white dark:bg-slate-800 rounded-xl p-4 border border-gray-200 dark:border-slate-700 shadow-sm relative animate-in fade-in slide-in-from-bottom-2 duration-300">
-                        {/* Header: ID, Date, Status */}
-                        <div className="flex justify-between items-start mb-3">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h3 className="font-bold text-gray-900 dark:text-white">{(order as any).order_number || order.id.slice(0, 8)}</h3>
-                              {(order as any).dispatch_status === 'dispatched' && (
-                                <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse"></span>
-                              )}
-                            </div>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
-                          </div>
-                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
-                            {order.status}
-                          </span>
-                        </div>
+                        const getStatusColor = (status: string) => {
+                          const isDark = resolvedTheme === 'dark';
+                          switch (status) {
+                            case 'completed': case 'paid': case 'invoiced':
+                              return isDark ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200';
+                            case 'processing': case 'partial':
+                              return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200';
+                            case 'cancelled': case 'unpaid':
+                              return isDark ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200';
+                            case 'dispatched':
+                              return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200';
+                            default:
+                              return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-700 border-gray-200';
+                          }
+                        }
 
-                        {/* Customer & Total */}
-                        <div className="flex justify-between items-center mb-4 p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                          <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
-                              {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
-                            </div>
-                            <div>
-                              <p className="font-semibold text-gray-900 dark:text-white text-sm line-clamp-1">{(order as any).customer_name || 'Guest'}</p>
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
-                                {(order as any).payment_status || 'UNPAID'}
+                        return (
+                          <div key={order.id} className="bg-white dark:bg-slate-800 rounded-xl p-4 border border-gray-200 dark:border-slate-700 shadow-sm relative animate-in fade-in slide-in-from-bottom-2 duration-300">
+                            {/* Header: ID, Date, Status */}
+                            <div className="flex justify-between items-start mb-3">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <h3 className="font-bold text-gray-900 dark:text-white">{(order as any).order_number || order.id.slice(0, 8)}</h3>
+                                  {(order as any).dispatch_status === 'dispatched' && (
+                                    <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse"></span>
+                                  )}
+                                </div>
+                                <span className="text-xs text-gray-500 dark:text-gray-400">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                              </div>
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
+                                {order.status}
                               </span>
                             </div>
-                          </div>
-                          <div className="text-right">
-                            <p className="font-bold text-gray-900 dark:text-white text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</p>
-                          </div>
-                        </div>
 
-                        {/* Actions Footer */}
-                        <div className="flex items-center justify-between pt-2">
-                          <button
-                            onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}
-                            className="flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 transition-colors"
-                          >
-                            {isExpanded ? 'Hide Details' : 'View Details'}
-                            <ChevronRight size={16} className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`} />
-                          </button>
-
-                          <div className="flex gap-2">
-                            {/* Expand to show Quick Actions (same as desktop expanded row) */}
-                            <button
-                              onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: true }))}
-                              className="p-2 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg dark:text-blue-400 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 transition-colors"
-                              title="Edit / Manage Order"
-                            >
-                              <Pencil size={16} />
-                            </button>
-                            {isSuperadmin && (
-                              <button
-                                onClick={() => {
-                                  setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
-                                  setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
-                                }}
-                                className="p-2 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg dark:text-red-400 dark:bg-red-900/30 dark:hover:bg-red-900/50 transition-colors"
-                                title="Delete Order"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Expanded Content */}
-                        {isExpanded && (
-                          <div className="mt-4 pt-4 border-t border-dashed border-gray-200 dark:border-slate-700 animate-in slide-in-from-top-2 fade-in duration-200">
-
-                            {/* 1. Quick Management Actions */}
-                            <div className="flex flex-wrap gap-2 mb-4">
-                              {/* View Invoices */}
-                              {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    router.push(`/orders/${order.id}/invoice`)
-                                  }}
-                                  className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 text-green-700 border border-green-200 rounded-lg text-xs font-medium"
-                                >
-                                  <FileText size={14} /> View Invoice
-                                </button>
-                              )}
-
-                              {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
-                                <>
-                                  {/* Generate/Regenerate Invoice */}
-                                  <button
-                                    onClick={() => handleGenerateInvoice(order.id)}
-                                    disabled={generatingInvoice[order.id]}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-medium"
-                                  >
-                                    {generatingInvoice[order.id] ? <div className="w-3 h-3 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin" /> : <FilePlus size={14} />}
-                                    {(order as any).invoice_status === 'invoiced' ? 'Regenerate Invoice' : 'Generate Invoice'}
-                                  </button>
-
-                                  {/* Dispatch */}
-                                  {(order as any).invoice_status === 'invoiced' && ((order as any).payment_status === 'partial' || (order as any).payment_status === 'paid') && (order as any).dispatch_status !== 'dispatched' && (
-                                    <button
-                                      onClick={() => handleDispatchOrder(order.id)}
-                                      className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-medium"
-                                    >
-                                      <Truck size={14} /> Dispatch
-                                    </button>
-                                  )}
-
-                                  {/* Cancel Order */}
-                                  {(order as any).dispatch_status === 'not_dispatched' && (
-                                    <button
-                                      onClick={() => {
-                                        setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
-                                        setCancelOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
-                                      }}
-                                      className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-700 border border-red-200 rounded-lg text-xs font-medium"
-                                    >
-                                      <Ban size={14} /> Cancel
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                            </div>
-
-                            {/* 2. Add Item Toggle & Form */}
-                            {canModifyOrders && order.status !== 'cancelled' && (
-                              <div className="mb-4">
-                                <button
-                                  onClick={() => {
-                                    setShowAddItemForm(prev => ({ ...prev, [order.id]: !prev[order.id] }))
-                                    setAddItemData(prev => ({
-                                      ...prev,
-                                      [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
-                                    }))
-                                  }}
-                                  className={`w-full flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium border border-dashed transition-colors ${showAddItemForm[order.id]
-                                    ? 'bg-gray-50 border-gray-300 text-gray-600'
-                                    : 'bg-primary-50 border-primary-200 text-primary-700'
-                                    }`}
-                                >
-                                  <Plus size={16} />
-                                  {showAddItemForm[order.id] ? 'Close Add Item Form' : 'Add Item'}
-                                </button>
-
-                                {/* Form */}
-                                {showAddItemForm[order.id] && (
-                                  <div className="mt-3 p-4 bg-gray-50 dark:bg-slate-800/50 rounded-xl border border-gray-100 dark:border-slate-700 animate-in fade-in slide-in-from-top-2">
-                                    {(() => {
-                                      const orderProducts = priceableProducts[order.id] || []
-                                      const isLoadingProducts = loadingPriceableProducts[order.id]
-
-                                      // Fetch trigger (only when form is visible)
-                                      if (showAddItemForm[order.id] && !orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
-                                        fetchPriceableProducts(order.id)
-                                      }
-
-                                      const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
-                                      const categoryGroups = orderProducts.reduce((acc, p) => {
-                                        if (!acc[p.category_name]) acc[p.category_name] = []
-                                        acc[p.category_name].push(p)
-                                        return acc
-                                      }, {} as Record<string, typeof orderProducts>)
-                                      const categoryNames = Object.keys(categoryGroups).sort()
-                                      const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
-                                      const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
-                                      const productUoms = selectedProduct ? (selectedCategoryName => {
-                                        const name = selectedCategoryName.toLowerCase()
-                                        if (name.includes('confectionery')) return ['CARTON', 'JAR']
-                                        if (name.includes('batter')) return ['CARTON', 'BOX', 'SHEET']
-                                        if (name.includes('hair') || name.includes('dye')) return ['CARTON', 'BOX']
-                                        if (name.includes('banat') || name.includes('toothbrush')) return ['CARTON', 'BOX']
-                                        return ['CARTON']
-                                      })(itemData.category_id || '') : ['CARTON']
-
-                                      return (
-                                        <div className="space-y-3">
-                                          {isLoadingProducts ? (
-                                            <div className="text-center py-4 text-sm text-gray-500">Loading products...</div>
-                                          ) : (
-                                            <>
-                                              <div>
-                                                <label className="text-xs font-medium text-gray-600 block mb-1">Category</label>
-                                                <select
-                                                  className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
-                                                  value={itemData.category_id}
-                                                  onChange={e => setAddItemData(p => ({ ...p, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))}
-                                                >
-                                                  <option value="">Select Category</option>
-                                                  {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
-                                                </select>
-                                              </div>
-                                              <div>
-                                                <label className="text-xs font-medium text-gray-600 block mb-1">Product</label>
-                                                <select
-                                                  className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
-                                                  value={itemData.product_id}
-                                                  onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], product_id: e.target.value } }))}
-                                                  disabled={!itemData.category_id}
-                                                >
-                                                  <option value="">Select Product</option>
-                                                  {categoryProducts.map(prod => <option key={prod.sku} value={prod.sku}>{prod.product_name}</option>)}
-                                                </select>
-                                              </div>
-                                              <div className="flex gap-3">
-                                                <div className="flex-1">
-                                                  <label className="text-xs font-medium text-gray-600 block mb-1">UOM</label>
-                                                  <select
-                                                    className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
-                                                    value={itemData.order_uom}
-                                                    onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], order_uom: e.target.value } }))}
-                                                  >
-                                                    {productUoms.map(u => <option key={u} value={u}>{u}</option>)}
-                                                  </select>
-                                                </div>
-                                                <div className="w-24">
-                                                  <label className="text-xs font-medium text-gray-600 block mb-1">Qty</label>
-                                                  <input
-                                                    type="number"
-                                                    min="1"
-                                                    className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
-                                                    value={itemData.quantity}
-                                                    onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], quantity: Math.max(1, parseInt(e.target.value) || 1) } }))}
-                                                  />
-                                                </div>
-                                              </div>
-                                              <button
-                                                onClick={() => handleAddOrderItem(order.id)}
-                                                disabled={!itemData.product_id || addingItem[order.id]}
-                                                className="w-full py-2.5 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed mt-2"
-                                              >
-                                                {addingItem[order.id] ? 'Adding...' : 'Add Item'}
-                                              </button>
-                                            </>
-                                          )}
-                                        </div>
-                                      )
-                                    })()}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {/* 3. Editable Order Items List */}
-                            <h4 className="text-[10px] font-bold text-gray-500 uppercase mb-2">Order Items</h4>
-                            <div className="bg-white dark:bg-slate-800 rounded-lg border border-gray-100 dark:border-slate-700 divide-y divide-gray-100 dark:divide-slate-700">
-                              {order.order_items.map((item, idx) => {
-                                const isEditing = editingOrderItem === item.id
-                                const itemUom = typeof item.order_uom === 'object' ? (item.order_uom as any)?.code : item.order_uom
-
-                                // Logic to fetch available UOMs for editing
-                                // Note: We use a simplified UOM list or fetch it when editing starts, matching desktop logic roughly
-                                // For simplicity in mobile, we use generic UOMs or current UOM
-                                const availableEditUoms = ['CARTON', 'BOX', 'JAR', 'SHEET'] // Simplified for mobile UI or fetch dynamically
-
-                                return (
-                                  <div key={idx} className="p-3">
-                                    <div className="flex justify-between items-start mb-2">
-                                      <p className="font-medium text-gray-800 dark:text-gray-200 text-sm">{item.product_name}</p>
-                                      {!isEditing && (
-                                        <span className="font-semibold text-gray-900 dark:text-white text-sm">{'\u20B9'}{(item.total_price || 0).toFixed(2)}</span>
-                                      )}
-                                    </div>
-
-                                    {isEditing ? (
-                                      <div className="bg-gray-50 dark:bg-slate-700/50 p-2 rounded-lg space-y-2">
-                                        <div className="flex gap-2">
-                                          <div className="flex-1">
-                                            <label className="text-[10px] font-medium text-gray-500 uppercase">UOM</label>
-                                            <select
-                                              className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
-                                              value={editItemUom}
-                                              onChange={e => setEditItemUom(e.target.value)}
-                                            >
-                                              {availableEditUoms.map(u => <option key={u} value={u}>{u}</option>)}
-                                            </select>
-                                          </div>
-                                          <div className="w-20">
-                                            <label className="text-[10px] font-medium text-gray-500 uppercase">Qty</label>
-                                            <input
-                                              type="number"
-                                              className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
-                                              value={editItemQuantity}
-                                              onChange={e => setEditItemQuantity(Number(e.target.value))}
-                                            />
-                                          </div>
-                                        </div>
-                                        <div className="flex justify-end gap-2 pt-1">
-                                          <button
-                                            onClick={() => setEditingOrderItem(null)}
-                                            className="px-2 py-1 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded"
-                                          >
-                                            Cancel
-                                          </button>
-                                          <button
-                                            onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
-                                            className="px-2 py-1 text-xs font-medium text-white bg-green-600 rounded shadow-sm"
-                                          >
-                                            Save
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center justify-between">
-                                        <p className="text-xs text-gray-500">{itemUom} x {item.quantity}</p>
-
-                                        {/* Item Actions */}
-                                        {canModifyOrders && (order as any).invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
-                                          <div className="flex items-center gap-1">
-                                            <button
-                                              onClick={() => {
-                                                setEditingOrderItem(item.id)
-                                                setEditItemQuantity(item.quantity)
-                                                setEditItemUom(itemUom)
-                                              }}
-                                              className="p-1.5 text-blue-600 bg-blue-50 rounded hover:bg-blue-100"
-                                            >
-                                              <Pencil size={12} />
-                                            </button>
-                                            <button
-                                              onClick={() => handleDeleteOrderItem(order.id, item.id)}
-                                              className="p-1.5 text-red-600 bg-red-50 rounded hover:bg-red-100"
-                                            >
-                                              <Trash2 size={12} />
-                                            </button>
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                            {(order as any).dispatch_status === 'dispatched' && (
-                              <div className="mt-3 p-2 bg-purple-50 dark:bg-purple-900/20 rounded-lg border border-purple-100 dark:border-purple-800 flex items-center gap-2">
-                                <span className="text-xs font-semibold text-purple-700 dark:text-purple-300">Order Dispatched</span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                  {/* Bottom spacer for FAB if needed */}
-                  <div className="h-12"></div>
-                </div>
-
-                <table className="hidden lg:table w-full text-left border-collapse table-fixed">
-                  <thead>
-                    <tr className="bg-gradient-to-r from-slate-50 via-gray-50 to-slate-50 dark:from-slate-700 dark:via-slate-700 dark:to-slate-700 border-y border-gray-200 dark:border-slate-600">
-                      <th className="px-3 py-3 w-8"></th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 w-[18%]">Order Details</th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 w-[22%]">Customer</th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center w-[15%]">Status</th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center w-[13%]">Payment</th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right w-[17%]">Total</th>
-                      <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right w-[15%]">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-slate-700 bg-white dark:bg-slate-800">
-                    {filteredOrders.map((order) => {
-                      const isExpanded = expandedOrders[order.id]
-                      // Calculate paid amount - include POSTED status (ERP), completed, or null status (legacy)
-                      // Support both 'amount' (old) and 'amount_received' (new ERP) fields
-                      const paidAmount = ((payments[order.id] || [])
-                        .filter(p => {
-                          const status = (p as any).status?.toUpperCase?.() || (p as any).status
-                          return status === 'POSTED' || status === 'completed' || !status
-                        })
-                        .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
-
-                      // Use invoice total_amount if available (includes discounts), otherwise use order total
-                      const invoiceInfo = invoices[order.id]
-                      const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
-                      // Always use DB total_amount; never compute totals in JS
-                      const orderSubtotal = order.total_amount ?? 0
-                      // If multiple invoices exist, sum all their total_amounts; otherwise use single invoice or order subtotal
-                      const orderTotal = allOrderInvoices.length > 0
-                        ? allOrderInvoices.reduce((sum: number, inv: any) => sum + (inv.total_amount || 0), 0)
-                        : (invoiceInfo?.total_amount !== undefined && invoiceInfo?.total_amount !== null)
-                          ? invoiceInfo.total_amount
-                          : orderSubtotal
-
-                      // Helper for status colors
-                      const getStatusColor = (status: string) => {
-                        const isDark = resolvedTheme === 'dark';
-
-                        switch (status) {
-                          case 'completed': case 'paid': case 'invoiced':
-                            return isDark ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200';
-                          case 'processing': case 'partial':
-                            return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200';
-                          case 'cancelled': case 'unpaid':
-                            return isDark ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200';
-                          case 'dispatched':
-                            return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200';
-                          default:
-                            return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-700 border-gray-200';
-                        }
-                      }
-
-                      return (
-                        <React.Fragment key={order.id}>
-                          <tr className={`group hover:bg-gradient-to-r hover:from-primary-50/30 hover:to-transparent dark:hover:from-primary-900/10 transition-all duration-200 cursor-pointer ${isExpanded ? 'bg-gradient-to-r from-primary-50/50 to-blue-50/30 dark:from-primary-900/20 dark:to-blue-900/10' : ''}`}
-                            onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}>
-                            <td className="px-3 py-4">
-                              <div className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 ${isExpanded ? 'bg-primary-100 dark:bg-primary-900/50 rotate-90' : 'bg-gray-100 dark:bg-slate-700 group-hover:bg-primary-100 dark:group-hover:bg-primary-900/50'}`}>
-                                <ChevronRight size={14} className={`transition-colors ${isExpanded ? 'text-primary-600' : 'text-gray-400 group-hover:text-primary-500'}`} />
-                              </div>
-                            </td>
-                            <td className="px-3 py-4">
-                              <div className="flex flex-col">
-                                <span className="font-semibold text-gray-900 dark:text-white text-sm">{(order as any).order_number || order.id.slice(0, 8)}</span>
-                                <span className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
-                              </div>
-                            </td>
-                            <td className="px-3 py-4">
-                              <div className="flex items-center gap-2">
-                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm flex-shrink-0">
+                            {/* Customer & Total */}
+                            <div className="flex justify-between items-center mb-4 p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                              <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
                                   {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
                                 </div>
-                                <div className="flex flex-col min-w-0">
-                                  <span className="font-medium text-gray-900 dark:text-white text-sm truncate">{(order as any).customer_name || 'Guest'}</span>
-                                  <span className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                                    {(order as any).customer_level_snapshot && <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-600 text-gray-600 dark:text-gray-300 font-medium mr-1 text-[10px]">{(order as any).customer_level_snapshot}</span>}
-                                    {(order as any).customer_phone || ''}
+                                <div>
+                                  <p className="font-semibold text-gray-900 dark:text-white text-sm line-clamp-1">{(order as any).customer_name || 'Guest'}</p>
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
+                                    {(order as any).payment_status || 'UNPAID'}
                                   </span>
                                 </div>
                               </div>
-                            </td>
-                            <td className="px-3 py-4 text-center">
-                              <div className="flex flex-col gap-1 items-center">
-                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
-                                  {order.status}
-                                </span>
-                                {(order as any).dispatch_status === 'dispatched' && (
-                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${expandedOrders[order.id] ? '' : ''} ${resolvedTheme === 'dark'
-                                    ? 'bg-purple-600 text-white border-purple-600'
-                                    : 'bg-purple-100 text-purple-700 border-purple-200'
-                                    }`}>
-                                    Dispatched
-                                  </span>
-                                )}
+                              <div className="text-right">
+                                <p className="font-bold text-gray-900 dark:text-white text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</p>
                               </div>
-                            </td>
-                            <td className="px-3 py-4 text-center">
-                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
-                                {(order as any).payment_status || 'UNPAID'}
-                              </span>
-                            </td>
-                            <td className="px-3 py-4 text-right">
-                              <div className="flex flex-col items-end">
-                                {/* Always show grand total - use invoice total_amount if available, otherwise order subtotal */}
-                                <span className="font-bold text-gray-900 dark:text-white text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</span>
-                                {/* Show discount indicator if discount was applied */}
-                                {invoiceInfo?.total_amount !== undefined && (invoiceInfo as any).discount_amount > 0 && (
-                                  <span className="text-xs text-green-600 font-medium">
-                                    (Discount Applied)
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-3 py-4 text-right">
-                              <div className="flex justify-end items-center gap-2">
-                                {(order as any).invoice_status === 'invoiced' ? (
+                            </div>
+
+                            {/* Actions Footer */}
+                            <div className="flex items-center justify-between pt-2">
+                              <button
+                                onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}
+                                className="flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 transition-colors"
+                              >
+                                {isExpanded ? 'Hide Details' : 'View Details'}
+                                <ChevronRight size={16} className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`} />
+                              </button>
+
+                              <div className="flex gap-2">
+                                {/* Expand to show Quick Actions (same as desktop expanded row) */}
+                                <button
+                                  onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: true }))}
+                                  className="p-2 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg dark:text-blue-400 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 transition-colors"
+                                  title="Edit / Manage Order"
+                                >
+                                  <Pencil size={16} />
+                                </button>
+                                {isSuperadmin && (
                                   <button
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      router.push(`/orders/${order.id}/invoice`)
+                                    onClick={() => {
+                                      setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
+                                      setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
                                     }}
-                                    className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors tooltip-trigger"
-                                    title="View Invoice"
+                                    className="p-2 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg dark:text-red-400 dark:bg-red-900/30 dark:hover:bg-red-900/50 transition-colors"
+                                    title="Delete Order"
                                   >
-                                    <FileText size={18} />
+                                    <Trash2 size={16} />
                                   </button>
-                                ) : (
-                                  canModifyOrders && order.status !== 'cancelled' && (
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Expanded Content */}
+                            {isExpanded && (
+                              <div className="mt-4 pt-4 border-t border-dashed border-gray-200 dark:border-slate-700 animate-in slide-in-from-top-2 fade-in duration-200">
+
+                                {/* 1. Quick Management Actions */}
+                                <div className="flex flex-wrap gap-2 mb-4">
+                                  {/* View Invoices */}
+                                  {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        handleGenerateInvoice(order.id)
+                                        router.push(`/orders/${order.id}/invoice`)
                                       }}
-                                      disabled={generatingInvoice[order.id]}
-                                      className="p-2 text-gray-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-                                      title="Generate Invoice"
+                                      className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 text-green-700 border border-green-200 rounded-lg text-xs font-medium"
                                     >
-                                      {generatingInvoice[order.id] ? <div className="w-4 h-4 border-2 border-gray-300 border-t-gray-500 rounded-full animate-spin"></div> : <FilePlus size={18} />}
+                                      <FileText size={14} /> View Invoice
                                     </button>
-                                  )
-                                )}
-                              </div>
-                            </td>
-                          </tr>
+                                  )}
 
-                          {/* EXPANDED DETAILS ROW */}
-                          {isExpanded && (
-                            <tr className="bg-gradient-to-br from-slate-50 via-gray-50/50 to-blue-50/30 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
-                              <td colSpan={7} className="px-6 py-8 border-t border-primary-100 dark:border-primary-900/30">
-                                <div className="space-y-6 pl-10">
-                                  {/* Management Actions Bar - Premium Design */}
-                                  <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl shadow-lg shadow-gray-100/50 dark:shadow-slate-900/20">
-                                    <div className="flex items-center gap-4">
-                                      <div className="flex items-center gap-2">
-                                        <div className="p-2 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-600 dark:to-slate-700 rounded-lg">
-                                          <Package size={16} className="text-gray-600 dark:text-gray-300" />
-                                        </div>
-                                        <h4 className="text-sm font-bold text-gray-700 dark:text-gray-200">Quick Actions</h4>
-                                      </div>
-                                      <div className="h-6 w-px bg-gray-200 dark:bg-slate-600"></div>
-                                      {/* Status & Invoice Info */}
-                                      <div className="flex gap-4 text-sm">
-                                        {(order as any).invoice_status === 'invoiced' && (() => {
-                                          const allInvoices = invoices[`${order.id}_all`] as any[] || (invoices[order.id] ? [invoices[order.id]] : [])
-                                          return allInvoices.length > 0 ? (
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              {allInvoices.map((inv: any, idx: number) => (
-                                                <button
-                                                  key={inv.id}
-                                                  onClick={(e) => {
-                                                    e.stopPropagation()
-                                                    router.push(`/orders/${order.id}/invoice?invoiceId=${inv.id}`)
-                                                  }}
-                                                  className="flex items-center gap-1.5 text-green-700 bg-green-50 hover:bg-green-100 px-2 py-1 rounded border border-green-100 transition-colors cursor-pointer"
-                                                  title={inv.category_name ? `${inv.category_name} - GST ${inv.gst_rate || 5}%` : 'View Invoice'}
-                                                >
-                                                  <FileText size={14} />
-                                                  <span className="font-medium text-xs">{inv.invoice_number}</span>
-                                                  {inv.gst_rate && inv.gst_rate !== 5 && (
-                                                    <span className="text-[9px] bg-orange-100 text-orange-700 px-1 rounded">{inv.gst_rate}%</span>
-                                                  )}
-                                                </button>
-                                              ))}
-                                              {allInvoices.length > 1 && (
-                                                <span className="text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
-                                                  {allInvoices.length} invoices
-                                                </span>
-                                              )}
-                                            </div>
-                                          ) : null
-                                        })()}
-                                      </div>
-                                    </div>
-                                    <div className="flex gap-2">
-                                      {/* Dispatch Action */}
-                                      {canModifyOrders && (order as any).dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
-                                        const invoiceStatus = (order as any).invoice_status
-                                        const paymentStatus = (order as any).payment_status
-                                        const canDispatch = invoiceStatus === 'invoiced' && (paymentStatus === 'partial' || paymentStatus === 'paid')
+                                  {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
+                                    <>
+                                      {/* Generate/Regenerate Invoice */}
+                                      <button
+                                        onClick={() => handleGenerateInvoice(order.id)}
+                                        disabled={generatingInvoice[order.id]}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-medium"
+                                      >
+                                        {generatingInvoice[order.id] ? <div className="w-3 h-3 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin" /> : <FilePlus size={14} />}
+                                        {(order as any).invoice_status === 'invoiced' ? 'Regenerate Invoice' : 'Generate Invoice'}
+                                      </button>
 
-                                        return (
-                                          <button
-                                            className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors ${canDispatch
-                                              ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-sm'
-                                              : 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
-                                              }`}
-                                            onClick={() => handleDispatchOrder(order.id)}
-                                            disabled={!canDispatch}
-                                            title={canDispatch ? 'Dispatch this order' : 'Invoice and Payment required to dispatch'}
-                                          >
-                                            <Truck size={16} />
-                                            Dispatch Order
-                                          </button>
-                                        )
-                                      })()}
-
-                                      {/* Reverse Dispatch */}
-                                      {canModifyOrders && (order as any).dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
+                                      {/* Dispatch */}
+                                      {(order as any).invoice_status === 'invoiced' && ((order as any).payment_status === 'partial' || (order as any).payment_status === 'paid') && (order as any).dispatch_status !== 'dispatched' && (
                                         <button
-                                          onClick={() => handleOpenReverseDispatchModal(order.id)}
-                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
+                                          onClick={() => handleDispatchOrder(order.id)}
+                                          className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-medium"
                                         >
-                                          <RotateCcw size={16} /> Reverse Dispatch
+                                          <Truck size={14} /> Dispatch
                                         </button>
                                       )}
 
-                                      {/* Cancel Action */}
-                                      {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (order as any).dispatch_status === 'not_dispatched' && (
+                                      {/* Cancel Order */}
+                                      {(order as any).dispatch_status === 'not_dispatched' && (
                                         <button
                                           onClick={() => {
                                             setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
                                             setCancelOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
                                           }}
-                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 hover:border-red-300 shadow-sm transition-colors"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-700 border border-red-200 rounded-lg text-xs font-medium"
                                         >
-                                          Cancel Order
+                                          <Ban size={14} /> Cancel
                                         </button>
                                       )}
+                                    </>
+                                  )}
+                                </div>
 
-                                      {/* Delete Order - Superadmin Only */}
-                                      {isSuperadmin && (
-                                        <button
-                                          onClick={() => {
-                                            setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
-                                            setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
-                                          }}
-                                          className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-600 text-white border border-red-600 rounded-lg hover:bg-red-700 shadow-sm transition-colors"
-                                        >
-                                          <Trash2 size={16} />
-                                          Delete Order
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
+                                {/* 2. Add Item Toggle & Form */}
+                                {canModifyOrders && order.status !== 'cancelled' && (
+                                  <div className="mb-4">
+                                    <button
+                                      onClick={() => {
+                                        setShowAddItemForm(prev => ({ ...prev, [order.id]: !prev[order.id] }))
+                                        setAddItemData(prev => ({
+                                          ...prev,
+                                          [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+                                        }))
+                                      }}
+                                      className={`w-full flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-medium border border-dashed transition-colors ${showAddItemForm[order.id]
+                                        ? 'bg-gray-50 border-gray-300 text-gray-600'
+                                        : 'bg-primary-50 border-primary-200 text-primary-700'
+                                        }`}
+                                    >
+                                      <Plus size={16} />
+                                      {showAddItemForm[order.id] ? 'Close Add Item Form' : 'Add Item'}
+                                    </button>
 
-                                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
-                                    {/* Order Items Section */}
-                                    <div className="space-y-4">
-                                      <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
-                                        <div className="flex items-center gap-3">
-                                          <div className="p-2 bg-gradient-to-br from-blue-400 to-blue-600 rounded-lg shadow-sm">
-                                            <Package size={16} className="text-white" />
-                                          </div>
-                                          <h3 className="font-bold text-gray-900 dark:text-white">Order Items</h3>
-                                        </div>
-                                        {canModifyOrders && order.status !== 'cancelled' && (
-                                          <button
-                                            onClick={() => {
-                                              setShowAddItemForm(prev => ({ ...prev, [order.id]: !prev[order.id] }))
-                                              setAddItemData(prev => ({
-                                                ...prev,
-                                                [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
-                                              }))
-                                            }}
-                                            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-all ${showAddItemForm[order.id]
-                                              ? 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-slate-600 dark:text-gray-300'
-                                              : 'bg-primary-50 text-primary-600 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-400'
-                                              }`}
-                                          >
-                                            <Plus size={14} />
-                                            {showAddItemForm[order.id] ? 'Cancel' : 'Add Item'}
-                                          </button>
-                                        )}
-                                      </div>
+                                    {/* Form */}
+                                    {showAddItemForm[order.id] && (
+                                      <div className="mt-3 p-4 bg-gray-50 dark:bg-slate-800/50 rounded-xl border border-gray-100 dark:border-slate-700 animate-in fade-in slide-in-from-top-2">
+                                        {(() => {
+                                          const orderProducts = priceableProducts[order.id] || []
+                                          const isLoadingProducts = loadingPriceableProducts[order.id]
 
-                                      {/* Add Item Form - Clean Minimal Design */}
-                                      {showAddItemForm[order.id] && (
-                                        <div className="mb-6 animate-in fade-in duration-200">
-                                          <div className="bg-white dark:bg-slate-800 border-2 border-dashed border-primary-200 dark:border-slate-600 rounded-xl p-6">
-                                            {/* Header */}
-                                            <div className="flex items-center justify-between pb-4 border-b border-gray-100 dark:border-slate-700 mb-5">
-                                              <div className="flex items-center gap-3">
-                                                <div className="w-10 h-10 bg-primary-100 dark:bg-primary-900/30 rounded-xl flex items-center justify-center">
-                                                  <Plus size={20} className="text-primary-600 dark:text-primary-400" />
-                                                </div>
-                                                <div>
-                                                  <h4 className="font-semibold text-gray-900 dark:text-white">Add Item to Order</h4>
-                                                  <p className="text-xs text-gray-500 dark:text-gray-400">Select category, product, and quantity</p>
-                                                </div>
-                                              </div>
-                                              <button
-                                                onClick={() => setShowAddItemForm(prev => ({ ...prev, [order.id]: false }))}
-                                                className="p-2 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600"
-                                              >
-                                                <X size={18} />
-                                              </button>
-                                            </div>
+                                          // Fetch trigger (only when form is visible)
+                                          if (showAddItemForm[order.id] && !orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
+                                            fetchPriceableProducts(order.id)
+                                          }
 
-                                            {/* Form Content */}
-                                            <div>
-                                              {(() => {
-                                                const orderProducts = priceableProducts[order.id] || []
-                                                const isLoadingProducts = loadingPriceableProducts[order.id]
+                                          const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+                                          const categoryGroups = orderProducts.reduce((acc, p) => {
+                                            if (!acc[p.category_name]) acc[p.category_name] = []
+                                            acc[p.category_name].push(p)
+                                            return acc
+                                          }, {} as Record<string, typeof orderProducts>)
+                                          const categoryNames = Object.keys(categoryGroups).sort()
+                                          const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
+                                          const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
+                                          const productUoms = selectedProduct ? (selectedCategoryName => {
+                                            const name = selectedCategoryName.toLowerCase()
+                                            if (name.includes('confectionery')) return ['CARTON', 'JAR']
+                                            if (name.includes('batter')) return ['CARTON', 'BOX', 'SHEET']
+                                            if (name.includes('hair') || name.includes('dye')) return ['CARTON', 'BOX']
+                                            if (name.includes('banat') || name.includes('toothbrush')) return ['CARTON', 'BOX']
+                                            return ['CARTON']
+                                          })(itemData.category_id || '') : ['CARTON']
 
-                                                if (!orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
-                                                  fetchPriceableProducts(order.id)
-                                                }
-
-                                                const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
-
-                                                const categoryGroups = orderProducts.reduce((acc, p) => {
-                                                  if (!acc[p.category_name]) acc[p.category_name] = []
-                                                  acc[p.category_name].push(p)
-                                                  return acc
-                                                }, {} as Record<string, typeof orderProducts>)
-
-                                                const categoryNames = Object.keys(categoryGroups).sort()
-                                                const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
-                                                const searchTerm = addItemProductSearch[order.id] || ''
-                                                const filteredProducts = searchTerm
-                                                  ? categoryProducts.filter(p => p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
-                                                  : categoryProducts
-                                                const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
-
-                                                const selectedCategoryName = itemData.category_id?.toLowerCase() || ''
-                                                const isConfectioneryProduct = selectedCategoryName.includes('confectionery')
-                                                const isBatteriesProduct = selectedCategoryName.includes('batter')
-                                                const isHairDyeProduct = selectedCategoryName.includes('hair') || selectedCategoryName.includes('dye')
-                                                const isToothbrushProduct = selectedCategoryName.includes('banat') || selectedCategoryName.includes('toothbrush')
-
-                                                const getProductUoms = () => {
-                                                  if (isConfectioneryProduct) return ['CARTON', 'JAR']
-                                                  if (isBatteriesProduct) return ['CARTON', 'BOX', 'SHEET']
-                                                  if (isHairDyeProduct) return ['CARTON', 'BOX']
-                                                  if (isToothbrushProduct) return ['CARTON', 'BOX']
-                                                  return ['CARTON']
-                                                }
-                                                const availableUoms = getProductUoms()
-
-                                                if (isLoadingProducts) {
-                                                  return (
-                                                    <div className="flex flex-col items-center justify-center py-12 text-gray-500">
-                                                      <div className="w-10 h-10 border-3 border-gray-200 border-t-primary-500 rounded-full animate-spin mb-4"></div>
-                                                      <p className="text-sm font-medium">Loading products...</p>
-                                                      <p className="text-xs text-gray-400 mt-1">Fetching priceable items</p>
-                                                    </div>
-                                                  )
-                                                }
-
-                                                if (orderProducts.length === 0 && priceableProducts[order.id]) {
-                                                  return (
-                                                    <div className="text-center py-12">
-                                                      <div className="w-16 h-16 bg-gray-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
-                                                        <Package size={28} className="text-gray-400" />
-                                                      </div>
-                                                      <p className="text-gray-600 dark:text-gray-300 font-medium">No products available</p>
-                                                      <p className="text-xs text-gray-400 mt-1">Check price list configuration</p>
-                                                    </div>
-                                                  )
-                                                }
-
-                                                return (
+                                          return (
+                                            <div className="space-y-3">
+                                              {isLoadingProducts ? (
+                                                <div className="text-center py-4 text-sm text-gray-500">Loading products...</div>
+                                              ) : (
+                                                <>
                                                   <div>
-                                                    {/* Form Grid - Clean and Simple */}
-                                                    <div className="grid grid-cols-12 gap-4 items-end mb-4">
-                                                      {/* Category - 3 cols */}
-                                                      <div className="col-span-12 sm:col-span-6 lg:col-span-3">
-                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                                                          Category <span className="text-red-400">*</span>
-                                                        </label>
-                                                        <select
-                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none appearance-none"
-                                                          value={itemData.category_id || ''}
-                                                          onChange={(e) => {
-                                                            setAddItemData(prev => ({ ...prev, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))
-                                                            setAddItemProductSearch(prev => ({ ...prev, [order.id]: '' }))
-                                                          }}
-                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
-                                                        >
-                                                          <option value="">Select category</option>
-                                                          {categoryNames.map(catName => <option key={catName} value={catName}>{catName}</option>)}
-                                                        </select>
-                                                      </div>
-
-                                                      {/* Product Select with Search */}
-                                                      <div className="col-span-12 sm:col-span-6 lg:col-span-4">
-                                                        <div className="flex items-center justify-between mb-1.5">
-                                                          <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                                                            Product <span className="text-red-400">*</span>
-                                                          </label>
-                                                          {itemData.category_id && categoryProducts.length > 5 && (
-                                                            <input
-                                                              type="text"
-                                                              className="w-24 h-5 px-2 text-[10px] rounded border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 focus:ring-1 focus:ring-primary-500 outline-none"
-                                                              placeholder="🔍 Filter"
-                                                              value={addItemProductSearch[order.id] || ''}
-                                                              onChange={e => setAddItemProductSearch(prev => ({ ...prev, [order.id]: e.target.value }))}
-                                                            />
-                                                          )}
-                                                        </div>
-                                                        <select
-                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
-                                                          value={itemData.product_id || ''}
-                                                          onChange={async e => {
-                                                            const selectedSku = e.target.value
-                                                            const product = orderProducts.find(p => p.sku === selectedSku)
-                                                            let uoms: string[] = productAvailableUoms[selectedSku] || []
-                                                            if (selectedSku && uoms.length === 0) {
-                                                              uoms = await fetchAvailableUOMsForProduct(selectedSku)
-                                                              setProductAvailableUoms(prev => ({ ...prev, [selectedSku]: uoms }))
-                                                            }
-                                                            const defaultUom = uoms[0] || product?.price_uom || 'CARTON'
-                                                            setAddItemData(prev => ({
-                                                              ...prev,
-                                                              [order.id]: { ...prev[order.id], product_id: selectedSku, order_uom: defaultUom }
-                                                            }))
-                                                          }}
-                                                          disabled={!itemData.category_id}
-                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
-                                                        >
-                                                          <option value="">{itemData.category_id ? `Select product (${filteredProducts.length})` : 'Select category first'}</option>
-                                                          {filteredProducts.map(p => <option key={p.sku} value={p.sku}>{p.product_name}</option>)}
-                                                        </select>
-                                                        {selectedProduct && (
-                                                          <div className="flex items-center gap-2 mt-2 px-2 animate-in fade-in">
-                                                            <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
-                                                            <span className="text-[10px] font-medium text-green-600 dark:text-green-400">
-                                                              Pricing available for {selectedProduct.price_uom}
-                                                            </span>
-                                                          </div>
-                                                        )}
-                                                      </div>
-
-                                                      {/* UOM - 2 cols */}
-                                                      <div className="col-span-6 sm:col-span-3 lg:col-span-2">
-                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                                                          UOM
-                                                        </label>
-                                                        <select
-                                                          className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
-                                                          value={itemData.order_uom || 'CARTON'}
-                                                          onChange={(e) => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], order_uom: e.target.value } }))}
-                                                          disabled={!selectedProduct}
-                                                          style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
-                                                        >
-                                                          {availableUoms.map(uom => (
-                                                            <option key={uom} value={uom}>{uom}</option>
-                                                          ))}
-                                                        </select>
-                                                      </div>
-
-                                                      {/* Quantity - 1 col */}
-                                                      <div className="col-span-6 sm:col-span-3 lg:col-span-1">
-                                                        <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                                                          Qty
-                                                        </label>
-                                                        <input
-                                                          type="number"
-                                                          min="1"
-                                                          className="w-full h-12 px-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm font-semibold text-center focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all outline-none"
-                                                          value={itemData.quantity}
-                                                          onChange={e => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], quantity: Math.max(1, parseInt(e.target.value) || 1) } }))}
-                                                        />
-                                                      </div>
-
-                                                      {/* Add Button - 2 cols */}
-                                                      <div className="col-span-12 lg:col-span-2">
-                                                        <button
-                                                          onClick={() => handleAddOrderItem(order.id)}
-                                                          disabled={addingItem[order.id] || !itemData.product_id}
-                                                          className="w-full h-12 bg-primary-600 hover:bg-primary-700 disabled:bg-gray-300 dark:disabled:bg-slate-600 text-white font-medium rounded-xl shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 disabled:cursor-not-allowed"
-                                                        >
-                                                          {addingItem[order.id] ? (
-                                                            <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                                                          ) : (
-                                                            <>
-                                                              <Plus size={18} />
-                                                              <span>Add</span>
-                                                            </>
-                                                          )}
-                                                        </button>
-                                                      </div>
-                                                    </div>
-
-                                                    {/* Selected Product Preview */}
-                                                    {selectedProduct && (
-                                                      <div className="p-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800/50 rounded-xl animate-in fade-in slide-in-from-bottom-2">
-                                                        <div className="flex items-center justify-between">
-                                                          <div className="flex items-center gap-3">
-                                                            <div className="p-2.5 bg-white dark:bg-slate-700 rounded-lg shadow-sm">
-                                                              <Package size={20} className="text-green-600" />
-                                                            </div>
-                                                            <div>
-                                                              <p className="font-semibold text-gray-800 dark:text-white">{selectedProduct.product_name}</p>
-                                                              <p className="text-xs text-gray-500 dark:text-gray-400">{selectedProduct.sku}</p>
-                                                            </div>
-                                                          </div>
-                                                          <div className="text-right">
-                                                            <p className="text-sm font-bold text-green-700 dark:text-green-400">
-                                                              Ready to add
-                                                            </p>
-                                                            <p className="text-xs text-gray-500">{itemData.quantity} × {itemData.order_uom}</p>
-                                                          </div>
-                                                        </div>
-                                                      </div>
-                                                    )}
+                                                    <label className="text-xs font-medium text-gray-600 block mb-1">Category</label>
+                                                    <select
+                                                      className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
+                                                      value={itemData.category_id}
+                                                      onChange={e => setAddItemData(p => ({ ...p, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))}
+                                                    >
+                                                      <option value="">Select Category</option>
+                                                      {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
+                                                    </select>
                                                   </div>
-                                                )
-                                              })()}
-                                            </div>
-                                          </div>
-                                        </div>
-                                      )}
-
-                                      {/* Items Table */}
-                                      <div className="border border-gray-200 dark:border-slate-600 rounded-xl overflow-hidden shadow-sm">
-                                        <table className="w-full text-sm text-left">
-                                          <thead className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-600 dark:to-slate-600 text-xs text-gray-600 dark:text-gray-300 uppercase tracking-wider">
-                                            <tr>
-                                              <th className="px-5 py-3.5 font-bold">Product</th>
-                                              <th className="px-5 py-3.5 text-center font-bold">Qty</th>
-                                              <th className="px-5 py-3.5 text-center font-bold">UOM</th>
-                                              <th className="px-5 py-3.5 text-right font-bold">Unit Price</th>
-                                              <th className="px-5 py-3.5 text-right font-bold">Total</th>
-                                              {/* Actions column - only show before invoice */}
-                                              {(order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled' && (
-                                                <th className="px-4 py-3.5 text-center font-bold">Actions</th>
-                                              )}
-                                            </tr>
-                                          </thead>
-                                          <tbody className="divide-y divide-gray-100 dark:divide-slate-600 bg-white dark:bg-slate-700">
-                                            {order.order_items.map((item: any) => {
-                                              const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
-                                              const productName = inventoryItem?.product_name || 'Item'
-                                              const productSku = inventoryItem?.sku || '-'
-                                              // Get UOM code from joined uoms table
-                                              const itemUom = item.order_uom?.code || 'CARTON'
-                                              const isEditing = editingOrderItem === item.id
-                                              const isDeleting = deletingOrderItem === item.id
-                                              const isLoading = orderItemLoading[item.id]
-                                              const canEditItem = (order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled'
-
-                                              // Determine available UOMs based on product category
-                                              const productData = inventoryItem?.sku ? products.find(p => p.sku === inventoryItem.sku) : null
-                                              const categoryData = productData?.category_id ? categories.find(c => c.id === productData.category_id) : null
-                                              const categoryNameLower = categoryData?.name?.toLowerCase() || ''
-
-                                              const getAvailableUomsForItem = () => {
-                                                if (categoryNameLower.includes('confectionery')) return ['CARTON', 'JAR']
-                                                if (categoryNameLower.includes('batter')) return ['CARTON', 'BOX', 'SHEET']
-                                                if (categoryNameLower.includes('hair') || categoryNameLower.includes('dye')) return ['CARTON', 'BOX']
-                                                if (categoryNameLower.includes('banat') || categoryNameLower.includes('toothbrush')) return ['CARTON', 'BOX']
-                                                if (categoryNameLower.includes('vinsa') || categoryNameLower.includes('paper')) return ['CARTON']
-                                                return ['CARTON', 'BOX', 'PCS']
-                                              }
-                                              const availableItemUoms = getAvailableUomsForItem()
-
-                                              return (
-                                                <tr key={item.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-600/50 transition-colors">
-                                                  <td className="px-5 py-4">
-                                                    <div className="font-medium text-gray-900 dark:text-white">{productName}</div>
-                                                    <div className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-0.5">{productSku}</div>
-                                                  </td>
-                                                  <td className="px-5 py-4 text-center">
-                                                    {isEditing ? (
+                                                  <div>
+                                                    <label className="text-xs font-medium text-gray-600 block mb-1">Product</label>
+                                                    <select
+                                                      className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
+                                                      value={itemData.product_id}
+                                                      onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], product_id: e.target.value } }))}
+                                                      disabled={!itemData.category_id}
+                                                    >
+                                                      <option value="">Select Product</option>
+                                                      {categoryProducts.map(prod => <option key={prod.sku} value={prod.sku}>{prod.product_name}</option>)}
+                                                    </select>
+                                                  </div>
+                                                  <div className="flex gap-3">
+                                                    <div className="flex-1">
+                                                      <label className="text-xs font-medium text-gray-600 block mb-1">UOM</label>
+                                                      <select
+                                                        className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
+                                                        value={itemData.order_uom}
+                                                        onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], order_uom: e.target.value } }))}
+                                                      >
+                                                        {productUoms.map(u => <option key={u} value={u}>{u}</option>)}
+                                                      </select>
+                                                    </div>
+                                                    <div className="w-24">
+                                                      <label className="text-xs font-medium text-gray-600 block mb-1">Qty</label>
                                                       <input
                                                         type="number"
                                                         min="1"
-                                                        value={editItemQuantity}
-                                                        onChange={(e) => setEditItemQuantity(parseInt(e.target.value) || 1)}
-                                                        className="w-16 h-8 px-2 text-center text-sm border border-primary-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
+                                                        className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 dark:bg-slate-700"
+                                                        value={itemData.quantity}
+                                                        onChange={e => setAddItemData(p => ({ ...p, [order.id]: { ...p[order.id], quantity: Math.max(1, parseInt(e.target.value) || 1) } }))}
                                                       />
-                                                    ) : (
-                                                      <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gray-100 dark:bg-slate-600 text-gray-700 dark:text-gray-200 font-semibold rounded-lg text-sm">{item.quantity}</span>
-                                                    )}
-                                                  </td>
-                                                  <td className="px-5 py-4 text-center">
-                                                    {isEditing ? (
-                                                      <select
-                                                        value={editItemUom}
-                                                        onChange={(e) => setEditItemUom(e.target.value)}
-                                                        className="h-8 px-2 text-xs border border-primary-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none bg-white dark:bg-slate-600 cursor-pointer"
-                                                      >
-                                                        {availableItemUoms.map(uom => (
-                                                          <option key={uom} value={uom}>{uom}</option>
-                                                        ))}
-                                                      </select>
-                                                    ) : (
-                                                      <span className="inline-flex items-center justify-center px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium rounded text-xs uppercase">{itemUom}</span>
-                                                    )}
-                                                  </td>
-                                                  <td className="px-5 py-4 text-right text-gray-600 dark:text-gray-300">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
-                                                  <td className="px-5 py-4 text-right font-bold text-gray-900 dark:text-white">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
-                                                  {/* Actions - only show before invoice */}
-                                                  {canEditItem && (
-                                                    <td className="px-4 py-4 text-center">
-                                                      {isEditing ? (
-                                                        <div className="flex items-center justify-center gap-1">
-                                                          <button
-                                                            onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
-                                                            disabled={isLoading}
-                                                            className="p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors disabled:opacity-50"
-                                                            title="Save"
-                                                          >
-                                                            {isLoading ? (
-                                                              <div className="w-4 h-4 border-2 border-green-300 border-t-green-600 rounded-full animate-spin"></div>
-                                                            ) : (
-                                                              <CheckCircle size={16} />
-                                                            )}
-                                                          </button>
-                                                          <button
-                                                            onClick={() => { setEditingOrderItem(null); setEditItemQuantity(0); setEditItemUom('') }}
-                                                            className="p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-600 rounded transition-colors"
-                                                            title="Cancel"
-                                                          >
-                                                            <X size={16} />
-                                                          </button>
-                                                        </div>
-                                                      ) : isDeleting ? (
-                                                        <div className="flex items-center justify-center gap-1">
-                                                          <span className="text-xs text-red-600 dark:text-red-400 mr-1">Delete?</span>
-                                                          <button
-                                                            onClick={() => handleDeleteOrderItem(order.id, item.id)}
-                                                            disabled={isLoading}
-                                                            className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors disabled:opacity-50"
-                                                            title="Confirm Delete"
-                                                          >
-                                                            {isLoading ? (
-                                                              <div className="w-4 h-4 border-2 border-red-300 border-t-red-600 rounded-full animate-spin"></div>
-                                                            ) : (
-                                                              <CheckCircle size={16} />
-                                                            )}
-                                                          </button>
-                                                          <button
-                                                            onClick={() => setDeletingOrderItem(null)}
-                                                            className="p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-600 rounded transition-colors"
-                                                            title="Cancel"
-                                                          >
-                                                            <X size={16} />
-                                                          </button>
-                                                        </div>
-                                                      ) : (
-                                                        <div className="flex items-center justify-center gap-1">
-                                                          <button
-                                                            onClick={() => {
-                                                              setEditingOrderItem(item.id)
-                                                              setEditItemQuantity(item.quantity)
-                                                              setEditItemUom(itemUom)
-                                                              setDeletingOrderItem(null)
-                                                            }}
-                                                            disabled={isLoading || isEditing}
-                                                            className="p-1.5 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/30 rounded-lg transition-colors disabled:opacity-50"
-                                                            title="Edit Quantity & UOM"
-                                                          >
-                                                            <Pencil size={14} />
-                                                          </button>
-                                                          <button
-                                                            onClick={() => {
-                                                              setDeletingOrderItem(item.id)
-                                                              setEditingOrderItem(null)
-                                                            }}
-                                                            disabled={isLoading || order.order_items.length <= 1}
-                                                            className="p-1.5 text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                                            title={order.order_items.length <= 1 ? "Cannot delete the last item" : "Delete Item"}
-                                                          >
-                                                            <Trash2 size={14} />
-                                                          </button>
-                                                        </div>
-                                                      )}
-                                                    </td>
-                                                  )}
-                                                </tr>
-                                              )
-                                            })}
-                                          </tbody>
-                                        </table>
+                                                    </div>
+                                                  </div>
+                                                  <button
+                                                    onClick={() => handleAddOrderItem(order.id)}
+                                                    disabled={!itemData.product_id || addingItem[order.id]}
+                                                    className="w-full py-2.5 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed mt-2"
+                                                  >
+                                                    {addingItem[order.id] ? 'Adding...' : 'Add Item'}
+                                                  </button>
+                                                </>
+                                              )}
+                                            </div>
+                                          )
+                                        })()}
                                       </div>
-                                    </div>
+                                    )}
+                                  </div>
+                                )}
 
-                                    {/* Payments Section */}
-                                    <div className="space-y-4">
-                                      <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
-                                        <div className="flex items-center gap-3">
-                                          <div className="p-2 bg-gradient-to-br from-green-400 to-green-600 rounded-lg shadow-sm">
-                                            <CreditCard size={16} className="text-white" />
-                                          </div>
-                                          <h3 className="font-bold text-gray-900 dark:text-white">Payment History</h3>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 dark:bg-green-900/30 rounded-lg border border-green-100 dark:border-green-800">
-                                            <span className="text-xs font-medium text-green-600 dark:text-green-400">Paid:</span>
-                                            <span className="text-sm font-bold text-green-700 dark:text-green-300">{'\u20B9'}{paidAmount.toFixed(2)}</span>
-                                          </div>
-                                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-900/30 rounded-lg border border-red-100 dark:border-red-800">
-                                            <span className="text-xs font-medium text-red-600 dark:text-red-400">Due:</span>
-                                            <span className="text-sm font-bold text-red-700 dark:text-red-300">{'\u20B9'}{Math.max(0, orderTotal - paidAmount).toFixed(2)}</span>
-                                          </div>
-                                        </div>
-                                      </div>
+                                {/* 3. Editable Order Items List */}
+                                <h4 className="text-[10px] font-bold text-gray-500 uppercase mb-2">Order Items</h4>
+                                <div className="bg-white dark:bg-slate-800 rounded-lg border border-gray-100 dark:border-slate-700 divide-y divide-gray-100 dark:divide-slate-700">
+                                  {order.order_items.map((item, idx) => {
+                                    const isEditing = editingOrderItem === item.id
+                                    const itemUom = typeof item.order_uom === 'object' ? (item.order_uom as any)?.code : item.order_uom
 
-                                      <div className="bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl p-5 shadow-sm">
-                                        {/* Payment Form - Only show if invoice exists (ERP standard) */}
-                                        {!invoiceInfo ? (
-                                          // No invoice - show message to generate invoice first
-                                          <div className="mb-5 pb-5 border-b border-gray-100 dark:border-slate-600">
-                                            <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-3 tracking-wider">Record Payment</h4>
-                                            <div className="flex items-center gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
-                                              <div className="p-2 bg-amber-100 dark:bg-amber-800/50 rounded-lg">
-                                                <FileText size={18} className="text-amber-600 dark:text-amber-400" />
+                                    // Logic to fetch available UOMs for editing
+                                    // Note: We use a simplified UOM list or fetch it when editing starts, matching desktop logic roughly
+                                    // For simplicity in mobile, we use generic UOMs or current UOM
+                                    const availableEditUoms = ['CARTON', 'BOX', 'JAR', 'SHEET'] // Simplified for mobile UI or fetch dynamically
+
+                                    return (
+                                      <div key={idx} className="p-3">
+                                        <div className="flex justify-between items-start mb-2">
+                                          <p className="font-medium text-gray-800 dark:text-gray-200 text-sm">{item.product_name}</p>
+                                          {!isEditing && (
+                                            <span className="font-semibold text-gray-900 dark:text-white text-sm">{'\u20B9'}{(item.total_price || 0).toFixed(2)}</span>
+                                          )}
+                                        </div>
+
+                                        {isEditing ? (
+                                          <div className="bg-gray-50 dark:bg-slate-700/50 p-2 rounded-lg space-y-2">
+                                            <div className="flex gap-2">
+                                              <div className="flex-1">
+                                                <label className="text-[10px] font-medium text-gray-500 uppercase">UOM</label>
+                                                <select
+                                                  className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
+                                                  value={editItemUom}
+                                                  onChange={e => setEditItemUom(e.target.value)}
+                                                >
+                                                  {availableEditUoms.map(u => <option key={u} value={u}>{u}</option>)}
+                                                </select>
                                               </div>
-                                              <div>
-                                                <p className="text-sm font-medium text-amber-800 dark:text-amber-300">Invoice Required</p>
-                                                <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">Generate an invoice first to record payments (ERP standard)</p>
+                                              <div className="w-20">
+                                                <label className="text-[10px] font-medium text-gray-500 uppercase">Qty</label>
+                                                <input
+                                                  type="number"
+                                                  className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
+                                                  value={editItemQuantity}
+                                                  onChange={e => setEditItemQuantity(Number(e.target.value))}
+                                                />
                                               </div>
                                             </div>
-                                          </div>
-                                        ) : Math.max(0, orderTotal - paidAmount) > 1 && canModifyOrders && order.status !== 'cancelled' ? (
-                                          <div className="mb-5 pb-5 border-b border-gray-100 dark:border-slate-600">
-                                            <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-3 tracking-wider">Record Payment</h4>
-                                            <div className="grid grid-cols-12 gap-2">
-                                              <input
-                                                type="number"
-                                                placeholder="Amount"
-                                                className="col-span-3 h-9 rounded border-gray-300 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none"
-                                                value={paymentFormData[order.id]?.amount || ''}
-                                                onChange={e => setPaymentFormData(prev => ({
-                                                  ...prev,
-                                                  [order.id]: {
-                                                    amount: parseFloat(e.target.value) || 0,
-                                                    payment_mode: prev[order.id]?.payment_mode || 'cash',
-                                                    reference_note: prev[order.id]?.reference_note || ''
-                                                  }
-                                                }))}
-                                              />
-                                              <select
-                                                className="col-span-3 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm border px-3 focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none cursor-pointer text-gray-700 dark:text-gray-200"
-                                                value={paymentFormData[order.id]?.payment_mode || 'cash'}
-                                                onChange={e => setPaymentFormData(prev => ({
-                                                  ...prev,
-                                                  [order.id]: {
-                                                    amount: prev[order.id]?.amount || 0,
-                                                    payment_mode: e.target.value,
-                                                    reference_note: prev[order.id]?.reference_note || ''
-                                                  }
-                                                }))}
-                                              >
-                                                <option value="cash">Cash</option>
-                                                <option value="upi">UPI</option>
-                                                <option value="bank_transfer">Bank Transfer</option>
-                                                <option value="cheque">Cheque</option>
-                                              </select>
-                                              <input
-                                                type="text"
-                                                placeholder="Reference / Note"
-                                                className="col-span-4 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none text-gray-700 dark:text-gray-200 placeholder:text-gray-400"
-                                                value={paymentFormData[order.id]?.reference_note || ''}
-                                                onChange={e => setPaymentFormData(prev => ({
-                                                  ...prev,
-                                                  [order.id]: {
-                                                    amount: prev[order.id]?.amount || 0,
-                                                    payment_mode: prev[order.id]?.payment_mode || 'cash',
-                                                    reference_note: e.target.value
-                                                  }
-                                                }))}
-                                              />
+                                            <div className="flex justify-end gap-2 pt-1">
                                               <button
-                                                onClick={() => handleAddPayment(order.id)}
-                                                className="col-span-2 h-10 bg-gradient-to-r from-green-500 to-green-600 text-white rounded-lg text-sm font-semibold hover:from-green-600 hover:to-green-700 shadow-md shadow-green-500/20 transition-all flex items-center justify-center gap-1.5"
+                                                onClick={() => setEditingOrderItem(null)}
+                                                className="px-2 py-1 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded"
                                               >
-                                                <CheckCircle size={14} />
-                                                Record
+                                                Cancel
+                                              </button>
+                                              <button
+                                                onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
+                                                className="px-2 py-1 text-xs font-medium text-white bg-green-600 rounded shadow-sm"
+                                              >
+                                                Save
                                               </button>
                                             </div>
                                           </div>
-                                        ) : null}
+                                        ) : (
+                                          <div className="flex items-center justify-between">
+                                            <p className="text-xs text-gray-500">{itemUom} x {item.quantity}</p>
 
-                                        {/* History List */}
-                                        <div className="space-y-2.5">
-                                          {payments[order.id]?.length > 0 ? (
-                                            payments[order.id].map(payment => {
-                                              const paymentAmount = (payment as any).amount_received ?? payment.amount ?? 0
-                                              const paymentStatus = (payment as any).status?.toUpperCase?.() || (payment as any).status
-                                              const isVoid = paymentStatus === 'VOID'
-                                              return (
-                                                <div key={payment.id} className={`flex justify-between items-center p-3.5 rounded-xl border transition-colors ${isVoid
-                                                  ? 'bg-gradient-to-r from-gray-100 to-red-50/30 dark:from-slate-600 dark:to-red-900/20 border-gray-200 dark:border-slate-500 opacity-60 line-through'
-                                                  : 'bg-gradient-to-r from-gray-50 to-green-50/30 dark:from-slate-600 dark:to-green-900/20 border-gray-100 dark:border-slate-500 hover:border-green-200 dark:hover:border-green-700'
-                                                  }`}>
-                                                  <div className="flex gap-3 items-center">
-                                                    <div className={`w-2.5 h-2.5 rounded-full shadow-sm ${isVoid ? 'bg-gray-400' : 'bg-gradient-to-br from-green-400 to-green-600'}`}></div>
-                                                    <div className="flex flex-col">
-                                                      <span className="font-semibold text-gray-800 dark:text-gray-200 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
-                                                      <span className="text-gray-500 dark:text-gray-400 text-xs">{new Date((payment as any).payment_date || payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
-                                                    </div>
-                                                  </div>
-                                                  <div className={`font-bold text-base ${isVoid ? 'text-gray-400 dark:text-gray-500' : 'text-green-700 dark:text-green-400'}`}>
-                                                    {isVoid && <span className="text-xs font-normal mr-1">(VOID)</span>}
-                                                    {'\u20B9'}{paymentAmount.toFixed(2)}
-                                                  </div>
-                                                </div>
-                                              )
-                                            })
-                                          ) : (
-                                            <div className="text-center py-6">
-                                              <div className="w-12 h-12 mx-auto mb-2 bg-gray-100 dark:bg-slate-600 rounded-xl flex items-center justify-center">
-                                                <CreditCard size={20} className="text-gray-400 dark:text-gray-500" />
+                                            {/* Item Actions */}
+                                            {canModifyOrders && (order as any).invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
+                                              <div className="flex items-center gap-1">
+                                                <button
+                                                  onClick={() => {
+                                                    setEditingOrderItem(item.id)
+                                                    setEditItemQuantity(item.quantity)
+                                                    setEditItemUom(itemUom)
+                                                  }}
+                                                  className="p-1.5 text-blue-600 bg-blue-50 rounded hover:bg-blue-100"
+                                                >
+                                                  <Pencil size={12} />
+                                                </button>
+                                                <button
+                                                  onClick={() => handleDeleteOrderItem(order.id, item.id)}
+                                                  className="p-1.5 text-red-600 bg-red-50 rounded hover:bg-red-100"
+                                                >
+                                                  <Trash2 size={12} />
+                                                </button>
                                               </div>
-                                              <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded</p>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                                {(order as any).dispatch_status === 'dispatched' && (
+                                  <div className="mt-3 p-2 bg-purple-50 dark:bg-purple-900/20 rounded-lg border border-purple-100 dark:border-purple-800 flex items-center gap-2">
+                                    <span className="text-xs font-semibold text-purple-700 dark:text-purple-300">Order Dispatched</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                      {/* Bottom spacer for FAB if needed */}
+                      <div className="h-12"></div>
+                    </div>
+
+                    <table className="hidden lg:table w-full text-left border-collapse table-fixed">
+                      <thead>
+                        <tr className="bg-gradient-to-r from-slate-50 via-gray-50 to-slate-50 dark:from-slate-700 dark:via-slate-700 dark:to-slate-700 border-y border-gray-200 dark:border-slate-600">
+                          <th className="px-3 py-3 w-8"></th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 w-[18%]">Order Details</th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 w-[22%]">Customer</th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center w-[15%]">Status</th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-center w-[13%]">Payment</th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right w-[17%]">Total</th>
+                          <th className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 text-right w-[15%]">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-slate-700 bg-white dark:bg-slate-800">
+                        {filteredOrders.map((order) => {
+                          const isExpanded = expandedOrders[order.id]
+                          // Calculate paid amount - include POSTED status (ERP), completed, or null status (legacy)
+                          // Support both 'amount' (old) and 'amount_received' (new ERP) fields
+                          const paidAmount = ((payments[order.id] || [])
+                            .filter(p => {
+                              const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                              return status === 'POSTED' || status === 'completed' || !status
+                            })
+                            .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
+
+                          // Use invoice total_amount if available (includes discounts), otherwise use order total
+                          const invoiceInfo = invoices[order.id]
+                          const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
+                          // Always use DB total_amount; never compute totals in JS
+                          const orderSubtotal = order.total_amount ?? 0
+                          // If multiple invoices exist, sum all their total_amounts; otherwise use single invoice or order subtotal
+                          const orderTotal = allOrderInvoices.length > 0
+                            ? allOrderInvoices.reduce((sum: number, inv: any) => sum + (inv.total_amount || 0), 0)
+                            : (invoiceInfo?.total_amount !== undefined && invoiceInfo?.total_amount !== null)
+                              ? invoiceInfo.total_amount
+                              : orderSubtotal
+
+                          // Helper for status colors
+                          const getStatusColor = (status: string) => {
+                            const isDark = resolvedTheme === 'dark';
+
+                            switch (status) {
+                              case 'completed': case 'paid': case 'invoiced':
+                                return isDark ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200';
+                              case 'processing': case 'partial':
+                                return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200';
+                              case 'cancelled': case 'unpaid':
+                                return isDark ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200';
+                              case 'dispatched':
+                                return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200';
+                              default:
+                                return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-700 border-gray-200';
+                            }
+                          }
+
+                          return (
+                            <React.Fragment key={order.id}>
+                              <tr className={`group hover:bg-gradient-to-r hover:from-primary-50/30 hover:to-transparent dark:hover:from-primary-900/10 transition-all duration-200 cursor-pointer ${isExpanded ? 'bg-gradient-to-r from-primary-50/50 to-blue-50/30 dark:from-primary-900/20 dark:to-blue-900/10' : ''}`}
+                                onClick={() => setExpandedOrders(prev => ({ ...prev, [order.id]: !prev[order.id] }))}>
+                                <td className="px-3 py-4">
+                                  <div className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-200 ${isExpanded ? 'bg-primary-100 dark:bg-primary-900/50 rotate-90' : 'bg-gray-100 dark:bg-slate-700 group-hover:bg-primary-100 dark:group-hover:bg-primary-900/50'}`}>
+                                    <ChevronRight size={14} className={`transition-colors ${isExpanded ? 'text-primary-600' : 'text-gray-400 group-hover:text-primary-500'}`} />
+                                  </div>
+                                </td>
+                                <td className="px-3 py-4">
+                                  <div className="flex flex-col">
+                                    <span className="font-semibold text-gray-900 dark:text-white text-sm">{(order as any).order_number || order.id.slice(0, 8)}</span>
+                                    <span className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-4">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm flex-shrink-0">
+                                      {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
+                                    </div>
+                                    <div className="flex flex-col min-w-0">
+                                      <span className="font-medium text-gray-900 dark:text-white text-sm truncate">{(order as any).customer_name || 'Guest'}</span>
+                                      <span className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                                        {(order as any).customer_level_snapshot && <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-600 text-gray-600 dark:text-gray-300 font-medium mr-1 text-[10px]">{(order as any).customer_level_snapshot}</span>}
+                                        {(order as any).customer_phone || ''}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-4 text-center">
+                                  <div className="flex flex-col gap-1 items-center">
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
+                                      {order.status}
+                                    </span>
+                                    {(order as any).dispatch_status === 'dispatched' && (
+                                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${expandedOrders[order.id] ? '' : ''} ${resolvedTheme === 'dark'
+                                        ? 'bg-purple-600 text-white border-purple-600'
+                                        : 'bg-purple-100 text-purple-700 border-purple-200'
+                                        }`}>
+                                        Dispatched
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-4 text-center">
+                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
+                                    {(order as any).payment_status || 'UNPAID'}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-4 text-right">
+                                  <div className="flex flex-col items-end">
+                                    {/* Always show grand total - use invoice total_amount if available, otherwise order subtotal */}
+                                    <span className="font-bold text-gray-900 dark:text-white text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</span>
+                                    {/* Show discount indicator if discount was applied */}
+                                    {invoiceInfo?.total_amount !== undefined && (invoiceInfo as any).discount_amount > 0 && (
+                                      <span className="text-xs text-green-600 font-medium">
+                                        (Discount Applied)
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-4 text-right">
+                                  <div className="flex justify-end items-center gap-2">
+                                    {(order as any).invoice_status === 'invoiced' ? (
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          router.push(`/orders/${order.id}/invoice`)
+                                        }}
+                                        className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors tooltip-trigger"
+                                        title="View Invoice"
+                                      >
+                                        <FileText size={18} />
+                                      </button>
+                                    ) : (
+                                      canModifyOrders && order.status !== 'cancelled' && (
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            handleGenerateInvoice(order.id)
+                                          }}
+                                          disabled={generatingInvoice[order.id]}
+                                          className="p-2 text-gray-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+                                          title="Generate Invoice"
+                                        >
+                                          {generatingInvoice[order.id] ? <div className="w-4 h-4 border-2 border-gray-300 border-t-gray-500 rounded-full animate-spin"></div> : <FilePlus size={18} />}
+                                        </button>
+                                      )
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {/* EXPANDED DETAILS ROW */}
+                              {isExpanded && (
+                                <tr className="bg-gradient-to-br from-slate-50 via-gray-50/50 to-blue-50/30 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
+                                  <td colSpan={7} className="px-6 py-8 border-t border-primary-100 dark:border-primary-900/30">
+                                    <div className="space-y-6 pl-10">
+                                      {/* Management Actions Bar - Premium Design */}
+                                      <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl shadow-lg shadow-gray-100/50 dark:shadow-slate-900/20">
+                                        <div className="flex items-center gap-4">
+                                          <div className="flex items-center gap-2">
+                                            <div className="p-2 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-600 dark:to-slate-700 rounded-lg">
+                                              <Package size={16} className="text-gray-600 dark:text-gray-300" />
                                             </div>
+                                            <h4 className="text-sm font-bold text-gray-700 dark:text-gray-200">Quick Actions</h4>
+                                          </div>
+                                          <div className="h-6 w-px bg-gray-200 dark:bg-slate-600"></div>
+                                          {/* Status & Invoice Info */}
+                                          <div className="flex gap-4 text-sm">
+                                            {(order as any).invoice_status === 'invoiced' && (() => {
+                                              const allInvoices = invoices[`${order.id}_all`] as any[] || (invoices[order.id] ? [invoices[order.id]] : [])
+                                              return allInvoices.length > 0 ? (
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                  {allInvoices.map((inv: any, idx: number) => (
+                                                    <button
+                                                      key={inv.id}
+                                                      onClick={(e) => {
+                                                        e.stopPropagation()
+                                                        router.push(`/orders/${order.id}/invoice?invoiceId=${inv.id}`)
+                                                      }}
+                                                      className="flex items-center gap-1.5 text-green-700 bg-green-50 hover:bg-green-100 px-2 py-1 rounded border border-green-100 transition-colors cursor-pointer"
+                                                      title={inv.category_name ? `${inv.category_name} - GST ${inv.gst_rate || 5}%` : 'View Invoice'}
+                                                    >
+                                                      <FileText size={14} />
+                                                      <span className="font-medium text-xs">{inv.invoice_number}</span>
+                                                      {inv.gst_rate && inv.gst_rate !== 5 && (
+                                                        <span className="text-[9px] bg-orange-100 text-orange-700 px-1 rounded">{inv.gst_rate}%</span>
+                                                      )}
+                                                    </button>
+                                                  ))}
+                                                  {allInvoices.length > 1 && (
+                                                    <span className="text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
+                                                      {allInvoices.length} invoices
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : null
+                                            })()}
+                                          </div>
+                                        </div>
+                                        <div className="flex gap-2">
+                                          {/* Dispatch Action */}
+                                          {canModifyOrders && (order as any).dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
+                                            const invoiceStatus = (order as any).invoice_status
+                                            const paymentStatus = (order as any).payment_status
+                                            const canDispatch = invoiceStatus === 'invoiced' && (paymentStatus === 'partial' || paymentStatus === 'paid')
+
+                                            return (
+                                              <button
+                                                className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors ${canDispatch
+                                                  ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-sm'
+                                                  : 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                                                  }`}
+                                                onClick={() => handleDispatchOrder(order.id)}
+                                                disabled={!canDispatch}
+                                                title={canDispatch ? 'Dispatch this order' : 'Invoice and Payment required to dispatch'}
+                                              >
+                                                <Truck size={16} />
+                                                Dispatch Order
+                                              </button>
+                                            )
+                                          })()}
+
+                                          {/* Reverse Dispatch */}
+                                          {canModifyOrders && (order as any).dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
+                                            <button
+                                              onClick={() => handleOpenReverseDispatchModal(order.id)}
+                                              className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
+                                            >
+                                              <RotateCcw size={16} /> Reverse Dispatch
+                                            </button>
+                                          )}
+
+                                          {/* Cancel Action */}
+                                          {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (order as any).dispatch_status === 'not_dispatched' && (
+                                            <button
+                                              onClick={() => {
+                                                setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
+                                                setCancelOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
+                                              }}
+                                              className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-red-600 border border-red-200 rounded-lg hover:bg-red-50 hover:border-red-300 shadow-sm transition-colors"
+                                            >
+                                              Cancel Order
+                                            </button>
+                                          )}
+
+                                          {/* Delete Order - Superadmin Only */}
+                                          {isSuperadmin && (
+                                            <button
+                                              onClick={() => {
+                                                setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
+                                                setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
+                                              }}
+                                              className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-600 text-white border border-red-600 rounded-lg hover:bg-red-700 shadow-sm transition-colors"
+                                            >
+                                              <Trash2 size={16} />
+                                              Delete Order
+                                            </button>
                                           )}
                                         </div>
                                       </div>
-                                    </div>
-                                  </div>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
 
-          {/* Modals Section */}
-          {orders.map(order => (
-            <React.Fragment key={`modals-${order.id}`}>
-              {/* Cancel Order Modal */}
-              {showCancelOrderModal[order.id] && (
-                <div style={{
-                  position: 'fixed',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  zIndex: 1000
-                }}>
-                  <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
-                    <h2 className="text-xl font-bold mb-4 text-gray-900">Cancel Order</h2>
+                                      <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
+                                        {/* Order Items Section */}
+                                        <div className="space-y-4">
+                                          <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
+                                            <div className="flex items-center gap-3">
+                                              <div className="p-2 bg-gradient-to-br from-blue-400 to-blue-600 rounded-lg shadow-sm">
+                                                <Package size={16} className="text-white" />
+                                              </div>
+                                              <h3 className="font-bold text-gray-900 dark:text-white">Order Items</h3>
+                                            </div>
+                                            {canModifyOrders && order.status !== 'cancelled' && (
+                                              <button
+                                                onClick={() => {
+                                                  setShowAddItemForm(prev => ({ ...prev, [order.id]: !prev[order.id] }))
+                                                  setAddItemData(prev => ({
+                                                    ...prev,
+                                                    [order.id]: { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
+                                                  }))
+                                                }}
+                                                className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg transition-all ${showAddItemForm[order.id]
+                                                  ? 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-slate-600 dark:text-gray-300'
+                                                  : 'bg-primary-50 text-primary-600 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-400'
+                                                  }`}
+                                              >
+                                                <Plus size={14} />
+                                                {showAddItemForm[order.id] ? 'Cancel' : 'Add Item'}
+                                              </button>
+                                            )}
+                                          </div>
 
-                    <div className="mb-4 text-sm text-gray-600">
-                      <strong>Order ID:</strong> {order.id.substring(0, 8)}...
-                    </div>
+                                          {/* Add Item Form - Clean Minimal Design */}
+                                          {showAddItemForm[order.id] && (
+                                            <div className="mb-6 animate-in fade-in duration-200">
+                                              <div className="bg-white dark:bg-slate-800 border-2 border-dashed border-primary-200 dark:border-slate-600 rounded-xl p-6">
+                                                {/* Header */}
+                                                <div className="flex items-center justify-between pb-4 border-b border-gray-100 dark:border-slate-700 mb-5">
+                                                  <div className="flex items-center gap-3">
+                                                    <div className="w-10 h-10 bg-primary-100 dark:bg-primary-900/30 rounded-xl flex items-center justify-center">
+                                                      <Plus size={20} className="text-primary-600 dark:text-primary-400" />
+                                                    </div>
+                                                    <div>
+                                                      <h4 className="font-semibold text-gray-900 dark:text-white">Add Item to Order</h4>
+                                                      <p className="text-xs text-gray-500 dark:text-gray-400">Select category, product, and quantity</p>
+                                                    </div>
+                                                  </div>
+                                                  <button
+                                                    onClick={() => setShowAddItemForm(prev => ({ ...prev, [order.id]: false }))}
+                                                    className="p-2 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600"
+                                                  >
+                                                    <X size={18} />
+                                                  </button>
+                                                </div>
 
-                    <div className="mb-4">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Cancel Reason *</label>
-                      <textarea
-                        value={cancelOrderData[order.id]?.reason || ''}
-                        onChange={(e) => {
-                          setCancelOrderData(prev => ({
-                            ...prev,
-                            [order.id]: {
-                              reason: e.target.value
-                            }
-                          }))
-                        }}
-                        placeholder="Enter reason for cancelling this order"
-                        required
-                        rows={4}
-                        className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
-                      />
-                    </div>
+                                                {/* Form Content */}
+                                                <div>
+                                                  {(() => {
+                                                    const orderProducts = priceableProducts[order.id] || []
+                                                    const isLoadingProducts = loadingPriceableProducts[order.id]
 
-                    <div className="flex justify-end gap-3 mt-6">
-                      <button
-                        className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
-                        onClick={() => {
-                          setShowCancelOrderModal(prev => ({ ...prev, [order.id]: false }))
-                          setCancelOrderData(prev => ({
-                            ...prev,
-                            [order.id]: { reason: '' }
-                          }))
-                        }}
-                        disabled={cancelOrderLoading[order.id]}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50"
-                        onClick={() => handleCancelOrder(
-                          order.id,
-                          cancelOrderData[order.id]?.reason || ''
-                        )}
-                        disabled={cancelOrderLoading[order.id] || !cancelOrderData[order.id]?.reason.trim()}
-                      >
-                        {cancelOrderLoading[order.id] ? 'Cancelling...' : 'Confirm Cancel'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
+                                                    if (!orderProducts.length && !isLoadingProducts && !priceableProducts[order.id]) {
+                                                      fetchPriceableProducts(order.id)
+                                                    }
 
-              {/* Delete Order Modal - Superadmin Only */}
-              {showDeleteOrderModal[order.id] && isSuperadmin && (
-                <div style={{
-                  position: 'fixed',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  backgroundColor: 'rgba(0, 0, 0, 0.6)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  zIndex: 1000
-                }}>
-                  <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
-                        <Trash2 className="text-red-600" size={20} />
-                      </div>
-                      <h2 className="text-xl font-bold text-gray-900">Delete Order</h2>
-                    </div>
+                                                    const itemData = addItemData[order.id] || { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }
 
-                    <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
-                      <p className="text-sm text-red-800 font-medium">⚠️ Warning: This action cannot be undone!</p>
-                      <p className="text-xs text-red-600 mt-1">This will permanently delete the order and all associated items, payments, and dispatches from the database.</p>
-                    </div>
+                                                    const categoryGroups = orderProducts.reduce((acc, p) => {
+                                                      if (!acc[p.category_name]) acc[p.category_name] = []
+                                                      acc[p.category_name].push(p)
+                                                      return acc
+                                                    }, {} as Record<string, typeof orderProducts>)
 
-                    <div className="mb-4 text-sm text-gray-600 flex flex-col gap-1">
-                      <div><strong>Order ID:</strong> {order.id.substring(0, 8)}...</div>
-                      <div><strong>Customer:</strong> {(order as any).customer_name || 'N/A'}</div>
-                      <div><strong>Items:</strong> {order.order_items?.length || 0}</div>
-                    </div>
+                                                    const categoryNames = Object.keys(categoryGroups).sort()
+                                                    const categoryProducts = itemData.category_id ? (categoryGroups[itemData.category_id] || []) : []
+                                                    const searchTerm = addItemProductSearch[order.id] || ''
+                                                    const filteredProducts = searchTerm
+                                                      ? categoryProducts.filter(p => p.product_name.toLowerCase().includes(searchTerm.toLowerCase()) || p.sku.toLowerCase().includes(searchTerm.toLowerCase()))
+                                                      : categoryProducts
+                                                    const selectedProduct = itemData.product_id ? orderProducts.find(p => p.sku === itemData.product_id) : null
 
-                    <div className="mb-4">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Deletion *</label>
-                      <textarea
-                        value={deleteOrderData[order.id]?.reason || ''}
-                        onChange={(e) => {
-                          setDeleteOrderData(prev => ({
-                            ...prev,
-                            [order.id]: {
-                              reason: e.target.value
-                            }
-                          }))
-                        }}
-                        placeholder="Enter detailed reason for deleting this order (required)"
-                        required
-                        rows={4}
-                        className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
-                      />
-                    </div>
+                                                    const selectedCategoryName = itemData.category_id?.toLowerCase() || ''
+                                                    const isConfectioneryProduct = selectedCategoryName.includes('confectionery')
+                                                    const isBatteriesProduct = selectedCategoryName.includes('batter')
+                                                    const isHairDyeProduct = selectedCategoryName.includes('hair') || selectedCategoryName.includes('dye')
+                                                    const isToothbrushProduct = selectedCategoryName.includes('banat') || selectedCategoryName.includes('toothbrush')
 
-                    <div className="flex justify-end gap-3 mt-6">
-                      <button
-                        className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
-                        onClick={() => {
-                          setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: false }))
-                          setDeleteOrderData(prev => ({
-                            ...prev,
-                            [order.id]: { reason: '' }
-                          }))
-                        }}
-                        disabled={deleteOrderLoading[order.id]}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50 flex items-center gap-2"
-                        onClick={() => handleDeleteOrder(
-                          order.id,
-                          deleteOrderData[order.id]?.reason || ''
-                        )}
-                        disabled={deleteOrderLoading[order.id] || !deleteOrderData[order.id]?.reason.trim()}
-                      >
-                        {deleteOrderLoading[order.id] ? (
-                          <>
-                            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                            Deleting...
-                          </>
-                        ) : (
-                          <>
-                            <Trash2 size={16} />
-                            Permanently Delete
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
+                                                    const getProductUoms = () => {
+                                                      if (isConfectioneryProduct) return ['CARTON', 'JAR']
+                                                      if (isBatteriesProduct) return ['CARTON', 'BOX', 'SHEET']
+                                                      if (isHairDyeProduct) return ['CARTON', 'BOX']
+                                                      if (isToothbrushProduct) return ['CARTON', 'BOX']
+                                                      return ['CARTON']
+                                                    }
+                                                    const availableUoms = getProductUoms()
 
-              {/* Reverse Dispatch Modal */}
-              {showReverseDispatchModal[order.id] && (
-                <div style={{
-                  position: 'fixed',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  zIndex: 1000
-                }}>
-                  <div className="bg-white p-6 rounded-lg max-w-[600px] w-[90%] maxHeight-[80vh] overflow-auto shadow-xl animate-in fade-in zoom-in-95 duration-200">
-                    <h2 className="text-xl font-bold mb-4 text-gray-900">Reverse Dispatch</h2>
+                                                    if (isLoadingProducts) {
+                                                      return (
+                                                        <div className="flex flex-col items-center justify-center py-12 text-gray-500">
+                                                          <div className="w-10 h-10 border-3 border-gray-200 border-t-primary-500 rounded-full animate-spin mb-4"></div>
+                                                          <p className="text-sm font-medium">Loading products...</p>
+                                                          <p className="text-xs text-gray-400 mt-1">Fetching priceable items</p>
+                                                        </div>
+                                                      )
+                                                    }
 
-                    {dispatches[order.id] ? (
-                      dispatches[order.id].length > 0 ? (
-                        (() => {
-                          const nonReversedDispatches = dispatches[order.id].filter(d => !d.is_reversed)
-                          return nonReversedDispatches.length > 0 ? (
-                            <div>
-                              <h3 className="font-semibold text-gray-700 mb-3">Dispatch Records:</h3>
-                              <div className="border rounded-lg overflow-hidden mb-5">
-                                <table className="w-full text-sm text-left">
-                                  <thead className="bg-gray-50 text-gray-500">
-                                    <tr>
-                                      <th className="px-3 py-2">ID</th>
-                                      <th className="px-3 py-2">Product</th>
-                                      <th className="px-3 py-2">Qty</th>
-                                      <th className="px-3 py-2">Action</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-gray-100">
-                                    {dispatches[order.id].map((dispatch) => (
-                                      !dispatch.is_reversed && (
-                                        <tr key={dispatch.id} className={reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'bg-blue-50' : ''}>
-                                          <td className="px-3 py-2 text-gray-600 font-mono text-xs">{dispatch.id.substring(0, 8)}...</td>
-                                          <td className="px-3 py-2 text-gray-900">{inventoryItemsMap[dispatch.inventory_item_id] || dispatch.inventory_item_id.substring(0, 8)}</td>
-                                          <td className="px-3 py-2 text-gray-900">{dispatch.quantity}</td>
-                                          <td className="px-3 py-2">
-                                            <button
-                                              className={`px-2 py-1 rounded text-xs font-medium border transition-colors ${reverseDispatchData[order.id]?.dispatchId === dispatch.id
-                                                ? 'bg-blue-600 text-white border-blue-600'
-                                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                                                }`}
-                                              onClick={() => {
-                                                setReverseDispatchData(prev => ({
-                                                  ...prev,
-                                                  [order.id]: {
-                                                    dispatchId: dispatch.id,
-                                                    reason: prev[order.id]?.reason || ''
+                                                    if (orderProducts.length === 0 && priceableProducts[order.id]) {
+                                                      return (
+                                                        <div className="text-center py-12">
+                                                          <div className="w-16 h-16 bg-gray-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
+                                                            <Package size={28} className="text-gray-400" />
+                                                          </div>
+                                                          <p className="text-gray-600 dark:text-gray-300 font-medium">No products available</p>
+                                                          <p className="text-xs text-gray-400 mt-1">Check price list configuration</p>
+                                                        </div>
+                                                      )
+                                                    }
+
+                                                    return (
+                                                      <div>
+                                                        {/* Form Grid - Clean and Simple */}
+                                                        <div className="grid grid-cols-12 gap-4 items-end mb-4">
+                                                          {/* Category - 3 cols */}
+                                                          <div className="col-span-12 sm:col-span-6 lg:col-span-3">
+                                                            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                              Category <span className="text-red-400">*</span>
+                                                            </label>
+                                                            <select
+                                                              className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none appearance-none"
+                                                              value={itemData.category_id || ''}
+                                                              onChange={(e) => {
+                                                                setAddItemData(prev => ({ ...prev, [order.id]: { category_id: e.target.value, product_id: '', order_uom: 'CARTON', quantity: 1 } }))
+                                                                setAddItemProductSearch(prev => ({ ...prev, [order.id]: '' }))
+                                                              }}
+                                                              style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                            >
+                                                              <option value="">Select category</option>
+                                                              {categoryNames.map(catName => <option key={catName} value={catName}>{catName}</option>)}
+                                                            </select>
+                                                          </div>
+
+                                                          {/* Product Select with Search */}
+                                                          <div className="col-span-12 sm:col-span-6 lg:col-span-4">
+                                                            <div className="flex items-center justify-between mb-1.5">
+                                                              <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                                                                Product <span className="text-red-400">*</span>
+                                                              </label>
+                                                              {itemData.category_id && categoryProducts.length > 5 && (
+                                                                <input
+                                                                  type="text"
+                                                                  className="w-24 h-5 px-2 text-[10px] rounded border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 focus:ring-1 focus:ring-primary-500 outline-none"
+                                                                  placeholder="🔍 Filter"
+                                                                  value={addItemProductSearch[order.id] || ''}
+                                                                  onChange={e => setAddItemProductSearch(prev => ({ ...prev, [order.id]: e.target.value }))}
+                                                                />
+                                                              )}
+                                                            </div>
+                                                            <select
+                                                              className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
+                                                              value={itemData.product_id || ''}
+                                                              onChange={async e => {
+                                                                const selectedSku = e.target.value
+                                                                const product = orderProducts.find(p => p.sku === selectedSku)
+                                                                let uoms: string[] = productAvailableUoms[selectedSku] || []
+                                                                if (selectedSku && uoms.length === 0) {
+                                                                  uoms = await fetchAvailableUOMsForProduct(selectedSku)
+                                                                  setProductAvailableUoms(prev => ({ ...prev, [selectedSku]: uoms }))
+                                                                }
+                                                                const defaultUom = uoms[0] || product?.price_uom || 'CARTON'
+                                                                setAddItemData(prev => ({
+                                                                  ...prev,
+                                                                  [order.id]: { ...prev[order.id], product_id: selectedSku, order_uom: defaultUom }
+                                                                }))
+                                                              }}
+                                                              disabled={!itemData.category_id}
+                                                              style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                            >
+                                                              <option value="">{itemData.category_id ? `Select product (${filteredProducts.length})` : 'Select category first'}</option>
+                                                              {filteredProducts.map(p => <option key={p.sku} value={p.sku}>{p.product_name}</option>)}
+                                                            </select>
+                                                            {selectedProduct && (
+                                                              <div className="flex items-center gap-2 mt-2 px-2 animate-in fade-in">
+                                                                <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
+                                                                <span className="text-[10px] font-medium text-green-600 dark:text-green-400">
+                                                                  Pricing available for {selectedProduct.price_uom}
+                                                                </span>
+                                                              </div>
+                                                            )}
+                                                          </div>
+
+                                                          {/* UOM - 2 cols */}
+                                                          <div className="col-span-6 sm:col-span-3 lg:col-span-2">
+                                                            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                              UOM
+                                                            </label>
+                                                            <select
+                                                              className="w-full h-12 px-4 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all cursor-pointer outline-none disabled:opacity-50 disabled:cursor-not-allowed appearance-none"
+                                                              value={itemData.order_uom || 'CARTON'}
+                                                              onChange={(e) => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], order_uom: e.target.value } }))}
+                                                              disabled={!selectedProduct}
+                                                              style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%236b7280'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center', backgroundSize: '16px' }}
+                                                            >
+                                                              {availableUoms.map(uom => (
+                                                                <option key={uom} value={uom}>{uom}</option>
+                                                              ))}
+                                                            </select>
+                                                          </div>
+
+                                                          {/* Quantity - 1 col */}
+                                                          <div className="col-span-6 sm:col-span-3 lg:col-span-1">
+                                                            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+                                                              Qty
+                                                            </label>
+                                                            <input
+                                                              type="number"
+                                                              min="1"
+                                                              className="w-full h-12 px-3 bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm font-semibold text-center focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:bg-white dark:focus:bg-slate-600 transition-all outline-none"
+                                                              value={itemData.quantity}
+                                                              onChange={e => setAddItemData(prev => ({ ...prev, [order.id]: { ...prev[order.id], quantity: Math.max(1, parseInt(e.target.value) || 1) } }))}
+                                                            />
+                                                          </div>
+
+                                                          {/* Add Button - 2 cols */}
+                                                          <div className="col-span-12 lg:col-span-2">
+                                                            <button
+                                                              onClick={() => handleAddOrderItem(order.id)}
+                                                              disabled={addingItem[order.id] || !itemData.product_id}
+                                                              className="w-full h-12 bg-primary-600 hover:bg-primary-700 disabled:bg-gray-300 dark:disabled:bg-slate-600 text-white font-medium rounded-xl shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-2 disabled:cursor-not-allowed"
+                                                            >
+                                                              {addingItem[order.id] ? (
+                                                                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                                              ) : (
+                                                                <>
+                                                                  <Plus size={18} />
+                                                                  <span>Add</span>
+                                                                </>
+                                                              )}
+                                                            </button>
+                                                          </div>
+                                                        </div>
+
+                                                        {/* Selected Product Preview */}
+                                                        {selectedProduct && (
+                                                          <div className="p-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800/50 rounded-xl animate-in fade-in slide-in-from-bottom-2">
+                                                            <div className="flex items-center justify-between">
+                                                              <div className="flex items-center gap-3">
+                                                                <div className="p-2.5 bg-white dark:bg-slate-700 rounded-lg shadow-sm">
+                                                                  <Package size={20} className="text-green-600" />
+                                                                </div>
+                                                                <div>
+                                                                  <p className="font-semibold text-gray-800 dark:text-white">{selectedProduct.product_name}</p>
+                                                                  <p className="text-xs text-gray-500 dark:text-gray-400">{selectedProduct.sku}</p>
+                                                                </div>
+                                                              </div>
+                                                              <div className="text-right">
+                                                                <p className="text-sm font-bold text-green-700 dark:text-green-400">
+                                                                  Ready to add
+                                                                </p>
+                                                                <p className="text-xs text-gray-500">{itemData.quantity} × {itemData.order_uom}</p>
+                                                              </div>
+                                                            </div>
+                                                          </div>
+                                                        )}
+                                                      </div>
+                                                    )
+                                                  })()}
+                                                </div>
+                                              </div>
+                                            </div>
+                                          )}
+
+                                          {/* Items Table */}
+                                          <div className="border border-gray-200 dark:border-slate-600 rounded-xl overflow-hidden shadow-sm">
+                                            <table className="w-full text-sm text-left">
+                                              <thead className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-600 dark:to-slate-600 text-xs text-gray-600 dark:text-gray-300 uppercase tracking-wider">
+                                                <tr>
+                                                  <th className="px-5 py-3.5 font-bold">Product</th>
+                                                  <th className="px-5 py-3.5 text-center font-bold">Qty</th>
+                                                  <th className="px-5 py-3.5 text-center font-bold">UOM</th>
+                                                  <th className="px-5 py-3.5 text-right font-bold">Unit Price</th>
+                                                  <th className="px-5 py-3.5 text-right font-bold">Total</th>
+                                                  {/* Actions column - only show before invoice */}
+                                                  {(order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled' && (
+                                                    <th className="px-4 py-3.5 text-center font-bold">Actions</th>
+                                                  )}
+                                                </tr>
+                                              </thead>
+                                              <tbody className="divide-y divide-gray-100 dark:divide-slate-600 bg-white dark:bg-slate-700">
+                                                {order.order_items.map((item: any) => {
+                                                  const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
+                                                  const productName = inventoryItem?.product_name || 'Item'
+                                                  const productSku = inventoryItem?.sku || '-'
+                                                  // Get UOM code from joined uoms table
+                                                  const itemUom = item.order_uom?.code || 'CARTON'
+                                                  const isEditing = editingOrderItem === item.id
+                                                  const isDeleting = deletingOrderItem === item.id
+                                                  const isLoading = orderItemLoading[item.id]
+                                                  const canEditItem = (order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled'
+
+                                                  // Determine available UOMs based on product category
+                                                  const productData = inventoryItem?.sku ? products.find(p => p.sku === inventoryItem.sku) : null
+                                                  const categoryData = productData?.category_id ? categories.find(c => c.id === productData.category_id) : null
+                                                  const categoryNameLower = categoryData?.name?.toLowerCase() || ''
+
+                                                  const getAvailableUomsForItem = () => {
+                                                    if (categoryNameLower.includes('confectionery')) return ['CARTON', 'JAR']
+                                                    if (categoryNameLower.includes('batter')) return ['CARTON', 'BOX', 'SHEET']
+                                                    if (categoryNameLower.includes('hair') || categoryNameLower.includes('dye')) return ['CARTON', 'BOX']
+                                                    if (categoryNameLower.includes('banat') || categoryNameLower.includes('toothbrush')) return ['CARTON', 'BOX']
+                                                    if (categoryNameLower.includes('vinsa') || categoryNameLower.includes('paper')) return ['CARTON']
+                                                    return ['CARTON', 'BOX', 'PCS']
                                                   }
-                                                }))
-                                              }}
-                                            >
-                                              {reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'Selected' : 'Select'}
-                                            </button>
-                                          </td>
+                                                  const availableItemUoms = getAvailableUomsForItem()
+
+                                                  return (
+                                                    <tr key={item.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-600/50 transition-colors">
+                                                      <td className="px-5 py-4">
+                                                        <div className="font-medium text-gray-900 dark:text-white">{productName}</div>
+                                                        <div className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-0.5">{productSku}</div>
+                                                      </td>
+                                                      <td className="px-5 py-4 text-center">
+                                                        {isEditing ? (
+                                                          <input
+                                                            type="number"
+                                                            min="1"
+                                                            value={editItemQuantity}
+                                                            onChange={(e) => setEditItemQuantity(parseInt(e.target.value) || 1)}
+                                                            className="w-16 h-8 px-2 text-center text-sm border border-primary-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
+                                                          />
+                                                        ) : (
+                                                          <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gray-100 dark:bg-slate-600 text-gray-700 dark:text-gray-200 font-semibold rounded-lg text-sm">{item.quantity}</span>
+                                                        )}
+                                                      </td>
+                                                      <td className="px-5 py-4 text-center">
+                                                        {isEditing ? (
+                                                          <select
+                                                            value={editItemUom}
+                                                            onChange={(e) => setEditItemUom(e.target.value)}
+                                                            className="h-8 px-2 text-xs border border-primary-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none bg-white dark:bg-slate-600 cursor-pointer"
+                                                          >
+                                                            {availableItemUoms.map(uom => (
+                                                              <option key={uom} value={uom}>{uom}</option>
+                                                            ))}
+                                                          </select>
+                                                        ) : (
+                                                          <span className="inline-flex items-center justify-center px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium rounded text-xs uppercase">{itemUom}</span>
+                                                        )}
+                                                      </td>
+                                                      <td className="px-5 py-4 text-right text-gray-600 dark:text-gray-300">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
+                                                      <td className="px-5 py-4 text-right font-bold text-gray-900 dark:text-white">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
+                                                      {/* Actions - only show before invoice */}
+                                                      {canEditItem && (
+                                                        <td className="px-4 py-4 text-center">
+                                                          {isEditing ? (
+                                                            <div className="flex items-center justify-center gap-1">
+                                                              <button
+                                                                onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
+                                                                disabled={isLoading}
+                                                                className="p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors disabled:opacity-50"
+                                                                title="Save"
+                                                              >
+                                                                {isLoading ? (
+                                                                  <div className="w-4 h-4 border-2 border-green-300 border-t-green-600 rounded-full animate-spin"></div>
+                                                                ) : (
+                                                                  <CheckCircle size={16} />
+                                                                )}
+                                                              </button>
+                                                              <button
+                                                                onClick={() => { setEditingOrderItem(null); setEditItemQuantity(0); setEditItemUom('') }}
+                                                                className="p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-600 rounded transition-colors"
+                                                                title="Cancel"
+                                                              >
+                                                                <X size={16} />
+                                                              </button>
+                                                            </div>
+                                                          ) : isDeleting ? (
+                                                            <div className="flex items-center justify-center gap-1">
+                                                              <span className="text-xs text-red-600 dark:text-red-400 mr-1">Delete?</span>
+                                                              <button
+                                                                onClick={() => handleDeleteOrderItem(order.id, item.id)}
+                                                                disabled={isLoading}
+                                                                className="p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors disabled:opacity-50"
+                                                                title="Confirm Delete"
+                                                              >
+                                                                {isLoading ? (
+                                                                  <div className="w-4 h-4 border-2 border-red-300 border-t-red-600 rounded-full animate-spin"></div>
+                                                                ) : (
+                                                                  <CheckCircle size={16} />
+                                                                )}
+                                                              </button>
+                                                              <button
+                                                                onClick={() => setDeletingOrderItem(null)}
+                                                                className="p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-600 rounded transition-colors"
+                                                                title="Cancel"
+                                                              >
+                                                                <X size={16} />
+                                                              </button>
+                                                            </div>
+                                                          ) : (
+                                                            <div className="flex items-center justify-center gap-1">
+                                                              <button
+                                                                onClick={() => {
+                                                                  setEditingOrderItem(item.id)
+                                                                  setEditItemQuantity(item.quantity)
+                                                                  setEditItemUom(itemUom)
+                                                                  setDeletingOrderItem(null)
+                                                                }}
+                                                                disabled={isLoading || isEditing}
+                                                                className="p-1.5 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/30 rounded-lg transition-colors disabled:opacity-50"
+                                                                title="Edit Quantity & UOM"
+                                                              >
+                                                                <Pencil size={14} />
+                                                              </button>
+                                                              <button
+                                                                onClick={() => {
+                                                                  setDeletingOrderItem(item.id)
+                                                                  setEditingOrderItem(null)
+                                                                }}
+                                                                disabled={isLoading || order.order_items.length <= 1}
+                                                                className="p-1.5 text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                title={order.order_items.length <= 1 ? "Cannot delete the last item" : "Delete Item"}
+                                                              >
+                                                                <Trash2 size={14} />
+                                                              </button>
+                                                            </div>
+                                                          )}
+                                                        </td>
+                                                      )}
+                                                    </tr>
+                                                  )
+                                                })}
+                                              </tbody>
+                                            </table>
+                                          </div>
+                                        </div>
+
+                                        {/* Payments Section */}
+                                        <div className="space-y-4">
+                                          <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-700 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm">
+                                            <div className="flex items-center gap-3">
+                                              <div className="p-2 bg-gradient-to-br from-green-400 to-green-600 rounded-lg shadow-sm">
+                                                <CreditCard size={16} className="text-white" />
+                                              </div>
+                                              <h3 className="font-bold text-gray-900 dark:text-white">Payment History</h3>
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                              <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 dark:bg-green-900/30 rounded-lg border border-green-100 dark:border-green-800">
+                                                <span className="text-xs font-medium text-green-600 dark:text-green-400">Paid:</span>
+                                                <span className="text-sm font-bold text-green-700 dark:text-green-300">{'\u20B9'}{paidAmount.toFixed(2)}</span>
+                                              </div>
+                                              <div className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-900/30 rounded-lg border border-red-100 dark:border-red-800">
+                                                <span className="text-xs font-medium text-red-600 dark:text-red-400">Due:</span>
+                                                <span className="text-sm font-bold text-red-700 dark:text-red-300">{'\u20B9'}{Math.max(0, orderTotal - paidAmount).toFixed(2)}</span>
+                                              </div>
+                                            </div>
+                                          </div>
+
+                                          <div className="bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl p-5 shadow-sm">
+                                            {/* Payment Form - Only show if invoice exists (ERP standard) */}
+                                            {!invoiceInfo ? (
+                                              // No invoice - show message to generate invoice first
+                                              <div className="mb-5 pb-5 border-b border-gray-100 dark:border-slate-600">
+                                                <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-3 tracking-wider">Record Payment</h4>
+                                                <div className="flex items-center gap-3 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
+                                                  <div className="p-2 bg-amber-100 dark:bg-amber-800/50 rounded-lg">
+                                                    <FileText size={18} className="text-amber-600 dark:text-amber-400" />
+                                                  </div>
+                                                  <div>
+                                                    <p className="text-sm font-medium text-amber-800 dark:text-amber-300">Invoice Required</p>
+                                                    <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">Generate an invoice first to record payments (ERP standard)</p>
+                                                  </div>
+                                                </div>
+                                              </div>
+                                            ) : Math.max(0, orderTotal - paidAmount) > 1 && canModifyOrders && order.status !== 'cancelled' ? (
+                                              <div className="mb-5 pb-5 border-b border-gray-100 dark:border-slate-600">
+                                                <h4 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-3 tracking-wider">Record Payment</h4>
+                                                <div className="grid grid-cols-12 gap-2">
+                                                  <input
+                                                    type="number"
+                                                    placeholder="Amount"
+                                                    className="col-span-3 h-9 rounded border-gray-300 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none"
+                                                    value={paymentFormData[order.id]?.amount || ''}
+                                                    onChange={e => setPaymentFormData(prev => ({
+                                                      ...prev,
+                                                      [order.id]: {
+                                                        amount: parseFloat(e.target.value) || 0,
+                                                        payment_mode: prev[order.id]?.payment_mode || 'cash',
+                                                        reference_note: prev[order.id]?.reference_note || ''
+                                                      }
+                                                    }))}
+                                                  />
+                                                  <select
+                                                    className="col-span-3 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm border px-3 focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none cursor-pointer text-gray-700 dark:text-gray-200"
+                                                    value={paymentFormData[order.id]?.payment_mode || 'cash'}
+                                                    onChange={e => setPaymentFormData(prev => ({
+                                                      ...prev,
+                                                      [order.id]: {
+                                                        amount: prev[order.id]?.amount || 0,
+                                                        payment_mode: e.target.value,
+                                                        reference_note: prev[order.id]?.reference_note || ''
+                                                      }
+                                                    }))}
+                                                  >
+                                                    <option value="cash">Cash</option>
+                                                    <option value="upi">UPI</option>
+                                                    <option value="bank_transfer">Bank Transfer</option>
+                                                    <option value="cheque">Cheque</option>
+                                                  </select>
+                                                  <input
+                                                    type="text"
+                                                    placeholder="Reference / Note"
+                                                    className="col-span-4 h-10 rounded-lg border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-600 text-sm px-3 border focus:ring-2 focus:ring-green-500/20 focus:border-green-500 outline-none text-gray-700 dark:text-gray-200 placeholder:text-gray-400"
+                                                    value={paymentFormData[order.id]?.reference_note || ''}
+                                                    onChange={e => setPaymentFormData(prev => ({
+                                                      ...prev,
+                                                      [order.id]: {
+                                                        amount: prev[order.id]?.amount || 0,
+                                                        payment_mode: prev[order.id]?.payment_mode || 'cash',
+                                                        reference_note: e.target.value
+                                                      }
+                                                    }))}
+                                                  />
+                                                  <button
+                                                    onClick={() => handleAddPayment(order.id)}
+                                                    className="col-span-2 h-10 bg-gradient-to-r from-green-500 to-green-600 text-white rounded-lg text-sm font-semibold hover:from-green-600 hover:to-green-700 shadow-md shadow-green-500/20 transition-all flex items-center justify-center gap-1.5"
+                                                  >
+                                                    <CheckCircle size={14} />
+                                                    Record
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            ) : null}
+
+                                            {/* History List */}
+                                            <div className="space-y-2.5">
+                                              {payments[order.id]?.length > 0 ? (
+                                                payments[order.id].map(payment => {
+                                                  const paymentAmount = (payment as any).amount_received ?? payment.amount ?? 0
+                                                  const paymentStatus = (payment as any).status?.toUpperCase?.() || (payment as any).status
+                                                  const isVoid = paymentStatus === 'VOID'
+                                                  return (
+                                                    <div key={payment.id} className={`flex justify-between items-center p-3.5 rounded-xl border transition-colors ${isVoid
+                                                      ? 'bg-gradient-to-r from-gray-100 to-red-50/30 dark:from-slate-600 dark:to-red-900/20 border-gray-200 dark:border-slate-500 opacity-60 line-through'
+                                                      : 'bg-gradient-to-r from-gray-50 to-green-50/30 dark:from-slate-600 dark:to-green-900/20 border-gray-100 dark:border-slate-500 hover:border-green-200 dark:hover:border-green-700'
+                                                      }`}>
+                                                      <div className="flex gap-3 items-center">
+                                                        <div className={`w-2.5 h-2.5 rounded-full shadow-sm ${isVoid ? 'bg-gray-400' : 'bg-gradient-to-br from-green-400 to-green-600'}`}></div>
+                                                        <div className="flex flex-col">
+                                                          <span className="font-semibold text-gray-800 dark:text-gray-200 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
+                                                          <span className="text-gray-500 dark:text-gray-400 text-xs">{new Date((payment as any).payment_date || payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                                        </div>
+                                                      </div>
+                                                      <div className={`font-bold text-base ${isVoid ? 'text-gray-400 dark:text-gray-500' : 'text-green-700 dark:text-green-400'}`}>
+                                                        {isVoid && <span className="text-xs font-normal mr-1">(VOID)</span>}
+                                                        {'\u20B9'}{paymentAmount.toFixed(2)}
+                                                      </div>
+                                                    </div>
+                                                  )
+                                                })
+                                              ) : (
+                                                <div className="text-center py-6">
+                                                  <div className="w-12 h-12 mx-auto mb-2 bg-gray-100 dark:bg-slate-600 rounded-xl flex items-center justify-center">
+                                                    <CreditCard size={20} className="text-gray-400 dark:text-gray-500" />
+                                                  </div>
+                                                  <p className="text-sm text-gray-500 dark:text-gray-400">No payments recorded</p>
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Modals Section */}
+              {orders.map(order => (
+                <React.Fragment key={`modals-${order.id}`}>
+                  {/* Cancel Order Modal */}
+                  {showCancelOrderModal[order.id] && (
+                    <div style={{
+                      position: 'fixed',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 1000
+                    }}>
+                      <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                        <h2 className="text-xl font-bold mb-4 text-gray-900">Cancel Order</h2>
+
+                        <div className="mb-4 text-sm text-gray-600">
+                          <strong>Order ID:</strong> {order.id.substring(0, 8)}...
+                        </div>
+
+                        <div className="mb-4">
+                          <label className="block text-sm font-medium text-gray-700 mb-1">Cancel Reason *</label>
+                          <textarea
+                            value={cancelOrderData[order.id]?.reason || ''}
+                            onChange={(e) => {
+                              setCancelOrderData(prev => ({
+                                ...prev,
+                                [order.id]: {
+                                  reason: e.target.value
+                                }
+                              }))
+                            }}
+                            placeholder="Enter reason for cancelling this order"
+                            required
+                            rows={4}
+                            className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-3 mt-6">
+                          <button
+                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
+                            onClick={() => {
+                              setShowCancelOrderModal(prev => ({ ...prev, [order.id]: false }))
+                              setCancelOrderData(prev => ({
+                                ...prev,
+                                [order.id]: { reason: '' }
+                              }))
+                            }}
+                            disabled={cancelOrderLoading[order.id]}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50"
+                            onClick={() => handleCancelOrder(
+                              order.id,
+                              cancelOrderData[order.id]?.reason || ''
+                            )}
+                            disabled={cancelOrderLoading[order.id] || !cancelOrderData[order.id]?.reason.trim()}
+                          >
+                            {cancelOrderLoading[order.id] ? 'Cancelling...' : 'Confirm Cancel'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Delete Order Modal - Superadmin Only */}
+                  {showDeleteOrderModal[order.id] && isSuperadmin && (
+                    <div style={{
+                      position: 'fixed',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      backgroundColor: 'rgba(0, 0, 0, 0.6)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 1000
+                    }}>
+                      <div className="bg-white p-6 rounded-lg max-w-[500px] w-[90%] shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                        <div className="flex items-center gap-3 mb-4">
+                          <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
+                            <Trash2 className="text-red-600" size={20} />
+                          </div>
+                          <h2 className="text-xl font-bold text-gray-900">Delete Order</h2>
+                        </div>
+
+                        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                          <p className="text-sm text-red-800 font-medium">⚠️ Warning: This action cannot be undone!</p>
+                          <p className="text-xs text-red-600 mt-1">This will permanently delete the order and all associated items, payments, and dispatches from the database.</p>
+                        </div>
+
+                        <div className="mb-4 text-sm text-gray-600 flex flex-col gap-1">
+                          <div><strong>Order ID:</strong> {order.id.substring(0, 8)}...</div>
+                          <div><strong>Customer:</strong> {(order as any).customer_name || 'N/A'}</div>
+                          <div><strong>Items:</strong> {order.order_items?.length || 0}</div>
+                        </div>
+
+                        <div className="mb-4">
+                          <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Deletion *</label>
+                          <textarea
+                            value={deleteOrderData[order.id]?.reason || ''}
+                            onChange={(e) => {
+                              setDeleteOrderData(prev => ({
+                                ...prev,
+                                [order.id]: {
+                                  reason: e.target.value
+                                }
+                              }))
+                            }}
+                            placeholder="Enter detailed reason for deleting this order (required)"
+                            required
+                            rows={4}
+                            className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-red-500 focus:border-red-500 text-sm outline-none"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-3 mt-6">
+                          <button
+                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium text-sm"
+                            onClick={() => {
+                              setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: false }))
+                              setDeleteOrderData(prev => ({
+                                ...prev,
+                                [order.id]: { reason: '' }
+                              }))
+                            }}
+                            disabled={deleteOrderLoading[order.id]}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors font-medium text-sm disabled:opacity-50 flex items-center gap-2"
+                            onClick={() => handleDeleteOrder(
+                              order.id,
+                              deleteOrderData[order.id]?.reason || ''
+                            )}
+                            disabled={deleteOrderLoading[order.id] || !deleteOrderData[order.id]?.reason.trim()}
+                          >
+                            {deleteOrderLoading[order.id] ? (
+                              <>
+                                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                Deleting...
+                              </>
+                            ) : (
+                              <>
+                                <Trash2 size={16} />
+                                Permanently Delete
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Reverse Dispatch Modal */}
+                  {showReverseDispatchModal[order.id] && (
+                    <div style={{
+                      position: 'fixed',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 1000
+                    }}>
+                      <div className="bg-white p-6 rounded-lg max-w-[600px] w-[90%] maxHeight-[80vh] overflow-auto shadow-xl animate-in fade-in zoom-in-95 duration-200">
+                        <h2 className="text-xl font-bold mb-4 text-gray-900">Reverse Dispatch</h2>
+
+                        {dispatches[order.id] ? (
+                          dispatches[order.id].length > 0 ? (
+                            (() => {
+                              const nonReversedDispatches = dispatches[order.id].filter(d => !d.is_reversed)
+                              return nonReversedDispatches.length > 0 ? (
+                                <div>
+                                  <h3 className="font-semibold text-gray-700 mb-3">Dispatch Records:</h3>
+                                  <div className="border rounded-lg overflow-hidden mb-5">
+                                    <table className="w-full text-sm text-left">
+                                      <thead className="bg-gray-50 text-gray-500">
+                                        <tr>
+                                          <th className="px-3 py-2">ID</th>
+                                          <th className="px-3 py-2">Product</th>
+                                          <th className="px-3 py-2">Qty</th>
+                                          <th className="px-3 py-2">Action</th>
                                         </tr>
-                                      )
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
+                                      </thead>
+                                      <tbody className="divide-y divide-gray-100">
+                                        {dispatches[order.id].map((dispatch) => (
+                                          !dispatch.is_reversed && (
+                                            <tr key={dispatch.id} className={reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'bg-blue-50' : ''}>
+                                              <td className="px-3 py-2 text-gray-600 font-mono text-xs">{dispatch.id.substring(0, 8)}...</td>
+                                              <td className="px-3 py-2 text-gray-900">{inventoryItemsMap[dispatch.inventory_item_id] || dispatch.inventory_item_id.substring(0, 8)}</td>
+                                              <td className="px-3 py-2 text-gray-900">{dispatch.quantity}</td>
+                                              <td className="px-3 py-2">
+                                                <button
+                                                  className={`px-2 py-1 rounded text-xs font-medium border transition-colors ${reverseDispatchData[order.id]?.dispatchId === dispatch.id
+                                                    ? 'bg-blue-600 text-white border-blue-600'
+                                                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                                                    }`}
+                                                  onClick={() => {
+                                                    setReverseDispatchData(prev => ({
+                                                      ...prev,
+                                                      [order.id]: {
+                                                        dispatchId: dispatch.id,
+                                                        reason: prev[order.id]?.reason || ''
+                                                      }
+                                                    }))
+                                                  }}
+                                                >
+                                                  {reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'Selected' : 'Select'}
+                                                </button>
+                                              </td>
+                                            </tr>
+                                          )
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
 
-                              {reverseDispatchData[order.id]?.dispatchId && (
-                                <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
-                                  <div className="mb-3">
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Reversal *</label>
-                                    <textarea
-                                      value={reverseDispatchData[order.id]?.reason || ''}
-                                      onChange={(e) => {
-                                        setReverseDispatchData(prev => ({
-                                          ...prev,
-                                          [order.id]: {
-                                            ...prev[order.id],
-                                            reason: e.target.value
-                                          }
-                                        }))
-                                      }}
-                                      placeholder="Enter reason for reversing this dispatch"
-                                      required
-                                      rows={2}
-                                      className="w-full p-2 border border-gray-300 rounded-sm text-sm"
-                                    />
-                                  </div>
-                                  <div className="flex gap-2">
-                                    <button
-                                      className="flex-1 bg-primary-600 text-white py-2 rounded text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
-                                      onClick={() => handleReverseDispatch(
-                                        order.id,
-                                        reverseDispatchData[order.id].dispatchId,
-                                        reverseDispatchData[order.id].reason
-                                      )}
-                                      disabled={reverseDispatchLoading[order.id] || !reverseDispatchData[order.id]?.reason.trim()}
-                                    >
-                                      {reverseDispatchLoading[order.id] ? 'Reversing...' : 'Confirm Reversal'}
-                                    </button>
-                                  </div>
+                                  {reverseDispatchData[order.id]?.dispatchId && (
+                                    <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
+                                      <div className="mb-3">
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Reversal *</label>
+                                        <textarea
+                                          value={reverseDispatchData[order.id]?.reason || ''}
+                                          onChange={(e) => {
+                                            setReverseDispatchData(prev => ({
+                                              ...prev,
+                                              [order.id]: {
+                                                ...prev[order.id],
+                                                reason: e.target.value
+                                              }
+                                            }))
+                                          }}
+                                          placeholder="Enter reason for reversing this dispatch"
+                                          required
+                                          rows={2}
+                                          className="w-full p-2 border border-gray-300 rounded-sm text-sm"
+                                        />
+                                      </div>
+                                      <div className="flex gap-2">
+                                        <button
+                                          className="flex-1 bg-primary-600 text-white py-2 rounded text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
+                                          onClick={() => handleReverseDispatch(
+                                            order.id,
+                                            reverseDispatchData[order.id].dispatchId,
+                                            reverseDispatchData[order.id].reason
+                                          )}
+                                          disabled={reverseDispatchLoading[order.id] || !reverseDispatchData[order.id]?.reason.trim()}
+                                        >
+                                          {reverseDispatchLoading[order.id] ? 'Reversing...' : 'Confirm Reversal'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {!reverseDispatchData[order.id]?.dispatchId && (
+                                    <p className="text-gray-500 text-sm italic">
+                                      Select a dispatch record above to reverse it.
+                                    </p>
+                                  )}
                                 </div>
-                              )}
-
-                              {!reverseDispatchData[order.id]?.dispatchId && (
-                                <p className="text-gray-500 text-sm italic">
-                                  Select a dispatch record above to reverse it.
-                                </p>
-                              )}
-                            </div>
+                              ) : (
+                                <div className="text-center py-4">
+                                  <p className="text-gray-500 italic mb-4">All dispatches for this order have already been reversed.</p>
+                                  <button
+                                    className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
+                                    onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
+                                  >
+                                    Close
+                                  </button>
+                                </div>
+                              )
+                            })()
                           ) : (
                             <div className="text-center py-4">
-                              <p className="text-gray-500 italic mb-4">All dispatches for this order have already been reversed.</p>
+                              <p className="text-gray-500 italic mb-4">No dispatch records found for this order.</p>
                               <button
                                 className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
                                 onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
@@ -4540,35 +4816,346 @@ export default function OrdersPage() {
                               </button>
                             </div>
                           )
-                        })()
-                      ) : (
-                        <div className="text-center py-4">
-                          <p className="text-gray-500 italic mb-4">No dispatch records found for this order.</p>
-                          <button
-                            className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
-                            onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
-                          >
-                            Close
-                          </button>
-                        </div>
-                      )
-                    ) : (
-                      <div className="p-4 flex justify-center">
-                        <div className="w-6 h-6 border-2 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
-                      </div>
-                    )}
+                        ) : (
+                          <div className="p-4 flex justify-center">
+                            <div className="w-6 h-6 border-2 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
+                          </div>
+                        )}
 
-                    <button
-                      onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
-                      className="absolute top-4 right-4 text-gray-400 hover:text-gray-600"
-                    >
-                      <X size={20} />
-                    </button>
+                        <button
+                          onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
+                          className="absolute top-4 right-4 text-gray-400 hover:text-gray-600"
+                        >
+                          <X size={20} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </React.Fragment>
+              ))}
+            </>
+          )}
+
+          {/* ═══ Tab: Recycle Bin ═══ */}
+          {activeTab === 'recyclebin' && isSuperadmin && (
+            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-lg border border-gray-200/60 dark:border-slate-700 overflow-hidden">
+              {/* Recycle Bin Header */}
+              <div className="px-6 py-5 border-b border-gray-200 dark:border-slate-700 bg-gradient-to-r from-red-50 via-white to-red-50 dark:from-red-900/10 dark:via-slate-800 dark:to-red-900/10">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-gradient-to-br from-red-500 to-red-600 rounded-xl shadow-lg shadow-red-500/20">
+                      <Trash2 className="text-white" size={20} />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-bold text-gray-900 dark:text-white">Recycle Bin</h2>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">Soft-deleted orders — restore or permanently delete</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                    <div className="relative w-full sm:w-auto">
+                      <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                      <input
+                        type="text"
+                        placeholder="Search deleted orders..."
+                        value={deletedOrderSearchFilter}
+                        onChange={(e) => setDeletedOrderSearchFilter(e.target.value)}
+                        className="w-full sm:w-72 h-10 pl-10 pr-4 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl text-sm text-gray-700 dark:text-gray-200 placeholder:text-gray-400 focus:ring-2 focus:ring-red-500/20 focus:border-red-500 transition-all outline-none shadow-sm"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-red-50 to-orange-50 dark:from-red-900/30 dark:to-orange-900/30 rounded-xl border border-red-100 dark:border-red-800">
+                      <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
+                      <span className="text-sm font-semibold text-red-700 dark:text-red-300">{filteredDeletedOrders.length}</span>
+                      <span className="text-xs text-red-600 dark:text-red-400">Deleted</span>
+                    </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Recycle Bin Content */}
+              {softDeleteConfigured === false ? (
+                <div className="p-10 text-center">
+                  <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-amber-100 to-amber-200 dark:from-amber-900/30 dark:to-amber-900/20 rounded-2xl flex items-center justify-center">
+                    <AlertTriangle className="text-amber-500" size={36} />
+                  </div>
+                  <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-2">Database Setup Required</h3>
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-4 max-w-md mx-auto">
+                    The Recycle Bin feature requires a <code className="px-1.5 py-0.5 bg-gray-100 dark:bg-slate-700 rounded text-xs font-mono">deleted_at</code> column in the orders table.
+                  </p>
+                  <div className="max-w-lg mx-auto text-left bg-gray-900 dark:bg-slate-900 rounded-xl p-4 border border-gray-700">
+                    <p className="text-xs text-gray-400 mb-2 font-medium">Run this SQL in Supabase SQL Editor:</p>
+                    <pre className="text-sm text-green-400 font-mono whitespace-pre-wrap">
+                      {`ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS deleted_at
+  TIMESTAMPTZ DEFAULT NULL;
+
+CREATE INDEX IF NOT EXISTS
+  idx_orders_deleted_at
+  ON orders (deleted_at);`}
+                    </pre>
+                  </div>
+                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-4">After running the SQL, refresh this page to enable the Recycle Bin.</p>
+                </div>
+              ) : loadingDeletedOrders ? (
+                <div className="p-16 text-center">
+                  <Loader2 className="mx-auto mb-3 text-red-400 animate-spin" size={36} />
+                  <p className="text-gray-500 dark:text-gray-400">Loading deleted orders...</p>
+                </div>
+              ) : filteredDeletedOrders.length === 0 ? (
+                <div className="p-16 text-center">
+                  <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-700 dark:to-slate-800 rounded-2xl flex items-center justify-center">
+                    <Trash2 className="text-gray-400 dark:text-gray-500" size={36} />
+                  </div>
+                  <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">Recycle Bin is empty</h3>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Deleted orders will appear here for recovery or permanent removal</p>
+                </div>
+              ) : (
+                <>
+                  {/* Info Banner */}
+                  <div className="mx-6 mt-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg flex items-start gap-2">
+                    <AlertTriangle className="text-amber-500 shrink-0 mt-0.5" size={16} />
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      <strong>Warning:</strong> Permanently deleting an order removes it and all related records (items, invoices, payments, dispatches) irreversibly from the database.
+                    </p>
+                  </div>
+
+                  {/* Mobile Card View */}
+                  <div className="lg:hidden space-y-4 p-4">
+                    {filteredDeletedOrders.map((order) => (
+                      <div key={order.id} className="bg-white dark:bg-slate-800 rounded-xl p-4 border border-red-200 dark:border-red-800/40 shadow-sm">
+                        <div className="flex justify-between items-start mb-3">
+                          <div>
+                            <h3 className="font-bold text-gray-900 dark:text-white">{order.order_number || order.id.slice(0, 8)}</h3>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">
+                              Deleted {order.deleted_at ? new Date(order.deleted_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
+                            </span>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border bg-red-100 text-red-700 border-red-200 dark:bg-red-900/40 dark:text-red-300 dark:border-red-800">
+                            DELETED
+                          </span>
+                        </div>
+                        {order.deletion_reason && (
+                          <div className="mb-3 p-2.5 bg-amber-50 dark:bg-amber-900/15 rounded-lg border border-amber-200 dark:border-amber-800/40">
+                            <p className="text-xs text-amber-800 dark:text-amber-300">
+                              <span className="font-semibold">Reason:</span> {order.deletion_reason}
+                            </p>
+                          </div>
+                        )}
+                        <div className="flex justify-between items-center mb-4 p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-gray-400 to-gray-500 flex items-center justify-center text-white font-bold text-xs">
+                              {(order.customer_name || 'G').charAt(0).toUpperCase()}
+                            </div>
+                            <p className="font-semibold text-gray-900 dark:text-white text-sm">{order.customer_name || 'Guest'}</p>
+                          </div>
+                          <p className="font-bold text-gray-900 dark:text-white">{'\u20B9'}{(order.total_amount ?? 0).toFixed(2)}</p>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleRestoreOrder(order.id)}
+                            disabled={restoringOrder[order.id]}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-lg text-xs font-semibold hover:bg-green-100 dark:hover:bg-green-900/40 transition-colors disabled:opacity-50"
+                          >
+                            {restoringOrder[order.id] ? <Loader2 size={14} className="animate-spin" /> : <Undo2 size={14} />}
+                            Restore
+                          </button>
+                          <button
+                            onClick={() => setShowPermanentDeleteModal(prev => ({ ...prev, [order.id]: true }))}
+                            disabled={permanentDeleteLoading[order.id]}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-lg text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 size={14} />
+                            Delete Permanently
+                          </button>
+                        </div>
+
+                        {/* Permanent Delete Confirmation Modal */}
+                        {showPermanentDeleteModal[order.id] && (
+                          <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+                            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200 border-2 border-red-300 dark:border-red-700">
+                              <div className="px-6 py-4 border-b border-red-200 dark:border-red-800 bg-gradient-to-r from-red-50 to-red-100 dark:from-red-900/30 dark:to-red-900/20 flex items-center gap-3">
+                                <div className="p-2 bg-red-100 dark:bg-red-900/40 rounded-lg">
+                                  <AlertTriangle className="text-red-600 dark:text-red-400" size={20} />
+                                </div>
+                                <div>
+                                  <h3 className="text-lg font-bold text-red-800 dark:text-red-300">Permanent Deletion</h3>
+                                  <p className="text-xs text-red-600 dark:text-red-400">This action cannot be undone</p>
+                                </div>
+                              </div>
+                              <div className="p-6">
+                                <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
+                                  You are about to <strong className="text-red-600">permanently delete</strong> order <strong>{order.order_number || order.id.slice(0, 8)}</strong> and all associated records:
+                                </p>
+                                <ul className="text-xs text-gray-500 dark:text-gray-400 space-y-1 mb-4 pl-4 list-disc">
+                                  <li>Order items</li>
+                                  <li>Invoices and invoice items</li>
+                                  <li>Payments</li>
+                                  <li>Dispatch records</li>
+                                </ul>
+                                <div className="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
+                                  <p className="text-xs text-red-700 dark:text-red-300 font-semibold flex items-center gap-1.5">
+                                    <AlertTriangle size={14} />
+                                    This data will be removed from the database permanently.
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 border-t border-gray-200 dark:border-slate-700 flex gap-3 justify-end">
+                                <button
+                                  onClick={() => setShowPermanentDeleteModal(prev => ({ ...prev, [order.id]: false }))}
+                                  className="px-4 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  onClick={() => handlePermanentDeleteOrder(order.id)}
+                                  disabled={permanentDeleteLoading[order.id]}
+                                  className="px-4 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-red-600 to-red-700 rounded-lg hover:from-red-700 hover:to-red-800 transition-all shadow-lg shadow-red-500/20 disabled:opacity-50 flex items-center gap-2"
+                                >
+                                  {permanentDeleteLoading[order.id] ? (
+                                    <><Loader2 size={16} className="animate-spin" /> Deleting...</>
+                                  ) : (
+                                    <><Trash2 size={16} /> Delete Permanently</>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop Table View */}
+                  <div className="hidden lg:block">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="border-b border-gray-200 dark:border-slate-700 bg-gray-50/50 dark:bg-slate-800/50">
+                          <th className="px-6 py-3 text-left text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Order</th>
+                          <th className="px-6 py-3 text-left text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Customer</th>
+                          <th className="px-6 py-3 text-left text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Reason</th>
+                          <th className="px-6 py-3 text-right text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Total</th>
+                          <th className="px-6 py-3 text-left text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Deleted At</th>
+                          <th className="px-6 py-3 text-center text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                        {filteredDeletedOrders.map((order) => (
+                          <tr key={order.id} className="hover:bg-red-50/40 dark:hover:bg-red-900/10 transition-colors">
+                            <td className="px-6 py-4">
+                              <div className="font-semibold text-gray-900 dark:text-white text-sm">{order.order_number || order.id.slice(0, 8)}</div>
+                              <div className="text-xs text-gray-500 dark:text-gray-400">
+                                Created {new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                              </div>
+                            </td>
+                            <td className="px-6 py-4">
+                              <div className="flex items-center gap-2.5">
+                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-gray-400 to-gray-500 flex items-center justify-center text-white font-bold text-xs shadow-sm">
+                                  {(order.customer_name || 'G').charAt(0).toUpperCase()}
+                                </div>
+                                <div>
+                                  <p className="font-medium text-gray-900 dark:text-white text-sm">{order.customer_name || 'Guest'}</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-6 py-4">
+                              {order.deletion_reason ? (
+                                <span className="text-sm text-gray-700 dark:text-gray-300 line-clamp-2">{order.deletion_reason}</span>
+                              ) : (
+                                <span className="text-xs text-gray-400 dark:text-gray-500 italic">No reason provided</span>
+                              )}
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <span className="font-bold text-gray-900 dark:text-white">{'\u20B9'}{(order.total_amount ?? 0).toFixed(2)}</span>
+                            </td>
+                            <td className="px-6 py-4">
+                              <span className="text-xs text-gray-500 dark:text-gray-400">
+                                {order.deleted_at ? new Date(order.deleted_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
+                              </span>
+                            </td>
+                            <td className="px-6 py-4">
+                              <div className="flex items-center justify-center gap-2">
+                                <button
+                                  onClick={() => handleRestoreOrder(order.id)}
+                                  disabled={restoringOrder[order.id]}
+                                  title="Restore order"
+                                  className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-lg text-xs font-semibold hover:bg-green-100 dark:hover:bg-green-900/40 transition-colors disabled:opacity-50"
+                                >
+                                  {restoringOrder[order.id] ? <Loader2 size={14} className="animate-spin" /> : <Undo2 size={14} />}
+                                  Restore
+                                </button>
+                                <button
+                                  onClick={() => setShowPermanentDeleteModal(prev => ({ ...prev, [order.id]: true }))}
+                                  disabled={permanentDeleteLoading[order.id]}
+                                  title="Delete permanently"
+                                  className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-lg text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors disabled:opacity-50"
+                                >
+                                  <Trash2 size={14} />
+                                  Delete
+                                </button>
+                              </div>
+
+                              {/* Permanent Delete Confirmation Modal */}
+                              {showPermanentDeleteModal[order.id] && (
+                                <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+                                  <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200 border-2 border-red-300 dark:border-red-700">
+                                    <div className="px-6 py-4 border-b border-red-200 dark:border-red-800 bg-gradient-to-r from-red-50 to-red-100 dark:from-red-900/30 dark:to-red-900/20 flex items-center gap-3">
+                                      <div className="p-2 bg-red-100 dark:bg-red-900/40 rounded-lg">
+                                        <AlertTriangle className="text-red-600 dark:text-red-400" size={20} />
+                                      </div>
+                                      <div>
+                                        <h3 className="text-lg font-bold text-red-800 dark:text-red-300">Permanent Deletion</h3>
+                                        <p className="text-xs text-red-600 dark:text-red-400">This action cannot be undone</p>
+                                      </div>
+                                    </div>
+                                    <div className="p-6">
+                                      <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
+                                        You are about to <strong className="text-red-600">permanently delete</strong> order <strong>{order.order_number || order.id.slice(0, 8)}</strong> and all associated records:
+                                      </p>
+                                      <ul className="text-xs text-gray-500 dark:text-gray-400 space-y-1 mb-4 pl-4 list-disc">
+                                        <li>Order items</li>
+                                        <li>Invoices and invoice items</li>
+                                        <li>Payments</li>
+                                        <li>Dispatch records</li>
+                                      </ul>
+                                      <div className="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
+                                        <p className="text-xs text-red-700 dark:text-red-300 font-semibold flex items-center gap-1.5">
+                                          <AlertTriangle size={14} />
+                                          This data will be removed from the database permanently.
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 border-t border-gray-200 dark:border-slate-700 flex gap-3 justify-end">
+                                      <button
+                                        onClick={() => setShowPermanentDeleteModal(prev => ({ ...prev, [order.id]: false }))}
+                                        className="px-4 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        onClick={() => handlePermanentDeleteOrder(order.id)}
+                                        disabled={permanentDeleteLoading[order.id]}
+                                        className="px-4 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-red-600 to-red-700 rounded-lg hover:from-red-700 hover:to-red-800 transition-all shadow-lg shadow-red-500/20 disabled:opacity-50 flex items-center gap-2"
+                                      >
+                                        {permanentDeleteLoading[order.id] ? (
+                                          <><Loader2 size={16} className="animate-spin" /> Deleting...</>
+                                        ) : (
+                                          <><Trash2 size={16} /> Delete Permanently</>
+                                        )}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
-            </React.Fragment>
-          ))}
+            </div>
+          )}
+
         </main>
       </div >
     </div >
