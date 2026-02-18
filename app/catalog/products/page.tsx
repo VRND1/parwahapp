@@ -32,7 +32,7 @@ interface Product {
     mrp: number
     gst_percent: number
     is_active: boolean
-    category: { name: string } | null
+    category: { name: string, gst_percent: number } | null
 }
 
 interface Category {
@@ -88,7 +88,6 @@ export default function ManageProductsPage() {
     const [formName, setFormName] = useState('')
     const [formMrp, setFormMrp] = useState('')
     const [formBasePrice, setFormBasePrice] = useState('')
-    const [formGst, setFormGst] = useState('5')
     const [formBaseUomId, setFormBaseUomId] = useState('')
 
     // Level prices
@@ -116,7 +115,7 @@ export default function ManageProductsPage() {
                 .from('products')
                 .select(`
                     *,
-                    category:category_id (name)
+                    category:category_id (name, gst_percent)
                 `)
                 .order('created_at', { ascending: false })
 
@@ -195,7 +194,6 @@ export default function ManageProductsPage() {
                     sku: formSku.toUpperCase(),
                     product_name: formName,
                     mrp: parseFloat(formMrp) || 0,
-                    gst_percent: parseFloat(formGst) || 0,
                     base_uom_id: formBaseUomId,
                     is_active: true
                 })
@@ -287,8 +285,8 @@ export default function ManageProductsPage() {
         setFormSku('')
         setFormName('')
         setFormMrp('')
+        setFormMrp('')
         setFormBasePrice('')
-        setFormGst('5')
         setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
         setConversionRows([])
 
@@ -467,7 +465,7 @@ export default function ManageProductsPage() {
                                                                         ₹{product.mrp?.toFixed(2) || '0.00'}
                                                                     </td>
                                                                     <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
-                                                                        {product.gst_percent}%
+                                                                        {product.category?.gst_percent || 18}%
                                                                     </td>
                                                                     <td className="px-6 py-4 text-center">
                                                                         <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
@@ -537,7 +535,7 @@ export default function ManageProductsPage() {
                                                                 ₹{product.mrp?.toFixed(2) || '0.00'}
                                                             </td>
                                                             <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
-                                                                {product.gst_percent}%
+                                                                {product.category?.gst_percent || 18}%
                                                             </td>
                                                             <td className="px-6 py-4 text-center">
                                                                 <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
@@ -666,17 +664,6 @@ export default function ManageProductsPage() {
                                                         <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
                                                     ))}
                                                 </select>
-                                            </div>
-                                            <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                                                    GST Percent
-                                                </label>
-                                                <input
-                                                    type="number"
-                                                    value={formGst}
-                                                    onChange={(e) => setFormGst(e.target.value)}
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
-                                                />
                                             </div>
                                         </div>
                                     </div>

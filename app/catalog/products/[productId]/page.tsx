@@ -24,6 +24,7 @@ interface Product {
     sku: string
     product_name: string
     category_id: string
+    category?: { name: string, gst_percent: number } | null
     mrp: number
     gst_percent: number
     hsn_sac: string
@@ -34,6 +35,7 @@ interface Product {
 interface Category {
     id: string
     name: string
+    gst_percent: number
 }
 
 interface UOM {
@@ -112,7 +114,10 @@ export default function EditProductPage() {
             // 1. Fetch Product
             const { data: prodData, error: prodError } = await supabase!
                 .from('products')
-                .select('*')
+                .select(`
+                    *,
+                    category:category_id (name, gst_percent)
+                `)
                 .eq('id', productId)
                 .single()
 
@@ -358,11 +363,11 @@ export default function EditProductPage() {
                                         </div>
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">GST %</label>
+                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">GST % (Category)</label>
                                         <div className="relative">
                                             <input
                                                 type="number"
-                                                value={product.gst_percent}
+                                                value={product.category?.gst_percent || 18}
                                                 disabled
                                                 className="w-full px-4 py-2 bg-gray-100 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg text-gray-500"
                                             />

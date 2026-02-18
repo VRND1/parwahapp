@@ -22,6 +22,7 @@ interface Category {
     id: string
     name: string
     is_active: boolean
+    gst_percent: number
     product_count?: number
 }
 
@@ -39,6 +40,7 @@ export default function ManageCategoriesPage() {
     const [isModalOpen, setIsModalOpen] = useState(false)
     const [editingCategory, setEditingCategory] = useState<Category | null>(null)
     const [categoryName, setCategoryName] = useState('')
+    const [categoryGst, setCategoryGst] = useState('18')
     const [modalError, setModalError] = useState('')
     const [saving, setSaving] = useState(false)
 
@@ -47,6 +49,8 @@ export default function ManageCategoriesPage() {
     }, [user])
 
     const fetchCategories = async () => {
+        if (!supabase) return
+
         setLoading(true)
         try {
             const { data, error } = await supabase
@@ -69,6 +73,11 @@ export default function ManageCategoriesPage() {
             return
         }
 
+        if (!supabase) {
+            setModalError('Database client is not initialized')
+            return
+        }
+
         setSaving(true)
         setModalError('')
 
@@ -77,7 +86,10 @@ export default function ManageCategoriesPage() {
                 // Update
                 const { error } = await supabase
                     .from('product_categories')
-                    .update({ name: categoryName.trim() })
+                    .update({ 
+                        name: categoryName.trim(),
+                        gst_percent: parseFloat(categoryGst) || 0
+                    })
                     .eq('id', editingCategory.id)
 
                 if (error) throw error
@@ -85,7 +97,10 @@ export default function ManageCategoriesPage() {
                 // Create
                 const { error } = await supabase
                     .from('product_categories')
-                    .insert([{ name: categoryName.trim() }])
+                    .insert([{ 
+                        name: categoryName.trim(),
+                        gst_percent: parseFloat(categoryGst) || 0
+                    }])
 
                 if (error) throw error
             }
@@ -103,9 +118,11 @@ export default function ManageCategoriesPage() {
         if (category) {
             setEditingCategory(category)
             setCategoryName(category.name)
+            setCategoryGst(category.gst_percent?.toString() || '18')
         } else {
             setEditingCategory(null)
             setCategoryName('')
+            setCategoryGst('18')
         }
         setModalError('')
         setIsModalOpen(true)
@@ -186,6 +203,7 @@ export default function ManageCategoriesPage() {
                                             </div>
                                             <div>
                                                 <h3 className="font-medium text-gray-900 dark:text-white">{cat.name}</h3>
+                                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">GST: {cat.gst_percent || 18}%</p>
                                             </div>
                                         </div>
                                         <button
@@ -231,6 +249,16 @@ export default function ManageCategoriesPage() {
                                 className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                 placeholder="e.g. Confectionery"
                                 autoFocus
+                            />
+                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mt-4 mb-2">
+                                GST Percentage (%)
+                            </label>
+                            <input
+                                type="number"
+                                value={categoryGst}
+                                onChange={(e) => setCategoryGst(e.target.value)}
+                                className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                placeholder="e.g. 18"
                             />
                         </div>
                         <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 flex justify-end gap-3">
