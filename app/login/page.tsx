@@ -1,874 +1,380 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { signIn, useAuth, isSupabaseConfigured } from '@/lib/auth'
-import {
-  Mail,
-  Lock,
-  Eye,
-  EyeOff,
-  AlertCircle,
-  Loader2,
-  Shield,
-  BarChart3,
-  Package,
-  Sparkles,
-  Zap,
-  TrendingUp,
-  CheckCircle2,
-  ArrowRight,
-  Activity,
-  Database,
-  LineChart,
-  Wallet,
-  Clock,
-  Star
-} from 'lucide-react'
+import { signIn } from '@/lib/auth'
 
-// Ultra-Premium CSS Animations
-const styles = `
-  /* Base Animations */
-  @keyframes float {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-20px); }
-  }
-  
-  @keyframes floatReverse {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(20px); }
-  }
-  
-  @keyframes morphShape {
-    0%, 100% { border-radius: 60% 40% 30% 70% / 60% 30% 70% 40%; transform: rotate(0deg); }
-    25% { border-radius: 30% 60% 70% 40% / 50% 60% 30% 60%; }
-    50% { border-radius: 50% 60% 30% 60% / 40% 30% 60% 70%; transform: rotate(180deg); }
-    75% { border-radius: 40% 30% 60% 70% / 60% 70% 40% 30%; }
-  }
-  
-  @keyframes gradientShift {
-    0% { background-position: 0% 50%; }
-    50% { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
-  }
-  
-  @keyframes slideInUp {
-    from { opacity: 0; transform: translateY(60px); }
-    to { opacity: 1; transform: translateY(0); }
-  }
-  
-  @keyframes slideInLeft {
-    from { opacity: 0; transform: translateX(-60px); }
-    to { opacity: 1; transform: translateX(0); }
-  }
-  
-  @keyframes scaleIn {
-    from { opacity: 0; transform: scale(0.85); }
-    to { opacity: 1; transform: scale(1); }
-  }
-  
-  @keyframes fadeIn {
-    from { opacity: 0; }
-    to { opacity: 1; }
-  }
-  
-  @keyframes glow {
-    0%, 100% { 
-      box-shadow: 0 0 30px rgba(59, 130, 246, 0.5),
-                  0 0 60px rgba(59, 130, 246, 0.3),
-                  0 0 90px rgba(59, 130, 246, 0.1);
-    }
-    50% { 
-      box-shadow: 0 0 50px rgba(59, 130, 246, 0.7),
-                  0 0 100px rgba(59, 130, 246, 0.4),
-                  0 0 150px rgba(59, 130, 246, 0.2);
-    }
-  }
-  
-  @keyframes borderGlow {
-    0%, 100% { 
-      box-shadow: inset 0 0 20px rgba(59, 130, 246, 0.1),
-                  0 0 20px rgba(59, 130, 246, 0.2);
-    }
-    50% { 
-      box-shadow: inset 0 0 30px rgba(59, 130, 246, 0.2),
-                  0 0 40px rgba(59, 130, 246, 0.3);
-    }
-  }
-  
-  @keyframes shimmer {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(100%); }
-  }
-  
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-  }
-  
-  @keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-  }
-  
-  @keyframes bounce {
-    0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(-10px); }
-  }
-  
-  @keyframes ripple {
-    0% { transform: scale(1); opacity: 1; }
-    100% { transform: scale(1.5); opacity: 0; }
-  }
-  
-  @keyframes textGradient {
-    0% { background-position: 0% 50%; }
-    50% { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
-  }
-  
-  @keyframes iconFloat {
-    0%, 100% { transform: translateY(0) rotate(0deg); }
-    25% { transform: translateY(-5px) rotate(3deg); }
-    75% { transform: translateY(5px) rotate(-3deg); }
-  }
-  
-  @keyframes cardReveal {
-    from { 
-      opacity: 0; 
-      transform: translateY(40px) rotateX(10deg);
-    }
-    to { 
-      opacity: 1; 
-      transform: translateY(0) rotateX(0deg);
-    }
-  }
-  
-  @keyframes lineGrow {
-    from { transform: scaleX(0); }
-    to { transform: scaleX(1); }
-  }
-  
-  @keyframes dotPulse {
-    0%, 100% { transform: scale(1); opacity: 1; }
-    50% { transform: scale(1.2); opacity: 0.7; }
-  }
+// ─── Shared SVG Definitions and Gradients ──────────────────────────────────────────
+const SvgDefs = () => (
+  <svg width="0" height="0" style={{ position: "absolute", overflow: "hidden" }}>
+    <defs>
+      <linearGradient id="gBlue" x1="0.1" y1="0" x2="0.9" y2="1">
+        <stop offset="0%" stopColor="#88deff" />
+        <stop offset="50%" stopColor="#2fa0f0" />
+        <stop offset="100%" stopColor="#0e50c0" />
+      </linearGradient>
+      <linearGradient id="gSide" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#4ab8f8" />
+        <stop offset="100%" stopColor="#0840a8" />
+      </linearGradient>
+      <linearGradient id="gTop" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#a8eaff" />
+        <stop offset="100%" stopColor="#50c0f8" />
+      </linearGradient>
+      <linearGradient id="gGear" x1="0.15" y1="0" x2="0.85" y2="1">
+        <stop offset="0%" stopColor="#80d8ff" />
+        <stop offset="45%" stopColor="#2898ec" />
+        <stop offset="100%" stopColor="#0a44b0" />
+      </linearGradient>
+      <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+        <feDropShadow dx="0" dy="5" stdDeviation="9" floodColor="#0d50cc" floodOpacity="0.55" />
+      </filter>
+      <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+        <feGaussianBlur stdDeviation="3.5" />
+      </filter>
+    </defs>
+  </svg>
+)
 
-  /* Animation Classes */
-  .animate-float { animation: float 6s ease-in-out infinite; }
-  .animate-float-reverse { animation: floatReverse 7s ease-in-out infinite; }
-  .animate-morph { animation: morphShape 20s ease-in-out infinite; }
-  .animate-gradient { animation: gradientShift 8s ease infinite; background-size: 200% 200%; }
-  .animate-slide-up { animation: slideInUp 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-  .animate-slide-left { animation: slideInLeft 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-  .animate-scale { animation: scaleIn 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-  .animate-fade { animation: fadeIn 0.8s ease forwards; }
-  .animate-glow { animation: glow 3s ease-in-out infinite; }
-  .animate-border-glow { animation: borderGlow 2s ease-in-out infinite; }
-  .animate-spin-slow { animation: spin 20s linear infinite; }
-  .animate-bounce { animation: bounce 2s ease-in-out infinite; }
-  .animate-text-gradient { animation: textGradient 4s ease infinite; background-size: 200% 200%; }
-  .animate-icon-float { animation: iconFloat 4s ease-in-out infinite; }
-  .animate-card-reveal { animation: cardReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-  .animate-line-grow { animation: lineGrow 1s ease-out forwards; transform-origin: left; }
-  .animate-dot-pulse { animation: dotPulse 2s ease-in-out infinite; }
-  
-  .delay-100 { animation-delay: 0.1s; }
-  .delay-200 { animation-delay: 0.2s; }
-  .delay-300 { animation-delay: 0.3s; }
-  .delay-400 { animation-delay: 0.4s; }
-  .delay-500 { animation-delay: 0.5s; }
-  .delay-600 { animation-delay: 0.6s; }
-  .delay-700 { animation-delay: 0.7s; }
-  .delay-800 { animation-delay: 0.8s; }
-  .delay-1000 { animation-delay: 1s; }
-  
-  /* Glass Effects */
-  .glass-premium {
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    background: linear-gradient(135deg, 
-      rgba(255, 255, 255, 0.1) 0%, 
-      rgba(255, 255, 255, 0.05) 50%,
-      rgba(255, 255, 255, 0.02) 100%
-    );
-    border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  
-  .glass-dark {
-    backdrop-filter: blur(40px) saturate(150%);
-    -webkit-backdrop-filter: blur(40px) saturate(150%);
-    background: linear-gradient(135deg, 
-      rgba(15, 23, 42, 0.9) 0%, 
-      rgba(15, 23, 42, 0.95) 100%
-    );
-    border: 1px solid rgba(255, 255, 255, 0.05);
-  }
-  
-  /* Premium Inputs */
-  .input-modern {
-    background: rgba(15, 23, 42, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.15);
-    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  
-  .input-modern:hover {
-    border-color: rgba(59, 130, 246, 0.3);
-    background: rgba(15, 23, 42, 0.8);
-  }
-  
-  .input-modern:focus {
-    border-color: rgba(59, 130, 246, 0.6);
-    background: rgba(15, 23, 42, 0.9);
-    box-shadow: 
-      0 0 0 4px rgba(59, 130, 246, 0.1),
-      0 0 40px rgba(59, 130, 246, 0.1);
-  }
-  
-  /* Premium Button */
-  .btn-modern {
-    position: relative;
+// ─── SVG Blob Components ───────────────────────────────────────────────────────────
+const BlobBarChart = () => (
+  <svg viewBox="0 0 120 120" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <ellipse cx="60" cy="112" rx="46" ry="7" fill="rgba(8,40,130,0.28)" filter="url(#soft)" />
+    <rect x="14" y="42" width="22" height="62" rx="3" fill="url(#gBlue)" filter="url(#glow)" />
+    <path d="M14 42 L22 34 L44 34 L36 42 Z" fill="url(#gTop)" />
+    <path d="M36 42 L44 34 L44 96 L36 104 Z" fill="url(#gSide)" opacity="0.85" />
+    <rect x="16" y="44" width="6" height="20" rx="2" fill="rgba(255,255,255,0.22)" />
+    <rect x="42" y="60" width="22" height="44" rx="3" fill="url(#gBlue)" filter="url(#glow)" />
+    <path d="M42 60 L50 52 L72 52 L64 60 Z" fill="url(#gTop)" />
+    <path d="M64 60 L72 52 L72 96 L64 104 Z" fill="url(#gSide)" opacity="0.85" />
+    <rect x="44" y="62" width="6" height="16" rx="2" fill="rgba(255,255,255,0.22)" />
+    <rect x="70" y="75" width="22" height="29" rx="3" fill="url(#gBlue)" filter="url(#glow)" />
+    <path d="M70 75 L78 67 L100 67 L92 75 Z" fill="url(#gTop)" />
+    <path d="M92 75 L100 67 L100 96 L92 104 Z" fill="url(#gSide)" opacity="0.85" />
+    <rect x="72" y="77" width="6" height="10" rx="2" fill="rgba(255,255,255,0.22)" />
+    <path d="M25 52 L53 70 L81 78" stroke="rgba(255,255,255,0.70)" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+    <circle cx="25" cy="52" r="3.5" fill="white" opacity="0.85" />
+    <circle cx="53" cy="70" r="3.5" fill="white" opacity="0.85" />
+    <circle cx="81" cy="78" r="3.5" fill="white" opacity="0.85" />
+  </svg>
+)
+
+const BlobGear = () => (
+  <svg viewBox="0 0 125 125" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <ellipse cx="62" cy="116" rx="40" ry="6" fill="rgba(8,40,130,0.28)" filter="url(#soft)" />
+    <path d="M62 18 L68 10 L74 18 L83 15 L85 25 L95 26 L93 36 L102 41 L97 50 L104 58 L96 64 L100 74 L90 77 L89 87 L79 86 L74 96 L64 92 L56 98 L50 90 L40 92 L38 82 L28 79 L30 69 L22 62 L29 54 L24 45 L33 40 L33 30 L43 30 L47 20 L57 23 Z" fill="url(#gGear)" filter="url(#glow)" opacity="0.95" />
+    <circle cx="63" cy="53" r="18" fill="rgba(8,30,90,0.50)" />
+    <circle cx="63" cy="53" r="15" fill="url(#gSide)" opacity="0.55" />
+    <circle cx="63" cy="53" r="15" fill="none" stroke="rgba(255,255,255,0.20)" strokeWidth="2" />
+    <path d="M38 28 Q50 18 66 18" stroke="rgba(255,255,255,0.30)" strokeWidth="4" strokeLinecap="round" fill="none" />
+    <ellipse cx="44" cy="32" rx="8" ry="5" fill="rgba(255,255,255,0.18)" transform="rotate(-35 44 32)" />
+  </svg>
+)
+
+const BlobDatabase = () => (
+  <svg viewBox="0 0 140 120" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <ellipse cx="70" cy="116" rx="50" ry="7" fill="rgba(8,40,130,0.28)" filter="url(#soft)" />
+    <rect x="18" y="74" width="104" height="32" rx="4" fill="url(#gBlue)" filter="url(#glow)" />
+    <ellipse cx="70" cy="74" rx="52" ry="13" fill="url(#gTop)" />
+    <ellipse cx="70" cy="106" rx="52" ry="13" fill="url(#gSide)" opacity="0.6" />
+    <rect x="20" y="79" width="16" height="22" rx="3" fill="rgba(255,255,255,0.14)" />
+    <line x1="35" y1="84" x2="105" y2="84" stroke="rgba(255,255,255,0.18)" strokeWidth="1.5" />
+    <line x1="35" y1="91" x2="105" y2="91" stroke="rgba(255,255,255,0.12)" strokeWidth="1.5" />
+    <line x1="35" y1="98" x2="105" y2="98" stroke="rgba(255,255,255,0.10)" strokeWidth="1.5" />
+    <rect x="24" y="46" width="92" height="30" rx="4" fill="url(#gBlue)" filter="url(#glow)" opacity="0.95" />
+    <ellipse cx="70" cy="46" rx="46" ry="11" fill="url(#gTop)" />
+    <ellipse cx="70" cy="76" rx="46" ry="11" fill="url(#gSide)" opacity="0.50" />
+    <rect x="26" y="50" width="14" height="20" rx="3" fill="rgba(255,255,255,0.14)" />
+    <line x1="42" y1="55" x2="100" y2="55" stroke="rgba(255,255,255,0.18)" strokeWidth="1.5" />
+    <line x1="42" y1="62" x2="100" y2="62" stroke="rgba(255,255,255,0.12)" strokeWidth="1.5" />
+    <rect x="30" y="22" width="80" height="26" rx="4" fill="url(#gBlue)" filter="url(#glow)" opacity="0.90" />
+    <ellipse cx="70" cy="22" rx="40" ry="10" fill="url(#gTop)" />
+    <ellipse cx="70" cy="48" rx="40" ry="10" fill="url(#gSide)" opacity="0.45" />
+    <rect x="32" y="26" width="12" height="17" rx="3" fill="rgba(255,255,255,0.14)" />
+    <line x1="46" y1="30" x2="96" y2="30" stroke="rgba(255,255,255,0.18)" strokeWidth="1.5" />
+    <line x1="46" y1="37" x2="96" y2="37" stroke="rgba(255,255,255,0.12)" strokeWidth="1.5" />
+  </svg>
+)
+
+const BlobDocument = () => (
+  <svg viewBox="0 0 85 105" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <ellipse cx="42" cy="100" rx="30" ry="5" fill="rgba(8,40,130,0.28)" filter="url(#soft)" />
+    <path d="M56 4 L68 4 L68 88 L6 88 L6 4 L50 4 L56 10 Z" fill="url(#gBlue)" filter="url(#glow)" opacity="0.93" />
+    <path d="M50 4 L50 10 L56 10 Z" fill="url(#gTop)" opacity="0.9" />
+    <path d="M50 4 L56 4 L56 10 Z" fill="url(#gSide)" opacity="0.5" />
+    <rect x="8" y="6" width="7" height="80" rx="2" fill="rgba(255,255,255,0.13)" />
+    <rect x="14" y="18" width="38" height="4" rx="2" fill="rgba(255,255,255,0.55)" />
+    <rect x="14" y="27" width="28" height="3" rx="1.5" fill="rgba(255,255,255,0.30)" />
+    <rect x="14" y="38" width="46" height="2.5" rx="1.2" fill="rgba(255,255,255,0.22)" />
+    <rect x="14" y="44" width="46" height="2.5" rx="1.2" fill="rgba(255,255,255,0.16)" />
+    <rect x="14" y="50" width="46" height="2.5" rx="1.2" fill="rgba(255,255,255,0.12)" />
+    <rect x="14" y="56" width="46" height="2.5" rx="1.2" fill="rgba(255,255,255,0.10)" />
+    <line x1="14" y1="65" x2="60" y2="65" stroke="rgba(255,255,255,0.30)" strokeWidth="1.2" />
+    <rect x="28" y="70" width="32" height="5" rx="2.5" fill="rgba(255,255,255,0.50)" />
+    <circle cx="52" cy="78" r="7" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.8" strokeDasharray="3 2" />
+    <path d="M48 78 L51 81 L56 75" stroke="rgba(255,255,255,0.70)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+  </svg>
+)
+
+const BlobPieChart = () => (
+  <svg viewBox="0 0 88 88" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <ellipse cx="44" cy="82" rx="30" ry="6" fill="rgba(8,40,130,0.28)" filter="url(#soft)" />
+    <ellipse cx="44" cy="52" rx="34" ry="11" fill="rgba(5,30,100,0.40)" filter="url(#soft)" />
+    <ellipse cx="44" cy="50" rx="34" ry="11" fill="url(#gSide)" opacity="0.55" />
+    <path d="M44 18 L78 18 A34 34 0 0 1 61 50 Z" fill="url(#gTop)" opacity="0.95" />
+    <path d="M44 18 L61 50 A34 34 0 0 1 18 36 Z" fill="url(#gBlue)" opacity="0.90" filter="url(#glow)" />
+    <path d="M44 18 L18 36 A34 34 0 0 1 78 18 Z" fill="url(#gGear)" opacity="0.85" />
+    <circle cx="44" cy="32" r="12" fill="rgba(8,28,85,0.55)" />
+    <circle cx="44" cy="32" r="10" fill="url(#gSide)" opacity="0.40" />
+    <ellipse cx="44" cy="18" rx="34" ry="11" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="2" />
+    <path d="M32 16 Q42 10 56 14" stroke="rgba(255,255,255,0.35)" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+  </svg>
+)
+
+const BlobWorkflow = () => (
+  <svg viewBox="0 0 115 78" fill="none" style={{ overflow: "visible", width: "100%", height: "100%" }}>
+    <line x1="28" y1="24" x2="56" y2="24" stroke="rgba(180,230,255,0.55)" strokeWidth="2.5" strokeLinecap="round" />
+    <polygon points="56,20 64,24 56,28" fill="rgba(180,230,255,0.65)" />
+    <line x1="72" y1="24" x2="96" y2="24" stroke="rgba(180,230,255,0.55)" strokeWidth="2.5" strokeLinecap="round" />
+    <polygon points="96,20 104,24 96,28" fill="rgba(180,230,255,0.65)" />
+    <line x1="68" y1="36" x2="68" y2="56" stroke="rgba(180,230,255,0.45)" strokeWidth="2" strokeLinecap="round" strokeDasharray="4 3" />
+    <rect x="4" y="12" width="24" height="18" rx="9" fill="url(#gBlue)" filter="url(#glow)" />
+    <rect x="4" y="12" width="24" height="18" rx="9" fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="1.2" />
+    <polygon points="13,16 13,26 22,21" fill="rgba(255,255,255,0.75)" />
+    <path d="M68 6 L82 21 L68 36 L54 21 Z" fill="url(#gGear)" filter="url(#glow)" opacity="0.95" />
+    <path d="M68 6 L82 21 L68 36 L54 21 Z" fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="1.2" />
+    <circle cx="68" cy="21" r="5" fill="rgba(255,255,255,0.22)" />
+    <circle cx="108" cy="24" r="10" fill="url(#gTop)" filter="url(#glow)" opacity="0.92" />
+    <circle cx="108" cy="24" r="10" fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="1.2" />
+    <path d="M103 24 L106 27 L113 19" stroke="rgba(255,255,255,0.80)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    <rect x="56" y="56" width="24" height="16" rx="4" fill="url(#gBlue)" filter="url(#glow)" opacity="0.88" />
+    <rect x="56" y="56" width="24" height="16" rx="4" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="1.2" />
+    <line x1="60" y1="61" x2="76" y2="61" stroke="rgba(255,255,255,0.45)" strokeWidth="1.2" />
+    <line x1="60" y1="65" x2="72" y2="65" stroke="rgba(255,255,255,0.30)" strokeWidth="1.2" />
+  </svg>
+)
+
+const EyeOpenIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="15" height="15">
+    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+)
+
+const EyeOffIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="15" height="15">
+    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+    <line x1="1" y1="1" x2="23" y2="23" />
+  </svg>
+)
+
+const LogoIcon = () => (
+  <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+    <rect width="34" height="34" rx="8" fill="rgba(255,255,255,0.15)" />
+    <rect x="6" y="20" width="5" height="9" rx="1.5" fill="rgba(255,255,255,0.90)" />
+    <rect x="13" y="14" width="5" height="15" rx="1.5" fill="rgba(255,255,255,0.75)" />
+    <rect x="20" y="10" width="5" height="19" rx="1.5" fill="rgba(255,255,255,0.60)" />
+    <path d="M8 20 L15 14 L22 10" stroke="rgba(255,255,255,0.60)" strokeWidth="1.5" strokeLinecap="round" fill="none" />
+  </svg>
+)
+
+const globalStyles = `
+  @import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  .pwf-body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Nunito', sans-serif;
     overflow: hidden;
-    transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  
-  .btn-modern::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
-    transform: translateX(-100%);
-  }
-  
-  .btn-modern:hover::before {
-    animation: shimmer 0.8s ease;
-  }
-  
-  .btn-modern:hover {
-    transform: translateY(-3px);
-    box-shadow: 
-      0 20px 40px -10px rgba(59, 130, 246, 0.5),
-      0 0 20px rgba(59, 130, 246, 0.3);
-  }
-  
-  .btn-modern:active {
-    transform: translateY(-1px);
-  }
-  
-  /* Feature Cards */
-  .feature-card-modern {
     position: relative;
-    transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    background:
+      radial-gradient(ellipse 70% 55% at 82% 8%,  #b0dfff 0%, transparent 52%),
+      radial-gradient(ellipse 55% 50% at 10% 88%, #9cd5ff 0%, transparent 55%),
+      radial-gradient(ellipse 100% 90% at 50% 50%, #55bcf8 0%, #1e9af0 60%, #1877d0 100%);
   }
-  
-  .feature-card-modern::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(135deg, rgba(59, 130, 246, 0.1) 0%, transparent 50%);
-    border-radius: inherit;
-    opacity: 0;
-    transition: opacity 0.4s ease;
+  .pwf-bg-circle-tr {
+    position: fixed; pointer-events: none; z-index: 0;
+    width: 360px; height: 360px; top: -115px; right: -95px;
+    background: radial-gradient(circle, rgba(255,255,255,0.40) 0%, rgba(255,255,255,0.05) 70%);
+    border-radius: 50%;
   }
-  
-  .feature-card-modern:hover::before {
-    opacity: 1;
+  .pwf-bg-circle-bl {
+    position: fixed; pointer-events: none; z-index: 0;
+    width: 230px; height: 230px; bottom: -65px; left: -65px;
+    background: radial-gradient(circle, rgba(255,255,255,0.30) 0%, rgba(255,255,255,0.05) 70%);
+    border-radius: 50%;
   }
-  
-  .feature-card-modern:hover {
-    transform: translateY(-8px) scale(1.02);
-    border-color: rgba(59, 130, 246, 0.3);
-    box-shadow: 
-      0 25px 50px -12px rgba(0, 0, 0, 0.4),
-      0 0 30px rgba(59, 130, 246, 0.1);
+  .pwf-bg-ring-ml {
+    position: fixed; pointer-events: none; z-index: 0;
+    width: 150px; height: 150px; top: 36%; left: 3.5%;
+    border: 20px solid rgba(255,255,255,0.18);
+    border-radius: 50%;
   }
-  
-  .feature-card-modern:hover .feature-icon-modern {
-    transform: scale(1.1) rotate(5deg);
-    box-shadow: 0 15px 30px -5px currentColor;
+  .pwf-scene {
+    position: relative; z-index: 1;
+    width: min(900px, 96vw); min-height: 370px;
+    display: flex; align-items: center; justify-content: center;
+    padding: 52px 44px; overflow: hidden;
+    background: rgba(8, 30, 90, 0.20);
+    border-radius: 32px; border: 1px solid rgba(255,255,255,0.16);
+    backdrop-filter: blur(1px); -webkit-backdrop-filter: blur(1px);
+    box-shadow: 0 30px 80px rgba(4,18,65,0.38), inset 0 1px 0 rgba(255,255,255,0.14);
+    animation: pwfSceneIn 0.65s cubic-bezier(0.22,1,0.36,1) both;
   }
-  
-  /* Text Gradients */
-  .text-gradient-blue {
-    background: linear-gradient(135deg, #60a5fa 0%, #3b82f6 50%, #2563eb 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
+  @keyframes pwfSceneIn {
+    from { opacity: 0; transform: scale(0.96) translateY(30px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
   }
-  
-  .text-gradient-multi {
-    background: linear-gradient(135deg, #60a5fa 0%, #a78bfa 33%, #f472b6 66%, #fb923c 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    animation: textGradient 6s ease infinite;
-    background-size: 300% 300%;
+  .pwf-blob { position: absolute; pointer-events: none; }
+  .pwf-blob-chart { left: 22px; top: 50%; transform: translateY(-50%); width: 120px; height: 120px; }
+  .pwf-blob-gear  { right: 18px; top: 50%; transform: translateY(-50%); width: 125px; height: 125px; }
+  .pwf-blob-db    { left: -10px; bottom: -18px; width: 140px; height: 120px; }
+  .pwf-blob-doc   { right: -8px; bottom: -14px; width: 105px; height: 128px; }
+  .pwf-blob-pie   { left: 130px; top: -5px; width: 88px; height: 88px; opacity: 0.75; }
+  .pwf-blob-flow  { right: 110px; top: 8px; width: 115px; height: 78px; opacity: 0.80; }
+  @keyframes pwfFloatA { 0%,100% { transform: translateY(-50%) translateX(0px) rotate(0deg); } 50% { transform: translateY(-50%) translateX(6px) rotate(3deg); } }
+  @keyframes pwfFloatB { 0%,100% { transform: translateY(-50%) translateX(0px) rotate(0deg); } 50% { transform: translateY(-50%) translateX(-5px) rotate(-2deg); } }
+  @keyframes pwfFloatC { 0%,100% { transform: translateX(0px) translateY(0px); } 50% { transform: translateX(4px) translateY(-6px); } }
+  @keyframes pwfFloatD { 0%,100% { transform: translateX(0px) translateY(0px); } 50% { transform: translateX(-4px) translateY(-6px); } }
+  @keyframes pwfFloatE { 0%,100% { transform: translateX(0px) translateY(0px) rotate(0deg); } 50% { transform: translateX(3px) translateY(5px) rotate(4deg); } }
+  @keyframes pwfFloatF { 0%,100% { transform: translateX(0px) translateY(0px); } 50% { transform: translateX(-4px) translateY(3px); } }
+  .pwf-blob-chart { animation: pwfFloatA 5.5s ease-in-out infinite; }
+  .pwf-blob-gear  { animation: pwfFloatB 6.2s ease-in-out infinite; }
+  .pwf-blob-db    { animation: pwfFloatC 5.0s ease-in-out infinite; }
+  .pwf-blob-doc   { animation: pwfFloatD 6.8s ease-in-out infinite; }
+  .pwf-blob-pie   { animation: pwfFloatE 4.8s ease-in-out infinite; }
+  .pwf-blob-flow  { animation: pwfFloatF 7.0s ease-in-out infinite; }
+  .pwf-glass {
+    position: relative; z-index: 10; width: 290px; flex-shrink: 0;
+    background: rgba(255,255,255,0.08);
+    backdrop-filter: blur(24px) saturate(1.7) brightness(1.08);
+    -webkit-backdrop-filter: blur(24px) saturate(1.7) brightness(1.08);
+    border: 1px solid rgba(255,255,255,0.38);
+    border-radius: 22px; padding: 34px 28px 28px;
+    box-shadow: 0 8px 42px rgba(0,18,80,0.28), inset 0 1.5px 0 rgba(255,255,255,0.45), inset 1px 0 0 rgba(255,255,255,0.18), inset 0 -1px 0 rgba(255,255,255,0.06);
+    animation: pwfGlassIn 0.88s 0.15s cubic-bezier(0.22,1,0.36,1) both;
   }
-  
-  /* Glow Effects */
-  .glow-blue {
-    box-shadow: 0 0 40px rgba(59, 130, 246, 0.4);
+  .pwf-glass::before { content: ''; position: absolute; inset: 0; border-radius: 22px; background: linear-gradient(132deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.06) 35%, transparent 65%); pointer-events: none; }
+  .pwf-glass::after { content: ''; position: absolute; inset: 0; border-radius: 22px; background: linear-gradient(316deg, rgba(0,20,85,0.14) 0%, transparent 55%); pointer-events: none; }
+  @keyframes pwfGlassIn { from { opacity: 0; transform: scale(0.91) translateY(16px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  .pwf-logo-row { display: flex; align-items: center; gap: 9px; margin-bottom: 18px; }
+  .pwf-logo-text { display: flex; flex-direction: column; line-height: 1; }
+  .pwf-logo-name { font-size: 17px; font-weight: 900; color: #fff; letter-spacing: -0.3px; }
+  .pwf-logo-sub { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(255,255,255,0.55); margin-top: 1px; }
+  .pwf-heading { font-size: 26px; font-weight: 900; color: #fff; letter-spacing: -0.5px; line-height: 1.05; margin-bottom: 20px; text-shadow: 0 2px 16px rgba(0,25,100,0.22); }
+  .pwf-field { margin-bottom: 13px; }
+  .pwf-label { display: block; font-size: 11.5px; font-weight: 800; color: rgba(255,255,255,0.82); margin-bottom: 5px; letter-spacing: 0.04em; }
+  .pwf-input {
+    width: 100%; padding: 10px 14px;
+    font-family: 'Nunito', sans-serif; font-size: 13px; font-weight: 600; font-size: 16px; /* Prevents zoom on mobile */
+    color: #fff; outline: none; background: rgba(255,255,255,0.14);
+    border: 1px solid rgba(255,255,255,0.28); border-radius: 11px;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    transition: background 0.22s, border-color 0.22s, box-shadow 0.22s;
   }
-  
-  .glow-purple {
-    box-shadow: 0 0 40px rgba(139, 92, 246, 0.4);
+  .pwf-input::placeholder { color: rgba(255,255,255,0.38); font-weight: 600; }
+  .pwf-input:focus { background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.62); box-shadow: 0 0 0 3px rgba(255,255,255,0.11), inset 0 1px 2px rgba(0,0,0,0.06); }
+  .pwf-pw-wrap { position: relative; }
+  .pwf-pw-wrap .pwf-input { padding-right: 38px; }
+  .pwf-eye-btn { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: rgba(255,255,255,0.48); padding: 0; display: flex; align-items: center; transition: color 0.18s; }
+  .pwf-eye-btn:hover { color: rgba(255,255,255,0.95); }
+  .pwf-forgot { display: inline-block; margin-top: 5px; font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.55); text-decoration: none; transition: color 0.18s; }
+  .pwf-forgot:hover { color: #fff; }
+  .pwf-btn-signin {
+    display: block; width: 100%; margin-top: 20px; padding: 12px;
+    font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 900;
+    letter-spacing: 0.04em; color: #fff; border: none; border-radius: 13px;
+    cursor: pointer; position: relative; overflow: hidden;
+    background: linear-gradient(160deg, #0c2460 0%, #071540 100%);
+    box-shadow: 0 4px 22px rgba(4,14,60,0.55), inset 0 1px 0 rgba(255,255,255,0.12);
+    transition: transform 0.15s, box-shadow 0.2s, background 0.2s;
   }
-  
-  /* Grid Pattern */
-  .grid-pattern {
-    background-image: 
-      linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
-    background-size: 50px 50px;
-  }
-  
-  /* Radial Glow */
-  .radial-glow-blue {
-    background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.15) 0%, transparent 70%);
-  }
-  
-  .radial-glow-purple {
-    background: radial-gradient(ellipse at center, rgba(139, 92, 246, 0.1) 0%, transparent 70%);
-  }
-`;
-
-// Animated Background Shapes
-const BackgroundShapes = () => (
-  <>
-    {/* Primary floating orb */}
-    <div
-      className="absolute w-[600px] h-[600px] animate-morph animate-float opacity-40"
-      style={{
-        top: '-15%',
-        left: '-10%',
-        background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.4) 0%, rgba(37, 99, 235, 0.2) 100%)',
-        filter: 'blur(60px)',
-      }}
-    />
-
-    {/* Secondary orb */}
-    <div
-      className="absolute w-[500px] h-[500px] animate-morph animate-float-reverse opacity-30"
-      style={{
-        bottom: '10%',
-        right: '-15%',
-        background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.4) 0%, rgba(109, 40, 217, 0.2) 100%)',
-        filter: 'blur(60px)',
-        animationDelay: '3s',
-      }}
-    />
-
-    {/* Accent orb */}
-    <div
-      className="absolute w-[400px] h-[400px] animate-morph opacity-20"
-      style={{
-        top: '40%',
-        left: '30%',
-        background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.3) 0%, rgba(219, 39, 119, 0.1) 100%)',
-        filter: 'blur(50px)',
-        animationDelay: '6s',
-      }}
-    />
-
-    {/* Small accent */}
-    <div
-      className="absolute w-[300px] h-[300px] animate-float opacity-25"
-      style={{
-        bottom: '30%',
-        left: '50%',
-        background: 'linear-gradient(135deg, rgba(34, 197, 94, 0.3) 0%, rgba(22, 163, 74, 0.1) 100%)',
-        filter: 'blur(40px)',
-        animationDelay: '9s',
-      }}
-    />
-  </>
-);
-
-// Animated Stats
-const AnimatedStat = ({
-  value,
-  label,
-  icon: Icon,
-  delay = 0
-}: {
-  value: string;
-  label: string;
-  icon: any;
-  delay?: number;
-}) => {
-  const [isVisible, setIsVisible] = useState(false);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setIsVisible(true), delay);
-    return () => clearTimeout(timer);
-  }, [delay]);
-
-  return (
-    <div
-      className={`text-center transition-all duration-700 ${isVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}
-    >
-      <div className="flex items-center justify-center mb-2">
-        <Icon className="w-5 h-5 text-blue-400 mr-2" />
-        <span className="text-2xl font-bold text-white">{value}</span>
-      </div>
-      <p className="text-xs text-slate-400 font-medium">{label}</p>
-    </div>
-  );
-};
-
-// Feature Card Component
-const FeatureCard = ({
-  icon: Icon,
-  title,
-  desc,
-  gradient,
-  delay
-}: {
-  icon: any;
-  title: string;
-  desc: string;
-  gradient: string;
-  delay: string;
-}) => (
-  <div
-    className="feature-card-modern glass-premium rounded-2xl p-5 opacity-0 animate-slide-up"
-    style={{ animationDelay: delay, animationFillMode: 'forwards' }}
-  >
-    <div
-      className={`feature-icon-modern w-12 h-12 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center mb-4 transition-all duration-500`}
-      style={{ boxShadow: '0 10px 30px -10px rgba(59, 130, 246, 0.5)' }}
-    >
-      <Icon className="text-white" size={22} />
-    </div>
-    <h3 className="text-white font-bold mb-1">{title}</h3>
-    <p className="text-slate-400 text-sm">{desc}</p>
-  </div>
-);
+  .pwf-btn-signin::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 48%; background: linear-gradient(to bottom, rgba(255,255,255,0.10), transparent); border-radius: 13px 13px 0 0; pointer-events: none; }
+  .pwf-btn-signin:hover { background: linear-gradient(160deg, #122d7a 0%, #0a1f55 100%); transform: translateY(-2px); box-shadow: 0 8px 30px rgba(4,14,60,0.65), inset 0 1px 0 rgba(255,255,255,0.14); }
+  .pwf-btn-signin:active { transform: translateY(0); }
+  .pwf-btn-signin:disabled { opacity: 0.70; cursor: not-allowed; transform: none; }
+  .pwf-register { margin-top: 18px; text-align: center; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,0.48); }
+  .pwf-register a { color: rgba(255,255,255,0.90); font-weight: 800; text-decoration: none; border-bottom: 1.5px solid rgba(255,255,255,0.32); padding-bottom: 1px; transition: color 0.18s, border-color 0.18s; }
+  .pwf-register a:hover { color: #fff; border-color: #fff; }
+`
 
 export default function LoginPage() {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
-  const [mounted, setMounted] = useState(false)
-  const [focusedInput, setFocusedInput] = useState<string | null>(null)
+  const [showPassword, setShowPassword] = useState<boolean>(false)
+  const [email, setEmail] = useState<string>("")
+  const [password, setPassword] = useState<string>("")
+  const [loading, setLoading] = useState<boolean>(false)
   const router = useRouter()
-  const { user, profile, loading: authLoading, error: authError } = useAuth()
 
-  useEffect(() => {
-    setMounted(true)
-  }, [])
-
-  useEffect(() => {
-    if (authLoading || loading) return
-    if (user && !profile) return
-
-    if (user && profile) {
-      if ((profile as any).must_set_password === true) {
-        router.replace('/set-password')
-      } else {
-        router.replace('/dashboard')
-      }
-    }
-  }, [user, profile, authLoading, loading, router])
-
-  if (!isSupabaseConfigured()) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
-        <style>{styles}</style>
-        <div className="max-w-md w-full glass-dark rounded-3xl p-8 text-center animate-scale">
-          <div className="w-20 h-20 bg-red-500/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <AlertCircle className="text-red-400" size={40} />
-          </div>
-          <h1 className="text-2xl font-bold text-white mb-3">Configuration Required</h1>
-          <p className="text-slate-400">Supabase is not configured. Please check your .env.local file.</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (authError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
-        <style>{styles}</style>
-        <div className="max-w-md w-full glass-dark rounded-3xl p-8 text-center animate-scale">
-          <div className="w-20 h-20 bg-red-500/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <AlertCircle className="text-red-400" size={40} />
-          </div>
-          <h1 className="text-2xl font-bold text-white mb-3">Authentication Error</h1>
-          <p className="text-slate-400 mb-8">{authError}</p>
-          <button
-            onClick={() => window.location.reload()}
-            className="w-full py-4 bg-gradient-to-r from-blue-500 to-blue-600 text-white rounded-xl font-semibold hover:from-blue-600 hover:to-blue-700 transition-all"
-          >
-            Reload Page
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
+  const handleLogin = async (e?: any) => {
+    if (e) e.preventDefault()
+    if (loading) return
     setLoading(true)
-
     try {
-      const { error: signInError } = await signIn(email, password)
-
-      if (signInError) {
-        setError(signInError.message)
-        setLoading(false)
-      } else {
-        setLoading(false)
+      const { error } = await signIn(email, password)
+      if (error) {
+        alert(error.message) // Using simple alert to avoid complex UI refactoring
+        return
       }
+      router.push('/dashboard')
     } catch (err: any) {
-      setError(err.message || 'Login failed')
+      alert(err.message)
+    } finally {
       setLoading(false)
     }
   }
 
-  const features = [
-    {
-      icon: LineChart,
-      title: 'Smart Analytics',
-      desc: 'Real-time business insights',
-      gradient: 'from-blue-500 to-cyan-500'
-    },
-    {
-      icon: Package,
-      title: 'Inventory Pro',
-      desc: 'Automated stock control',
-      gradient: 'from-violet-500 to-purple-500'
-    },
-    {
-      icon: Wallet,
-      title: 'Finance Hub',
-      desc: 'Complete financial suite',
-      gradient: 'from-emerald-500 to-teal-500'
-    },
-    {
-      icon: TrendingUp,
-      title: 'Sales Engine',
-      desc: 'Boost your revenue',
-      gradient: 'from-orange-500 to-amber-500'
-    },
-  ]
-
   return (
-    <div className="min-h-screen flex overflow-hidden relative bg-slate-950">
-      <style>{styles}</style>
+    <>
+      <style>{globalStyles}</style>
+      <div className="pwf-body">
+        <SvgDefs />
+        <div className="pwf-bg-circle-tr" />
+        <div className="pwf-bg-circle-bl" />
+        <div className="pwf-bg-ring-ml" />
+        <div className="pwf-scene">
+          <div className="pwf-blob pwf-blob-chart"><BlobBarChart /></div>
+          <div className="pwf-blob pwf-blob-gear"><BlobGear /></div>
+          <div className="pwf-blob pwf-blob-db"><BlobDatabase /></div>
+          <div className="pwf-blob pwf-blob-doc"><BlobDocument /></div>
+          <div className="pwf-blob pwf-blob-pie"><BlobPieChart /></div>
+          <div className="pwf-blob pwf-blob-flow"><BlobWorkflow /></div>
 
-      {/* Left Panel */}
-      <div className="hidden lg:flex lg:w-[58%] relative overflow-hidden">
-        {/* Animated Background */}
-        <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-slate-900 to-blue-950" />
-
-        {/* Grid Pattern */}
-        <div className="absolute inset-0 grid-pattern" />
-
-        {/* Radial Glows */}
-        <div className="absolute top-0 left-0 w-full h-full radial-glow-blue" />
-        <div className="absolute bottom-0 right-0 w-full h-full radial-glow-purple" />
-
-        {/* Animated Shapes */}
-        <BackgroundShapes />
-
-        {/* Decorative Lines */}
-        <div className="absolute top-1/4 left-0 w-full h-px bg-gradient-to-r from-transparent via-blue-500/20 to-transparent" />
-        <div className="absolute top-3/4 left-0 w-full h-px bg-gradient-to-r from-transparent via-purple-500/20 to-transparent" />
-
-        {/* Content */}
-        <div className="relative z-10 flex flex-col justify-between p-12 xl:p-16 w-full">
-
-          {/* Logo */}
-          <div className={`${mounted ? 'animate-slide-left' : 'opacity-0'}`}>
-            <div className="flex items-center gap-4 group cursor-pointer">
-              <div className="relative">
-                {/* Glow effect */}
-                <div className="absolute inset-0 bg-blue-500 rounded-2xl blur-xl opacity-50 group-hover:opacity-70 transition-opacity" />
-                {/* Logo box */}
-                <div className="relative w-14 h-14 bg-gradient-to-br from-blue-500 via-blue-600 to-blue-700 rounded-2xl flex items-center justify-center shadow-xl animate-glow">
-                  <span className="text-2xl font-black text-white">P</span>
-                </div>
-                {/* Status dot */}
-                <div className="absolute -top-1 -right-1 w-4 h-4 bg-emerald-500 rounded-full border-2 border-slate-900 animate-dot-pulse" />
-              </div>
-              <div>
-                <h1 className="text-2xl font-black text-white tracking-tight">ParWahFin</h1>
-                <div className="flex items-center gap-2">
-                  <div className="w-1.5 h-1.5 bg-blue-400 rounded-full" />
-                  <p className="text-blue-300/80 text-sm font-medium">Enterprise ERP Platform</p>
-                </div>
+          <div className="pwf-glass">
+            <div className="pwf-logo-row">
+              <LogoIcon />
+              <div className="pwf-logo-text">
+                <span className="pwf-logo-name">ParWahFin</span>
+                <span className="pwf-logo-sub">Enterprise Suite</span>
               </div>
             </div>
-          </div>
-
-          {/* Hero Section */}
-          <div className="my-auto space-y-10">
-            {/* Badge */}
-            <div
-              className={`inline-flex items-center gap-3 px-5 py-2.5 rounded-full glass-premium ${mounted ? 'animate-slide-up' : 'opacity-0'}`}
-            >
-              <div className="flex items-center gap-1">
-                <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
-                <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
-                <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
+            <div className="pwf-heading">Sign In</div>
+            <form onSubmit={handleLogin}>
+              <div className="pwf-field">
+                <label className="pwf-label" htmlFor="pwf-email">Work Email</label>
+                <input id="pwf-email" className="pwf-input" type="email" placeholder="you@company.com" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleLogin(e)} required />
               </div>
-              <span className="text-white/90 text-sm font-semibold">Trusted by 500+ Businesses</span>
-              <span className="px-2.5 py-1 bg-gradient-to-r from-blue-500 to-cyan-500 text-white text-xs font-bold rounded-full">NEW</span>
-            </div>
-
-            {/* Main Heading */}
-            <div className={`space-y-6 ${mounted ? 'animate-slide-up delay-100' : 'opacity-0'}`} style={{ animationFillMode: 'forwards' }}>
-              <h2 className="text-5xl xl:text-7xl font-black text-white leading-[1.1]">
-                Supercharge
-                <br />
-                <span className="text-gradient-multi">Your Business</span>
-              </h2>
-
-              <p className="text-lg text-slate-400 max-w-lg leading-relaxed">
-                The all-in-one ERP solution that transforms how you manage
-                orders, inventory, finances, and analytics.
-              </p>
-
-              {/* Key highlights */}
-              <div className="flex flex-wrap gap-4 pt-2">
-                {[
-                  { icon: CheckCircle2, text: 'Real-time Sync' },
-                  { icon: Shield, text: 'Bank-grade Security' },
-                  { icon: Zap, text: 'Lightning Fast' },
-                ].map((item, i) => (
-                  <div key={i} className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10">
-                    <item.icon className="w-4 h-4 text-emerald-400" />
-                    <span className="text-sm text-white/80 font-medium">{item.text}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Features Grid */}
-            <div className="grid grid-cols-2 gap-4">
-              {features.map((feature, index) => (
-                <FeatureCard
-                  key={index}
-                  icon={feature.icon}
-                  title={feature.title}
-                  desc={feature.desc}
-                  gradient={feature.gradient}
-                  delay={`${0.3 + index * 0.1}s`}
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* Stats Footer */}
-          <div className={`glass-premium rounded-2xl p-6 ${mounted ? 'animate-fade delay-700' : 'opacity-0'}`} style={{ animationFillMode: 'forwards' }}>
-            <div className="flex items-center justify-between">
-              <AnimatedStat value="10K+" label="Orders/Month" icon={Activity} delay={800} />
-              <div className="w-px h-12 bg-white/10" />
-              <AnimatedStat value="99.9%" label="Uptime" icon={Clock} delay={1000} />
-              <div className="w-px h-12 bg-white/10" />
-              <AnimatedStat value="50+" label="Integrations" icon={Database} delay={1200} />
-              <div className="w-px h-12 bg-white/10" />
-              <AnimatedStat value="24/7" label="Support" icon={Sparkles} delay={1400} />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Right Panel - Login Form */}
-      <div className="w-full lg:w-[42%] flex items-center justify-center relative overflow-hidden">
-        {/* Background */}
-        <div className="absolute inset-0 bg-slate-900" />
-
-        {/* Subtle gradient overlay */}
-        <div className="absolute top-0 right-0 w-full h-1/2 bg-gradient-to-b from-blue-500/5 to-transparent" />
-        <div className="absolute bottom-0 left-0 w-full h-1/2 bg-gradient-to-t from-violet-500/5 to-transparent" />
-
-        {/* Grid */}
-        <div className="absolute inset-0 grid-pattern opacity-30" />
-
-        <div className={`relative z-10 w-full max-w-[400px] px-6 sm:px-8 ${mounted ? 'animate-card-reveal delay-200' : 'opacity-0'}`} style={{ animationFillMode: 'forwards' }}>
-
-          {/* Mobile Logo */}
-          <div className="lg:hidden mb-10 text-center">
-            <div className="inline-flex items-center gap-3">
-              <div className="w-12 h-12 bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl flex items-center justify-center shadow-lg glow-blue">
-                <span className="text-xl font-black text-white">P</span>
-              </div>
-              <div className="text-left">
-                <h1 className="text-lg font-black text-white">ParWahFin</h1>
-                <p className="text-slate-400 text-xs">Enterprise ERP</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Login Card */}
-          <div className="relative">
-            {/* Card glow */}
-            <div className="absolute -inset-1 bg-gradient-to-r from-blue-500/20 via-purple-500/20 to-pink-500/20 rounded-[28px] blur-xl opacity-50" />
-
-            <div className="relative glass-dark rounded-3xl p-8 sm:p-10 animate-border-glow">
-              {/* Header */}
-              <div className="mb-8">
-                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 mb-5">
-                  <div className="w-2 h-2 bg-emerald-400 rounded-full animate-dot-pulse" />
-                  <span className="text-blue-300 text-xs font-semibold uppercase tracking-wider">Secure Login</span>
-                </div>
-                <h2 className="text-3xl font-black text-white mb-2">
-                  Welcome back
-                </h2>
-                <p className="text-slate-400">
-                  Enter your credentials to continue
-                </p>
-              </div>
-
-              {/* Form */}
-              <form onSubmit={handleSubmit} className="space-y-5">
-                {/* Email */}
-                <div>
-                  <label className="block text-sm font-semibold text-slate-300 mb-2.5">
-                    Email Address
-                  </label>
-                  <div className="relative">
-                    <div className={`absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none transition-colors duration-300 ${focusedInput === 'email' ? 'text-blue-400' : 'text-slate-500'}`}>
-                      <Mail size={18} />
-                    </div>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      onFocus={() => setFocusedInput('email')}
-                      onBlur={() => setFocusedInput(null)}
-                      required
-                      disabled={loading}
-                      placeholder="you@company.com"
-                      className="w-full pl-12 pr-4 py-4 input-modern rounded-xl text-white placeholder-slate-500 focus:outline-none disabled:opacity-50"
-                    />
-                  </div>
-                </div>
-
-                {/* Password */}
-                <div>
-                  <label className="block text-sm font-semibold text-slate-300 mb-2.5">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <div className={`absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none transition-colors duration-300 ${focusedInput === 'password' ? 'text-blue-400' : 'text-slate-500'}`}>
-                      <Lock size={18} />
-                    </div>
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      onFocus={() => setFocusedInput('password')}
-                      onBlur={() => setFocusedInput(null)}
-                      required
-                      disabled={loading}
-                      placeholder="••••••••••"
-                      className="w-full pl-12 pr-14 py-4 input-modern rounded-xl text-white placeholder-slate-500 focus:outline-none disabled:opacity-50"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-500 hover:text-blue-400 transition-colors"
-                    >
-                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Options */}
-                <div className="flex items-center justify-between">
-                  <label className="flex items-center gap-2 cursor-pointer group">
-                    <div className="relative">
-                      <input type="checkbox" className="sr-only peer" />
-                      <div className="w-5 h-5 border-2 border-slate-600 rounded peer-checked:bg-blue-500 peer-checked:border-blue-500 transition-all group-hover:border-blue-500/50" />
-                      <svg className="absolute top-1 left-1 w-3 h-3 text-white opacity-0 peer-checked:opacity-100" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    <span className="text-sm text-slate-400 group-hover:text-slate-300">Remember me</span>
-                  </label>
-                  <button type="button" className="text-sm text-blue-400 hover:text-blue-300 font-semibold transition-colors">
-                    Forgot password?
+              <div className="pwf-field">
+                <label className="pwf-label" htmlFor="pwf-password">Password</label>
+                <div className="pwf-pw-wrap">
+                  <input id="pwf-password" className="pwf-input" type={showPassword ? "text" : "password"} placeholder="••••••••" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleLogin(e)} required />
+                  <button className="pwf-eye-btn" type="button" aria-label="Toggle password visibility" onClick={() => setShowPassword((prev) => !prev)}>
+                    {showPassword ? <EyeOffIcon /> : <EyeOpenIcon />}
                   </button>
                 </div>
-
-                {/* Error */}
-                {error && (
-                  <div className="flex items-start gap-3 p-4 bg-red-500/10 border border-red-500/20 rounded-xl animate-scale">
-                    <AlertCircle className="text-red-400 shrink-0 mt-0.5" size={18} />
-                    <div>
-                      <p className="text-red-300 font-semibold text-sm">Sign in failed</p>
-                      <p className="text-red-400/80 text-sm">{error}</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Submit */}
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="btn-modern w-full py-4 bg-gradient-to-r from-blue-500 via-blue-600 to-blue-500 text-white rounded-xl font-bold disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25"
-                  style={{ backgroundSize: '200% 100%' }}
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="animate-spin" size={20} />
-                      <span>Signing in...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Sign In</span>
-                      <ArrowRight className="w-5 h-5" />
-                    </>
-                  )}
-                </button>
-              </form>
-
-              {/* Divider */}
-              <div className="relative my-8">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-700/50" />
-                </div>
-                <div className="relative flex justify-center">
-                  <span className="px-4 bg-slate-900 text-slate-500 text-sm flex items-center gap-2">
-                    <Shield size={14} className="text-emerald-500" />
-                    Secured by SSL
-                  </span>
-                </div>
+                <a href="#" className="pwf-forgot">Forgot Password?</a>
               </div>
-
-              {/* Security Badges */}
-              <div className="flex items-center justify-center gap-6">
-                {[
-                  { icon: Shield, label: '256-bit', color: 'text-emerald-400' },
-                  { icon: Lock, label: 'Encrypted', color: 'text-blue-400' },
-                  { icon: BarChart3, label: 'Monitored', color: 'text-violet-400' },
-                ].map((badge, i) => (
-                  <div key={i} className="flex items-center gap-2 text-slate-500 hover:text-slate-400 transition-colors cursor-default">
-                    <div className="w-8 h-8 rounded-lg bg-slate-800/50 border border-slate-700/50 flex items-center justify-center">
-                      <badge.icon size={14} className={badge.color} />
-                    </div>
-                    <span className="text-xs font-medium">{badge.label}</span>
-                  </div>
-                ))}
-              </div>
+              <button className="pwf-btn-signin" type="submit" disabled={loading}>
+                {loading ? "Signing in..." : "Sign in"}
+              </button>
+            </form>
+            <div className="pwf-register">
+              New to ParWahFin? <a href="#">Request access</a>
             </div>
           </div>
-
-          {/* Footer */}
-          <p className="text-center text-slate-600 text-sm mt-8">
-            © 2024 ParWahFin. All rights reserved.
-          </p>
         </div>
       </div>
-    </div>
+    </>
   )
 }

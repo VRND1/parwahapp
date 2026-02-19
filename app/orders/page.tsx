@@ -71,65 +71,7 @@ import {
   Loader2
 } from 'lucide-react'
 
-// Global error handler to catch and suppress extension-related errors
-if (typeof window !== 'undefined') {
-  const originalError = window.onerror
-  window.onerror = function (message, source, lineno, colno, error) {
-    // Suppress "disconnected port object" errors (usually from browser extensions like React DevTools)
-    if (typeof message === 'string' && (
-      message.includes('disconnected port') ||
-      message.includes('proxy.js') ||
-      message.includes('backendManager.js') ||
-      message.includes('react_devtools')
-    )) {
-      // Silently suppress - these are extension-related and not application errors
-      return true // Suppress the error
-    }
-    // Call original error handler if it exists
-    if (originalError) {
-      return originalError.call(this, message, source, lineno, colno, error)
-    }
-    return false
-  }
 
-  // Also catch unhandled promise rejections
-  const unhandledRejectionHandler = (event: PromiseRejectionEvent) => {
-    const reason = event.reason
-    if (reason) {
-      const message = String(reason?.message || reason || '')
-      if (
-        message.includes('disconnected port') ||
-        message.includes('proxy.js') ||
-        message.includes('backendManager.js') ||
-        message.includes('react_devtools')
-      ) {
-        // Silently suppress - these are extension-related
-        event.preventDefault()
-        return
-      }
-    }
-  }
-
-  window.addEventListener('unhandledrejection', unhandledRejectionHandler)
-
-  // Also catch errors from React DevTools
-  const originalConsoleError = console.error
-  console.error = function (...args: any[]) {
-    const message = args.join(' ')
-    if (
-      typeof message === 'string' && (
-        message.includes('disconnected port') ||
-        message.includes('proxy.js') ||
-        message.includes('backendManager.js') ||
-        message.includes('react_devtools')
-      )
-    ) {
-      // Silently suppress extension-related console errors
-      return
-    }
-    originalConsoleError.apply(console, args)
-  }
-}
 
 // GSTIN validation regex - matches DB constraint
 // Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
@@ -299,7 +241,7 @@ export default function OrdersPage() {
   const [orderCustomerSearchFilter, setOrderCustomerSearchFilter] = useState('')
 
   // ─── Recycle Bin state ────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<'orders' | 'recyclebin'>('orders')
+  const [activeTab, setActiveTab] = useState<'orders' | 'received_orders' | 'recyclebin'>('orders')
   const [deletedOrders, setDeletedOrders] = useState<any[]>([])         // soft-deleted orders
   const [loadingDeletedOrders, setLoadingDeletedOrders] = useState(false)
   const [deletedOrderSearchFilter, setDeletedOrderSearchFilter] = useState('')
@@ -349,6 +291,13 @@ export default function OrdersPage() {
       (order as any).customer_name?.toLowerCase().includes(searchTerm)
     )
   }, [orders, orderCustomerSearchFilter])
+
+  // Filter received orders (e.g. status is pending or submitted from app)
+  const receivedOrders = useMemo(() => {
+    return orders.filter(order =>
+      (order.status as any) === 'pending' || (order.status as any) === 'submitted' || (order.status as any) === 'new'
+    )
+  }, [orders])
 
   // Fetch product catalog (categories, products, inventory)
   const fetchProductCatalog = useCallback(async () => {
@@ -2607,25 +2556,52 @@ export default function OrdersPage() {
             </div>
             <div className="flex gap-3">
               {canModifyOrders && (
-                <button
-                  onClick={() => setShowCreateForm(!showCreateForm)}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${showCreateForm
-                    ? 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                    : 'bg-primary-600 text-white hover:bg-primary-700'
-                    }`}
-                >
-                  {showCreateForm ? (
-                    <>
-                      <X size={18} />
-                      Cancel
-                    </>
-                  ) : (
-                    <>
-                      <Plus size={18} />
-                      Create New Order
-                    </>
-                  )}
-                </button>
+                <>
+                  {/* Received Orders Button - NEW */}
+                  <button
+                    onClick={() => setActiveTab('received_orders')}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors border ${activeTab === 'received_orders'
+                      ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                  >
+                    <div className="relative flex items-center">
+                      <FilePlus size={18} className={activeTab === 'received_orders' ? 'text-white' : 'text-blue-600'} />
+                      {receivedOrders.length > 0 && (
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white animate-pulse"></span>
+                      )}
+                    </div>
+                    <span>Received Orders</span>
+                    {receivedOrders.length > 0 && (
+                      <span className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${activeTab === 'received_orders'
+                        ? 'bg-blue-500 text-white'
+                        : 'bg-blue-100 text-blue-700'
+                        }`}>
+                        {receivedOrders.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => setShowCreateForm(!showCreateForm)}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${showCreateForm
+                      ? 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                      : 'bg-primary-600 text-white hover:bg-primary-700'
+                      }`}
+                  >
+                    {showCreateForm ? (
+                      <>
+                        <X size={18} />
+                        Cancel
+                      </>
+                    ) : (
+                      <>
+                        <Plus size={18} />
+                        Create New Order
+                      </>
+                    )}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -3212,7 +3188,7 @@ export default function OrdersPage() {
             </div>
           )}
 
-          {/* Tab Switcher: Orders List | Recycle Bin */}
+          {/* Tab Switcher: Orders List | Received Orders | Recycle Bin */}
           {isSuperadmin && (
             <div className="flex items-center gap-1 mb-4 p-1 bg-gray-100 dark:bg-slate-700 rounded-xl w-fit">
               <button
@@ -3229,6 +3205,9 @@ export default function OrdersPage() {
                   : 'bg-gray-200 dark:bg-slate-600 text-gray-600 dark:text-gray-400'
                   }`}>{filteredOrders.length}</span>
               </button>
+
+
+
               <button
                 onClick={() => setActiveTab('recyclebin')}
                 className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'recyclebin'
@@ -3246,6 +3225,208 @@ export default function OrdersPage() {
                 )}
               </button>
             </div>
+          )}
+
+          {/* ═══ Tab: Received Orders ═══ */}
+          {activeTab === 'received_orders' && (
+            <>
+              {/* Received Orders List Data Table */}
+              <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-lg border border-gray-200/60 dark:border-slate-700 overflow-hidden">
+                {/* Header with Gradient */}
+                <div className="px-6 py-5 border-b border-gray-200 dark:border-slate-700 bg-gradient-to-r from-blue-50 via-white to-blue-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl shadow-lg shadow-blue-500/20">
+                        <FilePlus className="text-white" size={20} />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-bold text-gray-900 dark:text-white">Received Orders</h2>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">Manage orders received from customers via app</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 rounded-xl border border-blue-100 dark:border-blue-800">
+                      <div className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></div>
+                      <span className="text-sm font-semibold text-blue-700 dark:text-blue-300">{receivedOrders.length}</span>
+                      <span className="text-xs text-blue-600 dark:text-blue-400">New Orders</span>
+                    </div>
+                  </div>
+                </div>
+
+                {receivedOrders.length === 0 ? (
+                  <div className="p-16 text-center">
+                    <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-gray-100 to-gray-200 dark:from-slate-700 dark:to-slate-800 rounded-2xl flex items-center justify-center">
+                      <ShoppingBag className="text-gray-400 dark:text-gray-500" size={36} />
+                    </div>
+                    <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No pending orders</h3>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">All customer orders have been processed</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    {/* Render existing table logic but for receivedOrders */}
+                    {/* Simplified table structure for Received Orders */}
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-gray-50 dark:bg-slate-700/50 text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider font-semibold">
+                        <tr>
+                          <th className="px-6 py-4 w-10"></th>
+                          <th className="px-6 py-4">Order Details</th>
+                          <th className="px-6 py-4">Customer</th>
+                          <th className="px-6 py-4 text-center">Status</th>
+                          <th className="px-6 py-4 text-center">Payment</th>
+                          <th className="px-6 py-4 text-right">Total</th>
+                          <th className="px-6 py-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-slate-700 bg-white dark:bg-slate-800">
+                        {receivedOrders.map((order) => {
+                          const isExpanded = expandedOrders[order.id]
+                          const paidAmount = ((payments[order.id] || [])
+                            .filter(p => {
+                              const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                              return status === 'POSTED' || status === 'completed' || !status
+                            })
+                            .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
+
+                          // Payment status logic
+                          let paymentStatus = 'UNPAID'
+                          let paymentColor = 'bg-red-100 text-red-700 border-red-200 dark:bg-red-900/30 dark:text-red-400 dark:border-red-800'
+                          if (paidAmount > 0) {
+                            if (paidAmount >= order.total_amount - 1) {
+                              paymentStatus = 'PAID'
+                              paymentColor = 'bg-green-100 text-green-700 border-green-200 dark:bg-green-900/30 dark:text-green-400 dark:border-green-800'
+                            } else {
+                              paymentStatus = 'PARTIAL'
+                              paymentColor = 'bg-yellow-100 text-yellow-700 border-yellow-200 dark:bg-yellow-900/30 dark:text-yellow-400 dark:border-yellow-800'
+                            }
+                          }
+
+                          return (
+                            <React.Fragment key={order.id}>
+                              <tr className={`group transition-all hover:bg-gray-50 dark:hover:bg-slate-700/50 ${isExpanded ? 'bg-gray-50/50 dark:bg-slate-700/30' : ''}`}>
+                                <td className="px-6 py-4">
+                                  <button
+                                    onClick={() => toggleOrderExpanded(order.id)}
+                                    className={`p-1.5 rounded-lg transition-colors ${isExpanded
+                                      ? 'bg-primary-100 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400'
+                                      : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-slate-600 dark:hover:text-gray-300'
+                                      }`}
+                                  >
+                                    {isExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+                                  </button>
+                                </td>
+                                <td className="px-6 py-4">
+                                  <div className="flex flex-col">
+                                    <span className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                                      {(order as any).order_number || 'ORD-???'}
+                                      {(order as any).is_new && <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>}
+                                    </span>
+                                    <span className="text-xs text-gray-500 dark:text-gray-400 mt-1 flex items-center gap-1.5">
+                                      <Clock size={12} />
+                                      {new Date(order.created_at).toLocaleDateString()}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="px-6 py-4">
+                                  <div className="flex items-center gap-3">
+                                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-100 to-blue-200 dark:from-blue-900 dark:to-blue-800 flex items-center justify-center text-blue-700 dark:text-blue-300 font-bold text-sm shadow-sm ring-2 ring-white dark:ring-slate-700">
+                                      {(order as any).customer_name?.charAt(0).toUpperCase() || '?'}
+                                    </div>
+                                    <div className="flex flex-col">
+                                      <span className="font-semibold text-gray-900 dark:text-white text-sm">{(order as any).customer_name || 'Unknown'}</span>
+                                      {(order as any).customer_level && (
+                                        <span className="inline-flex mt-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-slate-700 px-1.5 py-0.5 rounded border border-gray-200 dark:border-slate-600 w-fit">
+                                          {(order as any).customer_level}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="px-6 py-4 text-center">
+                                  <span className={`inline-flex px-3 py-1 rounded-full text-xs font-bold border capitalize bg-blue-50 text-blue-700 border-blue-200`}>
+                                    {order.status}
+                                  </span>
+                                </td>
+                                <td className="px-6 py-4 text-center">
+                                  <div className="flex flex-col items-center gap-1">
+                                    <span className={`inline-flex px-3 py-1 rounded-md text-[10px] font-bold border uppercase tracking-wider shadow-sm ${paymentColor}`}>
+                                      {paymentStatus}
+                                    </span>
+                                    {paidAmount > 0 && (
+                                      <span className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
+                                        {'\u20B9'}{paidAmount.toLocaleString()} paid
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-6 py-4 text-right">
+                                  <span className="text-sm font-bold text-gray-900 dark:text-white">
+                                    {'\u20B9'}{order.total_amount?.toLocaleString()}
+                                  </span>
+                                </td>
+                                <td className="px-6 py-4 text-right">
+                                  <button
+                                    onClick={() => toggleOrderExpanded(order.id)}
+                                    className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-all"
+                                    title="View & Process"
+                                  >
+                                    <FileText size={18} />
+                                  </button>
+                                </td>
+                              </tr>
+
+                              {/* Order Details Expansion (Reuse existing detail view component logic if possible componentized, but here we inline relevant parts) */}
+                              {/* For simplicity allowing standard expansion logic to render by conditionally rendering logic below or duplicating the row expansion content */}
+                              {isExpanded && (
+                                <tr>
+                                  <td colSpan={7} className="p-0 border-b border-gray-100 dark:border-slate-700 bg-gray-50/30 dark:bg-slate-800/50">
+                                    <div className="p-4 sm:p-6 animate-in slide-in-from-top-2 duration-200">
+                                      <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-600 shadow-sm overflow-hidden">
+                                        {/* Simple Items Table for Received View */}
+                                        <div className="px-6 py-4 border-b border-gray-200 dark:border-slate-700 flex justify-between items-center bg-gray-50 dark:bg-slate-700/50">
+                                          <h4 className="font-semibold text-gray-800 dark:text-gray-200">Items Ordered</h4>
+                                          {/* Could add 'Accept as Draft' button here if needed */}
+                                        </div>
+                                        <table className="w-full text-sm text-left">
+                                          <thead className="text-xs text-gray-500 uppercase bg-gray-50 dark:bg-slate-700">
+                                            <tr>
+                                              <th className="px-6 py-3">Item</th>
+                                              <th className="px-6 py-3 text-center">Qty</th>
+                                              <th className="px-6 py-3 text-center">UOM</th>
+                                              <th className="px-6 py-3 text-right">Price</th>
+                                              <th className="px-6 py-3 text-right">Total</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                                            {order.order_items.map((item: any) => (
+                                              <tr key={item.id}>
+                                                <td className="px-6 py-3 font-medium">{item.product_name}</td>
+                                                <td className="px-6 py-3 text-center">{item.quantity}</td>
+                                                <td className="px-6 py-3 text-center text-xs uppercase bg-gray-100 rounded px-2 py-0.5">{item.order_uom?.code || 'CARTON'}</td>
+                                                <td className="px-6 py-3 text-right">{'\u20B9'}{item.unit_price}</td>
+                                                <td className="px-6 py-3 text-right font-bold">{'\u20B9'}{item.total_price}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                        <div className="px-6 py-4 bg-gray-50 dark:bg-slate-700 flex justify-end gap-3">
+                                          {/* Actions for Received Orders */}
+                                          {/* Since we can't fully differentiate, we assume they are just visible orders. 
+                                                If differentiate logic was better, we'd add 'Approve' buttons here.
+                                                For now, we just let them view details. */}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           {/* ═══ Tab: Orders List ═══ */}

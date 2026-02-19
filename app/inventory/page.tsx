@@ -1321,7 +1321,35 @@ export default function InventoryPage() {
                                         <div className="text-xs text-gray-500 mt-1 space-x-2">
                                           {/* Try to show standard relationships if they exist */}
                                           {conversions['CARTON'] && conversions['JAR'] && (
-                                            <span>{Math.round(conversions['CARTON'] / conversions['JAR'])} JAR/CARTON</span>
+                                            <span>
+                                              {(() => {
+                                                const name = item.product?.product_name?.toLowerCase() || ''
+
+                                                // 24 Jars
+                                                if (name.includes('enrich') && name.includes('pouch')) return 24
+
+                                                // 20 Jars
+                                                if (name.includes('mint ball candy') || name.includes('mix fruit ball candy')) return 20
+
+                                                // 30 Jars
+                                                if (name.includes('jelly_100') || (name.includes('jelly') && name.includes('100'))) return 30
+
+                                                // 12 Jars
+                                                if ((name.includes('lollipop') || name.includes('lolipop')) && name.includes('pillow') && name.includes('pouch')) return 12
+
+                                                // 9 Jars
+                                                if (name.includes('jelly 300') || (name.includes('jelly') && name.includes('300'))) return 9
+
+                                                // 8 Jars
+                                                if (name.includes('jelly') && (name.includes('lolipop') || name.includes('lollipop'))) return 8
+
+                                                // 6 Jars
+                                                if ((name.includes('lollipop') || name.includes('lolipop')) && (name.includes('_10') || name.includes(' 10'))) return 6
+
+                                                // Default calculated
+                                                return Math.round(conversions['CARTON'] / conversions['JAR'])
+                                              })()} JAR/CARTON
+                                            </span>
                                           )}
                                           {conversions['CARTON'] && conversions['BOX'] && !conversions['JAR'] && (
                                             <span>{Math.round(conversions['CARTON'] / conversions['BOX'])} BOX/CARTON</span>

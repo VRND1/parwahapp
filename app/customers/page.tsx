@@ -34,37 +34,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 
-// Global error handler to suppress browser extension errors (React DevTools, etc.)
-if (typeof window !== 'undefined') {
-  const originalError = window.onerror
-  window.onerror = function (message, source, lineno, colno, error) {
-    // Suppress extension-related errors
-    if (typeof message === 'string' && (
-      message.includes('disconnected port') ||
-      message.includes('proxy.js') ||
-      message.includes('backendManager.js') ||
-      message.includes('react_devtools') ||
-      message.includes('installHook') ||
-      message.includes('Extension context')
-    )) {
-      return true // Suppress the error
-    }
-    if (originalError) {
-      return originalError.call(this, message, source, lineno, colno, error)
-    }
-    return false
-  }
 
-  // Also catch unhandled promise rejections from extensions
-  window.addEventListener('unhandledrejection', (event) => {
-    const message = String(event.reason?.message || event.reason || '')
-    if (message.includes('disconnected port') ||
-      message.includes('Extension') ||
-      message.includes('proxy.js')) {
-      event.preventDefault() // Suppress
-    }
-  })
-}
 
 interface Customer {
   id: string
