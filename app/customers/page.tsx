@@ -353,19 +353,18 @@ export default function CustomersPage() {
       return
     }
 
-    // Validate login credentials for CF/SS/DBR
-    const needsLogin = ['cf', 'ss', 'dbr'].includes(formData.customer_level)
-    if (needsLogin && !editingCustomer) {
+    // Validate login credentials for all new customers (required for App usage)
+    if (!editingCustomer) {
       if (!formData.email.trim() || !formData.password) {
-        setError('Login email and password are required')
+        setError('Login email and password are required for App access')
         return
       }
     }
 
-    // Validate state for CF/SS/DBR
+    // Validate state for CF/SS/DBR (Hierarchy requirement)
     if (['cf', 'ss', 'dbr'].includes(formData.customer_level) && !editingCustomer) {
       if (!formData.cf_state_id) {
-        setError('State is required')
+        setError('State is required for this customer level')
         return
       }
     }
@@ -848,8 +847,8 @@ export default function CustomersPage() {
                     <p className="text-xs text-gray-400">Optional. Enter valid 15-character GSTIN.</p>
                   </div>
 
-                  {/* Login fields - only for CF/SS/DBR when creating */}
-                  {!editingCustomer && ['cf', 'ss', 'dbr'].includes(formData.customer_level) && (
+                  {/* Login fields - for ALL new customers (App Access) */}
+                  {!editingCustomer && (
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-gray-700">Login Email *</label>

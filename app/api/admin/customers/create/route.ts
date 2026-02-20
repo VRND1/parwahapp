@@ -14,28 +14,38 @@ export async function POST(req: NextRequest) {
     }
 
     let authUserId: string | null = null
-    let supabaseAdmin: ReturnType<typeof createClient> | null = null
+    let supabaseAdmin: any = null
 
     try {
         const body = await req.json()
         const { customer_level, name, phone, address, gstin, email, password, cf_state_id } = body
 
-        const needsLogin = ['cf', 'ss', 'dbr'].includes(customer_level)
+        const isHierarchyLevel = ['cf', 'ss', 'dbr'].includes(customer_level)
 
         // --- Validation ---
-        if (needsLogin) {
-            if (!email?.trim() || !password) {
-                return NextResponse.json(
-                    { error: 'Login email and password are required' },
-                    { status: 400 }
-                )
-            }
-            if (!cf_state_id) {
-                return NextResponse.json(
-                    { error: 'State is required' },
-                    { status: 400 }
-                )
-            }
+        
+        // 1. Check login credentials if provided or if it's a hierarchy level (which mandated it before)
+        // For now, we'll mandate it for everyone if the user wants "apps for customers"
+        // But to be safe and flexible: IF email/pass provided, validate them. 
+        // IF it was a hierarchy level, we previously mandated it. 
+        // The user request implies we WANT auth for everyone.
+        
+        // Let's just validate email/pass if they are non-empty Strings OR if we strictly require them.
+        // Given the requirement "credentials should be store", we should likely ensure email/pass are present.
+        
+        if (!email?.trim() || !password) {
+             return NextResponse.json(
+                { error: 'Login email and password are required for all customers' },
+                { status: 400 }
+            )
+        }
+
+        // 2. State validation (Specific to Hierarchy Levels)
+        if (isHierarchyLevel && !cf_state_id) {
+            return NextResponse.json(
+                { error: 'State is required for CF, SS, and DBR levels' },
+                { status: 400 }
+            )
         }
 
         supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
@@ -43,7 +53,7 @@ export async function POST(req: NextRequest) {
         })
 
         // --- Create auth user if needed ---
-        if (needsLogin && email?.trim() && password) {
+        if (email?.trim() && password) {
             const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
                 email: email.trim(),
                 password,
@@ -62,7 +72,7 @@ export async function POST(req: NextRequest) {
         // --- Resolve state name → UUID ---
         let resolvedStateId: string | null = null
 
-        if (needsLogin && cf_state_id) {
+        if (cf_state_id) {
             const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
             if (uuidRegex.test(cf_state_id)) {
                 resolvedStateId = cf_state_id
@@ -114,7 +124,39 @@ export async function POST(req: NextRequest) {
         const customerId = newCustomer.id
         console.log('[create customer] Customer created:', customerId)
 
-        // Step 2: Insert into level-specific table
+        // Step 2: Update profile so customer does NOT appear in Users page
+        if (authUserId) {
+            await new Promise(resolve => setTimeout(resolve, 500))
+
+            const { error: profileUpdateError } = await supabaseAdmin
+                .from('profiles')
+                .update({
+                    role: 'customer',
+                    status: 'active',
+                    must_set_password: false,
+                    customer_id: customerId,
+                    full_name: name
+                })
+                .eq('id', authUserId)
+
+            if (profileUpdateError) {
+                console.error('[create customer] Profile update error:', profileUpdateError.message)
+                // Fallback: upsert in case trigger hasn't created the profile yet
+                await supabaseAdmin
+                    .from('profiles')
+                    .upsert({
+                        id: authUserId,
+                        role: 'customer',
+                        status: 'active',
+                        must_set_password: false,
+                        customer_id: customerId,
+                        full_name: name
+                    })
+            }
+            console.log('[create customer] Profile updated: role=customer, customer_id=', customerId)
+        }
+
+        // Step 3: Insert into level-specific table
         if (customer_level === 'cf') {
             // CF: insert into cfs with state_id and customer_id
             const { error: cfErr } = await supabaseAdmin
