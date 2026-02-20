@@ -39,7 +39,7 @@ export default function ConfirmPage() {
         if (accessToken && refreshToken) {
           // Handle token-based authentication (invite links)
           setStatus('Setting up your session...')
-          
+
           const { data, error: sessionError } = await supabase.auth.setSession({
             access_token: accessToken,
             refresh_token: refreshToken
@@ -63,7 +63,7 @@ export default function ConfirmPage() {
         } else if (code) {
           // Handle PKCE code exchange (OAuth flows)
           setStatus('Exchanging authorization code...')
-          
+
           const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(code)
 
           if (exchangeError) {
@@ -83,13 +83,13 @@ export default function ConfirmPage() {
         } else {
           // No tokens or code found - check if there's already a session
           const { data: { session } } = await supabase.auth.getSession()
-          
+
           if (session) {
             // Already have a session, redirect to set-password
             router.replace('/set-password')
             return
           }
-          
+
           // No valid authentication method found
           setError('Invalid or expired invitation link. Please request a new invite from your administrator.')
           setProcessing(false)
@@ -118,7 +118,7 @@ export default function ConfirmPage() {
             <AlertCircle className="text-red-600" size={32} />
           </div>
           <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Error</h1>
-          <p className="text-gray-500">Supabase is not configured. Please check your .env.local file.</p>
+          <p className="text-gray-500">Supabase is not configured. Please check your .env file.</p>
         </div>
       </div>
     )

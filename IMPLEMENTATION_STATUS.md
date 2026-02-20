@@ -68,7 +68,7 @@
 ## 📋 Setup Requirements
 
 ### Environment Variables
-Add to `.env.local`:
+Add to `.env`:
 ```
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key

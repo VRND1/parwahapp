@@ -59,7 +59,7 @@ export const useAuth = () => {
             await new Promise(resolve => setTimeout(resolve, 500 * attempt))
             continue
           }
-          
+
           // RLS error
           if (profileError.code === '42501') {
             if (mountedRef.current) {
@@ -69,7 +69,7 @@ export const useAuth = () => {
           } else {
             console.error('Profile fetch error:', profileError)
           }
-          
+
           if (mountedRef.current) {
             setProfile(null)
           }
@@ -99,7 +99,7 @@ export const useAuth = () => {
     mountedRef.current = true
 
     if (!isSupabaseConfigured()) {
-      setError('Supabase is not configured. Please check your .env.local file.')
+      setError('Supabase is not configured. Please check your .env file.')
       setLoading(false)
       return
     }
@@ -167,12 +167,12 @@ export const useAuth = () => {
 
 export const signIn = async (email: string, password: string) => {
   if (!supabase) {
-    return { 
-      data: null, 
-      error: { message: 'Supabase is not configured' } as any 
+    return {
+      data: null,
+      error: { message: 'Supabase is not configured' } as any
     }
   }
-  
+
   try {
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
@@ -197,8 +197,8 @@ export const signIn = async (email: string, password: string) => {
           await supabase.auth.signOut()
           return {
             data: null,
-            error: { 
-              message: 'Your account has been deactivated. Please contact an administrator.' 
+            error: {
+              message: 'Your account has been deactivated. Please contact an administrator.'
             } as any
           }
         }
@@ -207,9 +207,9 @@ export const signIn = async (email: string, password: string) => {
 
     return { data, error }
   } catch (error: any) {
-    return { 
-      data: null, 
-      error: { message: error.message || 'Login failed' } as any 
+    return {
+      data: null,
+      error: { message: error.message || 'Login failed' } as any
     }
   }
 }
@@ -218,7 +218,7 @@ export const signOut = async () => {
   if (!supabase) {
     return { error: { message: 'Supabase is not configured' } as any }
   }
-  
+
   try {
     const { error } = await supabase.auth.signOut()
     return { error }
@@ -229,13 +229,13 @@ export const signOut = async () => {
 
 export const signUp = async (email: string, password: string, name?: string) => {
   if (!supabase) {
-    return { 
-      data: null, 
+    return {
+      data: null,
       error: { message: 'Supabase is not configured' } as any,
       requiresConfirmation: false
     }
   }
-  
+
   // Validate password
   if (password.length < 6) {
     return {
@@ -254,7 +254,7 @@ export const signUp = async (email: string, password: string, name?: string) => 
       requiresConfirmation: false
     }
   }
-  
+
   try {
     const { data, error } = await supabase.auth.signUp({
       email,
@@ -278,8 +278,8 @@ export const signUp = async (email: string, password: string, name?: string) => 
 
     return { data, error, requiresConfirmation: false }
   } catch (error: any) {
-    return { 
-      data: null, 
+    return {
+      data: null,
       error: { message: error.message || 'Sign up failed' } as any,
       requiresConfirmation: false,
     }

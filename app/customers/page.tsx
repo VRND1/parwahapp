@@ -591,7 +591,7 @@ export default function CustomersPage() {
             <AlertCircle className="text-red-600" size={32} />
           </div>
           <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Required</h1>
-          <p className="text-gray-500 mb-6">Supabase is not configured. Please check your .env.local file.</p>
+          <p className="text-gray-500 mb-6">Supabase is not configured. Please check your .env file.</p>
         </div>
       </div>
     )

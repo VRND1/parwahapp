@@ -396,7 +396,7 @@ export default function DashboardPage() {
             {authError ? 'Authentication Error' : 'Configuration Required'}
           </h1>
           <p className="text-gray-500 dark:text-gray-400 mb-6 text-sm">
-            {authError || 'Supabase is not configured. Please check your .env.local file.'}
+            {authError || 'Supabase is not configured. Please check your .env file.'}
           </p>
           <button
             onClick={() => router.push('/login')}

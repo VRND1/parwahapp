@@ -139,7 +139,7 @@ export default function SetPasswordPage() {
       // Step 3: Update profile to set must_set_password = false AND status = active
       const { error: profileUpdateError } = await supabase
         .from('profiles')
-        .update({ 
+        .update({
           must_set_password: false,
           status: 'active'
         })
@@ -154,7 +154,7 @@ export default function SetPasswordPage() {
 
       // Success - both password and profile updated
       setSuccess('Password set successfully! Redirecting to login...')
-      
+
       // Redirect to login after a short delay
       setTimeout(() => {
         router.replace('/login')
@@ -182,7 +182,7 @@ export default function SetPasswordPage() {
             <AlertCircle className="text-red-600" size={32} />
           </div>
           <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Required</h1>
-          <p className="text-gray-500">Supabase is not configured. Please check your .env.local file.</p>
+          <p className="text-gray-500">Supabase is not configured. Please check your .env file.</p>
         </div>
       </div>
     )
@@ -287,7 +287,7 @@ export default function SetPasswordPage() {
               <span className="text-primary-200">Team!</span>
             </h2>
             <p className="text-primary-100 text-lg mb-12 max-w-md">
-              You've been invited to join our ERP platform. Create your password 
+              You've been invited to join our ERP platform. Create your password
               to get started with your new account.
             </p>
 

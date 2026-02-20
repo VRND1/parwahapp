@@ -9,7 +9,7 @@ A minimal Next.js + Supabase test UI to validate backend behavior.
 npm install
 ```
 
-2. Create `.env.local` file in the root directory:
+2. Create `.env` file in the root directory:
 ```
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key

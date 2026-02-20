@@ -28,13 +28,13 @@ export default function HomePage() {
             Supabase environment variables are missing or invalid.
           </p>
           <div style={{ backgroundColor: '#f8f9fa', padding: '15px', borderRadius: '4px', marginTop: '20px' }}>
-            <p style={{ marginBottom: '10px', fontWeight: 'bold' }}>Please check your <code>.env.local</code> file:</p>
+            <p style={{ marginBottom: '10px', fontWeight: 'bold' }}>Please check your <code>.env</code> file:</p>
             <ul style={{ marginLeft: '20px', lineHeight: '1.8' }}>
               <li><code>NEXT_PUBLIC_SUPABASE_URL</code> must be set</li>
               <li><code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> must be set</li>
             </ul>
             <p style={{ marginTop: '15px', fontSize: '14px', color: '#666' }}>
-              After updating .env.local, restart the dev server with <code>npm run dev</code>
+              After updating .env, restart the dev server with <code>npm run dev</code>
             </p>
           </div>
         </div>
