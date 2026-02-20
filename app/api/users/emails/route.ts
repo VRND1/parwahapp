@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 export async function POST(request: Request) {
   try {
     const { userIds } = await request.json()
-    
+
     if (!userIds || !Array.isArray(userIds)) {
       return NextResponse.json({ error: 'User IDs array required' }, { status: 400 })
     }
@@ -17,13 +17,13 @@ export async function POST(request: Request) {
     }
 
     // Use service role key for admin access
-    const supabaseAdmin = createClient(
+    const supabaseAdmin: any = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       serviceRoleKey
     )
 
     const emailMap: Record<string, string> = {}
-    
+
     // Fetch emails for all user IDs
     for (const userId of userIds) {
       try {

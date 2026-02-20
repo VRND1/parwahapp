@@ -137,7 +137,7 @@ export default function OrdersPage() {
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [customerName, setCustomerName] = useState('')
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
-  const [selectedPriceListId, setSelectedPriceListId] = useState<string | null>(null)
+
   const [newOrderItems, setNewOrderItems] = useState<Array<{
     category_id: string;
     product_id: string;
@@ -168,7 +168,6 @@ export default function OrdersPage() {
     phone: string | null;
     status: string;
     customer_level?: string | null;
-    default_price_list_id?: string | null;
   }>>([])
   const [customersLoaded, setCustomersLoaded] = useState(false)
   const [customerSearchFilter, setCustomerSearchFilter] = useState('')
@@ -177,8 +176,7 @@ export default function OrdersPage() {
   const [newCustomerGstinError, setNewCustomerGstinError] = useState<string | null>(null)
   const [addingCustomer, setAddingCustomer] = useState(false)
 
-  // Price lists state (for display)
-  const [priceLists, setPriceLists] = useState<Array<{ id: string; name: string }>>([])
+
 
   // Priceable products per order from v_order_priceable_products view
   const [priceableProducts, setPriceableProducts] = useState<Record<string, Array<{
@@ -340,10 +338,10 @@ export default function OrdersPage() {
     if (!supabase || !mountedRef.current) return
 
     try {
-      // Try to fetch with customer_level and default_price_list_id
+      // Fetch active customers with their level
       let query = supabase
         .from('customers')
-        .select('id, name, phone, status, customer_level, default_price_list_id')
+        .select('id, name, phone, status, customer_level')
         .eq('status', 'active')
         .order('name')
 
@@ -392,52 +390,7 @@ export default function OrdersPage() {
     }
   }, [])
 
-  // Fetch price lists for display (filter by Confectionery or show all active)
-  const fetchPriceLists = useCallback(async () => {
-    if (!supabase || !mountedRef.current) return
 
-    try {
-      let query = supabase
-        .from('price_lists')
-        .select('id, name')
-        .eq('is_active', true)
-
-      // Filter to Confectionery price lists (or show all if none found)
-      query = query.ilike('name', '%Confectionery%')
-
-      const { data, error } = await query.order('name')
-
-      if (error) {
-        // If table doesn't exist, just continue without price lists
-        if (error.code === 'PGRST116' || error.message.includes('does not exist')) {
-          return
-        }
-        console.error('Error fetching price lists:', error)
-        return
-      }
-
-      // If no Confectionery lists found, fetch all active lists
-      if (!data || data.length === 0) {
-        const { data: allData, error: allError } = await supabase
-          .from('price_lists')
-          .select('id, name')
-          .eq('is_active', true)
-          .order('name')
-
-        if (!allError && allData) {
-          if (mountedRef.current) {
-            setPriceLists(allData || [])
-          }
-        }
-      } else {
-        if (mountedRef.current) {
-          setPriceLists(data || [])
-        }
-      }
-    } catch (err: any) {
-      console.error('Error in fetchPriceLists:', err)
-    }
-  }, [])
 
   // Memoize fetchOrders to prevent recreation on every render
   const fetchOrders = useCallback(async () => {
@@ -768,12 +721,7 @@ export default function OrdersPage() {
     }
   }, [showCreateForm, canModifyOrders, customersLoaded, fetchCustomers])
 
-  // Fetch price lists on mount
-  useEffect(() => {
-    if (supabase && user) {
-      fetchPriceLists()
-    }
-  }, [supabase, user, fetchPriceLists])
+
 
   // Fetch priceable products for an order from v_order_priceable_products view
   const fetchPriceableProducts = useCallback(async (orderId: string) => {
@@ -1580,12 +1528,11 @@ export default function OrdersPage() {
     }
   }
 
-  // Handle customer selection - auto-fill customer_name and preselect price list
+  // Handle customer selection - auto-fill customer_name
   const handleCustomerSelect = (customerId: string) => {
     if (customerId === '') {
       setSelectedCustomerId(null)
       setCustomerName('')
-      setSelectedPriceListId(null)
       return
     }
 
@@ -1593,12 +1540,6 @@ export default function OrdersPage() {
     if (customer) {
       setSelectedCustomerId(customerId)
       setCustomerName(customer.name)
-      // Preselect customer's default price list if available
-      if (customer.default_price_list_id) {
-        setSelectedPriceListId(customer.default_price_list_id)
-      } else {
-        setSelectedPriceListId(null)
-      }
     }
   }
 
@@ -2740,7 +2681,6 @@ export default function OrdersPage() {
                           setCustomerName(e.target.value)
                           if (selectedCustomerId) {
                             setSelectedCustomerId(null)
-                            setSelectedPriceListId(null)
                           }
                         }}
                         placeholder="Enter guest customer name"
@@ -2752,7 +2692,7 @@ export default function OrdersPage() {
                     {/* Selected Customer Info Card */}
                     {selectedCustomerId && (() => {
                       const selectedCustomer = customers.find(c => c.id === selectedCustomerId)
-                      if (selectedCustomer && (selectedCustomer.customer_level || selectedCustomer.default_price_list_id)) {
+                      if (selectedCustomer && selectedCustomer.customer_level) {
                         return (
                           <div className="mt-4 p-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800 rounded-xl animate-in fade-in slide-in-from-top-2">
                             <div className="flex items-start gap-3">
@@ -2762,16 +2702,9 @@ export default function OrdersPage() {
                               <div className="flex-1 space-y-2">
                                 <p className="font-semibold text-green-800 dark:text-green-300 text-sm">Customer Selected</p>
                                 <div className="flex flex-wrap gap-2">
-                                  {selectedCustomer.customer_level && (
-                                    <span className="inline-flex items-center px-2.5 py-1 bg-white dark:bg-slate-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-slate-600">
-                                      Level: <span className="ml-1 text-primary-600 dark:text-primary-400">{selectedCustomer.customer_level.toUpperCase()}</span>
-                                    </span>
-                                  )}
-                                  {selectedCustomer.default_price_list_id && (
-                                    <span className="inline-flex items-center px-2.5 py-1 bg-white dark:bg-slate-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-slate-600">
-                                      Price List: <span className="ml-1 text-primary-600 dark:text-primary-400">{priceLists.find(pl => pl.id === selectedCustomer.default_price_list_id)?.name || 'Default'}</span>
-                                    </span>
-                                  )}
+                                  <span className="inline-flex items-center px-2.5 py-1 bg-white dark:bg-slate-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-slate-600">
+                                    Level: <span className="ml-1 text-primary-600 dark:text-primary-400">{selectedCustomer.customer_level.toUpperCase()}</span>
+                                  </span>
                                 </div>
                               </div>
                             </div>
@@ -3759,89 +3692,133 @@ export default function OrdersPage() {
                                 )}
 
                                 {/* 3. Editable Order Items List */}
-                                <h4 className="text-[10px] font-bold text-gray-500 uppercase mb-2">Order Items</h4>
-                                <div className="bg-white dark:bg-slate-800 rounded-lg border border-gray-100 dark:border-slate-700 divide-y divide-gray-100 dark:divide-slate-700">
-                                  {order.order_items.map((item, idx) => {
+                                <div className="flex items-center justify-between mb-3">
+                                  <div className="flex items-center gap-2">
+                                    <div className="p-1.5 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-lg shadow-sm">
+                                      <Package size={14} className="text-white" />
+                                    </div>
+                                    <h4 className="text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">Order Items</h4>
+                                  </div>
+                                  <span className="px-2 py-0.5 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 rounded-full text-[10px] font-bold">
+                                    {order.order_items.length} item{order.order_items.length !== 1 ? 's' : ''}
+                                  </span>
+                                </div>
+                                <div className="space-y-3">
+                                  {order.order_items.map((item: any, idx) => {
                                     const isEditing = editingOrderItem === item.id
-                                    const itemUom = typeof item.order_uom === 'object' ? (item.order_uom as any)?.code : item.order_uom
+                                    const itemUom = typeof item.order_uom === 'object' ? item.order_uom?.code : item.order_uom
+
+                                    // Resolve SKU from inventory items
+                                    const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
+                                    const productSku = inventoryItem?.sku || item.product_sku || '-'
 
                                     // Logic to fetch available UOMs for editing
-                                    // Note: We use a simplified UOM list or fetch it when editing starts, matching desktop logic roughly
-                                    // For simplicity in mobile, we use generic UOMs or current UOM
-                                    const availableEditUoms = ['CARTON', 'BOX', 'JAR', 'SHEET'] // Simplified for mobile UI or fetch dynamically
+                                    const availableEditUoms = ['CARTON', 'BOX', 'JAR', 'SHEET']
 
                                     return (
-                                      <div key={idx} className="p-3">
-                                        <div className="flex justify-between items-start mb-2">
-                                          <p className="font-medium text-gray-800 dark:text-gray-200 text-sm">{item.product_name}</p>
-                                          {!isEditing && (
-                                            <span className="font-semibold text-gray-900 dark:text-white text-sm">{'\u20B9'}{(item.total_price || 0).toFixed(2)}</span>
-                                          )}
-                                        </div>
-
-                                        {isEditing ? (
-                                          <div className="bg-gray-50 dark:bg-slate-700/50 p-2 rounded-lg space-y-2">
-                                            <div className="flex gap-2">
-                                              <div className="flex-1">
-                                                <label className="text-[10px] font-medium text-gray-500 uppercase">UOM</label>
-                                                <select
-                                                  className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
-                                                  value={editItemUom}
-                                                  onChange={e => setEditItemUom(e.target.value)}
-                                                >
-                                                  {availableEditUoms.map(u => <option key={u} value={u}>{u}</option>)}
-                                                </select>
-                                              </div>
-                                              <div className="w-20">
-                                                <label className="text-[10px] font-medium text-gray-500 uppercase">Qty</label>
-                                                <input
-                                                  type="number"
-                                                  className="w-full text-xs p-1.5 rounded border border-gray-200 dark:border-slate-600"
-                                                  value={editItemQuantity}
-                                                  onChange={e => setEditItemQuantity(Number(e.target.value))}
-                                                />
-                                              </div>
+                                      <div key={idx} className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                                        {/* Item Header — Product Name, SKU & Actions */}
+                                        <div className="px-4 py-3 bg-gradient-to-r from-gray-50 to-white dark:from-slate-800 dark:to-slate-750 border-b border-gray-100 dark:border-slate-700">
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="flex-1 min-w-0">
+                                              <p className="font-semibold text-gray-900 dark:text-white text-sm leading-tight truncate">{item.product_name}</p>
+                                              <p className="text-[11px] text-gray-500 dark:text-gray-400 font-mono mt-0.5">{productSku}</p>
                                             </div>
-                                            <div className="flex justify-end gap-2 pt-1">
-                                              <button
-                                                onClick={() => setEditingOrderItem(null)}
-                                                className="px-2 py-1 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded"
-                                              >
-                                                Cancel
-                                              </button>
-                                              <button
-                                                onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
-                                                className="px-2 py-1 text-xs font-medium text-white bg-green-600 rounded shadow-sm"
-                                              >
-                                                Save
-                                              </button>
-                                            </div>
-                                          </div>
-                                        ) : (
-                                          <div className="flex items-center justify-between">
-                                            <p className="text-xs text-gray-500">{itemUom} x {item.quantity}</p>
-
-                                            {/* Item Actions */}
-                                            {canModifyOrders && (order as any).invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
-                                              <div className="flex items-center gap-1">
+                                            {/* Actions */}
+                                            {!isEditing && canModifyOrders && (order as any).invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
+                                              <div className="flex items-center gap-1 flex-shrink-0">
                                                 <button
                                                   onClick={() => {
                                                     setEditingOrderItem(item.id)
                                                     setEditItemQuantity(item.quantity)
                                                     setEditItemUom(itemUom)
                                                   }}
-                                                  className="p-1.5 text-blue-600 bg-blue-50 rounded hover:bg-blue-100"
+                                                  className="p-1.5 text-blue-600 bg-blue-50 dark:bg-blue-900/30 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                                                  title="Edit"
                                                 >
-                                                  <Pencil size={12} />
+                                                  <Pencil size={13} />
                                                 </button>
                                                 <button
                                                   onClick={() => handleDeleteOrderItem(order.id, item.id)}
-                                                  className="p-1.5 text-red-600 bg-red-50 rounded hover:bg-red-100"
+                                                  className="p-1.5 text-red-600 bg-red-50 dark:bg-red-900/30 dark:text-red-400 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors"
+                                                  title="Delete"
                                                 >
-                                                  <Trash2 size={12} />
+                                                  <Trash2 size={13} />
                                                 </button>
                                               </div>
                                             )}
+                                          </div>
+                                        </div>
+
+                                        {isEditing ? (
+                                          /* Edit Mode */
+                                          <div className="p-4 bg-blue-50/50 dark:bg-slate-700/30 space-y-3">
+                                            <div className="grid grid-cols-2 gap-3">
+                                              <div>
+                                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">UOM</label>
+                                                <select
+                                                  className="w-full text-sm px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-800 dark:text-white focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none"
+                                                  value={editItemUom}
+                                                  onChange={e => setEditItemUom(e.target.value)}
+                                                >
+                                                  {availableEditUoms.map(u => <option key={u} value={u}>{u}</option>)}
+                                                </select>
+                                              </div>
+                                              <div>
+                                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Quantity</label>
+                                                <input
+                                                  type="number"
+                                                  className="w-full text-sm px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-800 dark:text-white focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none"
+                                                  value={editItemQuantity}
+                                                  onChange={e => setEditItemQuantity(Number(e.target.value))}
+                                                  min={1}
+                                                />
+                                              </div>
+                                            </div>
+                                            <div className="flex justify-end gap-2 pt-1">
+                                              <button
+                                                onClick={() => setEditingOrderItem(null)}
+                                                className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                              >
+                                                Cancel
+                                              </button>
+                                              <button
+                                                onClick={() => handleUpdateOrderItem(order.id, item.id, editItemQuantity, editItemUom)}
+                                                className="px-3 py-1.5 text-xs font-medium text-white bg-green-600 rounded-lg shadow-sm hover:bg-green-700 transition-colors"
+                                              >
+                                                Save Changes
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          /* Detail View — All product fields in a grid */
+                                          <div className="px-4 py-3">
+                                            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                                              {/* Quantity */}
+                                              <div>
+                                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Quantity</p>
+                                                <p className="text-sm font-semibold text-gray-800 dark:text-gray-200 mt-0.5">
+                                                  <span className="inline-flex items-center justify-center px-2 py-0.5 bg-gray-100 dark:bg-slate-700 rounded-md text-gray-700 dark:text-gray-200">{item.quantity}</span>
+                                                </p>
+                                              </div>
+                                              {/* UOM */}
+                                              <div>
+                                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">UOM</p>
+                                                <p className="text-sm mt-0.5">
+                                                  <span className="inline-flex items-center px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-md text-xs font-semibold uppercase">{itemUom}</span>
+                                                </p>
+                                              </div>
+                                              {/* Unit Price */}
+                                              <div>
+                                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Unit Price</p>
+                                                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mt-0.5">{'\u20B9'}{(item.unit_price || 0).toFixed(2)}</p>
+                                              </div>
+                                              {/* Total */}
+                                              <div>
+                                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Total</p>
+                                                <p className="text-sm font-bold text-gray-900 dark:text-white mt-0.5">{'\u20B9'}{(item.total_price || 0).toFixed(2)}</p>
+                                              </div>
+                                            </div>
                                           </div>
                                         )}
                                       </div>

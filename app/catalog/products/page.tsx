@@ -19,8 +19,7 @@ import {
     AlertCircle,
     Box,
     Trash2,
-    ChevronDown,
-    ChevronUp
+    ChevronDown
 } from 'lucide-react'
 
 // ─── Interfaces ────────────────────────────────────────────────────────────
@@ -64,8 +63,8 @@ export default function ManageProductsPage() {
     const [loading, setLoading] = useState(true)
     const [searchQuery, setSearchQuery] = useState('')
 
-    // Grouping
-    const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
+    // Grouping — single-select: only one category open at a time
+    const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
 
     // Dialogs
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
@@ -122,12 +121,8 @@ export default function ManageProductsPage() {
             if (error) throw error
             setProducts(data || [])
 
-            // Expand all categories by default
             if (data) {
-                const uniqueCats = new Set(data.map(p => p.category_id).filter(Boolean))
-                const expanded: Record<string, boolean> = {}
-                uniqueCats.forEach(id => { expanded[id] = true })
-                setExpandedCategories(expanded)
+                // Categories start collapsed — user clicks a pill to expand
             }
         } catch (error) {
             console.error('Error fetching products:', error)
@@ -357,7 +352,7 @@ export default function ManageProductsPage() {
     }, [filteredProducts])
 
     const toggleCategory = (catId: string) => {
-        setExpandedCategories(prev => ({ ...prev, [catId]: !prev[catId] }))
+        setSelectedCategoryId(prev => prev === catId ? null : catId)
     }
 
     if (!user) return null
@@ -416,151 +411,156 @@ export default function ManageProductsPage() {
                                 No products found.
                             </div>
                         ) : (
-                            <div className="space-y-4">
-                                {/* Grouped Categories */}
-                                {Object.entries(groupedProducts.groups).map(([catId, items]) => {
-                                    const categoryName = items[0]?.category?.name || 'Unknown Category'
-                                    const isExpanded = expandedCategories[catId] !== false // Default to true
+                            <div className="space-y-6">
+                                {/* Category Pill Buttons */}
+                                <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-4">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <Filter size={14} className="text-gray-400" />
+                                        <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Categories</span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {Object.entries(groupedProducts.groups).map(([catId, items]) => {
+                                            const categoryName = items[0]?.category?.name || 'Unknown'
+                                            const isActive = selectedCategoryId === catId
+
+                                            return (
+                                                <button
+                                                    key={catId}
+                                                    onClick={() => toggleCategory(catId)}
+                                                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 border ${isActive
+                                                        ? 'bg-primary-600 text-white border-primary-600 shadow-md shadow-primary-500/20 scale-[1.02]'
+                                                        : 'bg-gray-50 dark:bg-slate-700/50 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-700 hover:border-gray-300 dark:hover:border-slate-500'
+                                                        }`}
+                                                >
+                                                    {categoryName}
+                                                    <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${isActive
+                                                        ? 'bg-white/20 text-white'
+                                                        : 'bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
+                                                        }`}>
+                                                        {items.length}
+                                                    </span>
+                                                    <ChevronDown size={14} className={`transition-transform duration-200 ${isActive ? 'rotate-180' : ''} ${isActive ? 'text-white/70' : 'text-gray-400'}`} />
+                                                </button>
+                                            )
+                                        })}
+
+                                        {/* Uncategorized pill */}
+                                        {groupedProducts.others.length > 0 && (
+                                            <button
+                                                onClick={() => toggleCategory('__uncategorized__')}
+                                                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 border ${selectedCategoryId === '__uncategorized__'
+                                                    ? 'bg-gray-600 text-white border-gray-600 shadow-md shadow-gray-500/20 scale-[1.02]'
+                                                    : 'bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-700 border-dashed'
+                                                    }`}
+                                            >
+                                                Uncategorized
+                                                <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${selectedCategoryId === '__uncategorized__'
+                                                    ? 'bg-white/20 text-white'
+                                                    : 'bg-gray-200 dark:bg-slate-600 text-gray-600 dark:text-gray-300'
+                                                    }`}>
+                                                    {groupedProducts.others.length}
+                                                </span>
+                                                <ChevronDown size={14} className={`transition-transform duration-200 ${selectedCategoryId === '__uncategorized__' ? 'rotate-180' : ''} ${selectedCategoryId === '__uncategorized__' ? 'text-white/70' : 'text-gray-400'}`} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* Selected Category Table */}
+                                {selectedCategoryId && (() => {
+                                    const isUncategorized = selectedCategoryId === '__uncategorized__'
+                                    const items = isUncategorized
+                                        ? groupedProducts.others
+                                        : groupedProducts.groups[selectedCategoryId] || []
+                                    const categoryName = isUncategorized
+                                        ? 'Uncategorized'
+                                        : items[0]?.category?.name || 'Unknown Category'
+
+                                    if (items.length === 0) return null
 
                                     return (
-                                        <div key={catId} className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                                            <button
-                                                onClick={() => toggleCategory(catId)}
-                                                className="w-full px-6 py-4 flex items-center justify-between bg-gray-50 dark:bg-slate-700/30 hover:bg-gray-100 dark:hover:bg-slate-700/50 transition-colors"
-                                            >
+                                        <div
+                                            key={selectedCategoryId}
+                                            className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden animate-in fade-in slide-in-from-top-2 duration-300"
+                                        >
+                                            {/* Category Header */}
+                                            <div className="px-6 py-4 bg-gradient-to-r from-gray-50 to-white dark:from-slate-800 dark:to-slate-800 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between">
                                                 <div className="flex items-center gap-3">
-                                                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                                                        {categoryName}
-                                                    </h3>
-                                                    <span className="bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 px-2.5 py-0.5 text-sm font-medium rounded-full">
-                                                        {items.length} items
-                                                    </span>
+                                                    <div className="w-1 h-8 rounded-full bg-primary-500"></div>
+                                                    <div>
+                                                        <h3 className="text-lg font-bold text-gray-900 dark:text-white">{categoryName}</h3>
+                                                        <p className="text-xs text-gray-500 dark:text-gray-400">{items.length} product{items.length !== 1 ? 's' : ''} in this category</p>
+                                                    </div>
                                                 </div>
-                                                {isExpanded ? <ChevronUp size={20} className="text-gray-400" /> : <ChevronDown size={20} className="text-gray-400" />}
-                                            </button>
+                                                <button
+                                                    onClick={() => setSelectedCategoryId(null)}
+                                                    className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                                                >
+                                                    <X size={18} />
+                                                </button>
+                                            </div>
 
-                                            {isExpanded && (
-                                                <div className="overflow-x-auto">
-                                                    <table className="w-full text-left text-sm">
-                                                        <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
-                                                            <tr>
-                                                                <th className="px-6 py-3">SKU</th>
-                                                                <th className="px-6 py-3">Product Name</th>
-                                                                <th className="px-6 py-3 text-right">MRP</th>
-                                                                <th className="px-6 py-3 text-center">GST %</th>
-                                                                <th className="px-6 py-3 text-center">Status</th>
-                                                                <th className="px-6 py-3 text-right">Actions</th>
+                                            {/* Products Table */}
+                                            <div className="overflow-x-auto">
+                                                <table className="w-full text-left text-sm">
+                                                    <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
+                                                        <tr>
+                                                            <th className="px-6 py-3">SKU</th>
+                                                            <th className="px-6 py-3">Product Name</th>
+                                                            <th className="px-6 py-3 text-right">MRP</th>
+                                                            <th className="px-6 py-3 text-center">GST %</th>
+                                                            <th className="px-6 py-3 text-center">Status</th>
+                                                            <th className="px-6 py-3 text-right">Actions</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
+                                                        {items.map((product) => (
+                                                            <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
+                                                                <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
+                                                                    {product.sku}
+                                                                </td>
+                                                                <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
+                                                                    {product.product_name}
+                                                                </td>
+                                                                <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
+                                                                    ₹{product.mrp?.toFixed(2) || '0.00'}
+                                                                </td>
+                                                                <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
+                                                                    {product.category?.gst_percent || 18}%
+                                                                </td>
+                                                                <td className="px-6 py-4 text-center">
+                                                                    <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
+                                                                        ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
+                                                                        : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                                                                        }`}>
+                                                                        {product.is_active ? 'Active' : 'Inactive'}
+                                                                    </span>
+                                                                </td>
+                                                                <td className="px-6 py-4 text-right">
+                                                                    <Link
+                                                                        href={`/catalog/products/${product.id}`}
+                                                                        className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                                                                        title="Edit Product"
+                                                                    >
+                                                                        <Edit2 size={18} />
+                                                                    </Link>
+                                                                    <button
+                                                                        onClick={() => openDeleteModal(product)}
+                                                                        className="inline-flex items-center justify-center p-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors ml-2"
+                                                                        title="Delete Product"
+                                                                    >
+                                                                        <Trash2 size={18} />
+                                                                    </button>
+                                                                </td>
                                                             </tr>
-                                                        </thead>
-                                                        <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
-                                                            {items.map((product) => (
-                                                                <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
-                                                                    <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
-                                                                        {product.sku}
-                                                                    </td>
-                                                                    <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
-                                                                        {product.product_name}
-                                                                    </td>
-                                                                    <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
-                                                                        ₹{product.mrp?.toFixed(2) || '0.00'}
-                                                                    </td>
-                                                                    <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
-                                                                        {product.category?.gst_percent || 18}%
-                                                                    </td>
-                                                                    <td className="px-6 py-4 text-center">
-                                                                        <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
-                                                                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                                                                            : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                                                                            }`}>
-                                                                            {product.is_active ? 'Active' : 'Inactive'}
-                                                                        </span>
-                                                                    </td>
-                                                                    <td className="px-6 py-4 text-right">
-                                                                        <Link
-                                                                            href={`/catalog/products/${product.id}`}
-                                                                            className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
-                                                                            title="Edit Product"
-                                                                        >
-                                                                            <Edit2 size={18} />
-                                                                        </Link>
-                                                                        <button
-                                                                            onClick={() => openDeleteModal(product)}
-                                                                            className="inline-flex items-center justify-center p-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors ml-2"
-                                                                            title="Delete Product"
-                                                                        >
-                                                                            <Trash2 size={18} />
-                                                                        </button>
-                                                                    </td>
-                                                                </tr>
-                                                            ))}
-                                                        </tbody>
-                                                    </table>
-                                                </div>
-                                            )}
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
                                         </div>
                                     )
-                                })}
+                                })()}
 
-                                {/* Other/Uncategorized Items */}
-                                {groupedProducts.others.length > 0 && (
-                                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                                        <div className="px-6 py-4 flex items-center gap-3 bg-gray-100 dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700">
-                                            <h3 className="text-lg font-semibold text-gray-500">Uncategorized</h3>
-                                            <span className="bg-gray-200 dark:bg-slate-700 text-gray-600 dark:text-gray-300 px-2.5 py-0.5 text-sm font-medium rounded-full">
-                                                {groupedProducts.others.length} items
-                                            </span>
-                                        </div>
-                                        <div className="overflow-x-auto">
-                                            <table className="w-full text-left text-sm">
-                                                <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
-                                                    <tr>
-                                                        <th className="px-6 py-3">SKU</th>
-                                                        <th className="px-6 py-3">Product Name</th>
-                                                        <th className="px-6 py-3 text-right">MRP</th>
-                                                        <th className="px-6 py-3 text-center">GST %</th>
-                                                        <th className="px-6 py-3 text-center">Status</th>
-                                                        <th className="px-6 py-3 text-right">Actions</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
-                                                    {groupedProducts.others.map((product) => (
-                                                        <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
-                                                            <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
-                                                                {product.sku}
-                                                            </td>
-                                                            <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
-                                                                {product.product_name}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
-                                                                ₹{product.mrp?.toFixed(2) || '0.00'}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
-                                                                {product.category?.gst_percent || 18}%
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center">
-                                                                <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
-                                                                    ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                                                                    : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                                                                    }`}>
-                                                                    {product.is_active ? 'Active' : 'Inactive'}
-                                                                </span>
-                                                            </td>
-                                                            <td className="px-6 py-4 text-right">
-                                                                <Link
-                                                                    href={`/catalog/products/${product.id}`}
-                                                                    className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
-                                                                    title="Edit Product"
-                                                                >
-                                                                    <Edit2 size={18} />
-                                                                </Link>
-                                                            </td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    </div>
-                                )}
                             </div>
                         )}
                     </div>

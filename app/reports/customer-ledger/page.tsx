@@ -13,7 +13,7 @@
  * - Export (PDF/Excel)
  */
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useAuth, isSupabaseConfigured } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
@@ -236,8 +236,8 @@ function FiltersBar({
                                     key={preset.value}
                                     onClick={() => onDatePresetChange(preset.value as DatePreset)}
                                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${datePreset === preset.value
-                                            ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                        ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
                                         }`}
                                 >
                                     {preset.label}
@@ -415,9 +415,9 @@ function SummaryCards({
                 const isPositive = card.value > 0
                 // For Credit cards, positive value means Cr; for Debit cards, positive means Dr
                 // For balance cards (opening/closing), positive is Dr (customer owes us)
-                const balanceType = card.isCredit 
-                    ? (card.value > 0 ? 'Cr' : '') 
-                    : card.isDebit 
+                const balanceType = card.isCredit
+                    ? (card.value > 0 ? 'Cr' : '')
+                    : card.isDebit
                         ? (card.value > 0 ? 'Dr' : '')
                         : (card.value > 0 ? 'Dr' : card.value < 0 ? 'Cr' : '')
 
@@ -444,15 +444,15 @@ function SummaryCards({
                                 </div>
                                 <div className="flex items-baseline gap-2">
                                     <span className={`text-2xl font-bold ${card.isDebit ? 'text-red-600 dark:text-red-400' :
-                                            card.isCredit ? 'text-green-600 dark:text-green-400' :
-                                                isPositive ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
+                                        card.isCredit ? 'text-green-600 dark:text-green-400' :
+                                            isPositive ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
                                         }`}>
                                         {formatCurrencyINR(card.value)}
                                     </span>
                                     {balanceType && (
                                         <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${balanceType === 'Dr'
-                                                ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
-                                                : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+                                            ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
+                                            : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
                                             }`}>
                                             {balanceType}
                                         </span>
@@ -486,7 +486,7 @@ function LedgerTable({
     periodStartDate: string
 }) {
     const paddingY = density === 'compact' ? 'py-2' : 'py-3.5'
-    
+
     // Opening balance display formatting
     const openingBalanceType = openingBalance > 0 ? 'Dr' : openingBalance < 0 ? 'Cr' : ''
 
@@ -558,9 +558,9 @@ function LedgerTable({
                             <td className={`px-4 ${paddingY} text-right font-mono`}>
                                 <span className={`font-bold ${openingBalance > 0 ? 'text-red-600 dark:text-red-400' : openingBalance < 0 ? 'text-green-600 dark:text-green-400' : 'text-gray-600 dark:text-gray-300'}`}>
                                     {formatCurrencyINR(openingBalance)}
-                                    <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${openingBalance > 0 
-                                        ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
-                                        : openingBalance < 0 
+                                    <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${openingBalance > 0
+                                        ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
+                                        : openingBalance < 0
                                             ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
                                             : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'}`}>
                                         {openingBalanceType || '—'}
@@ -571,8 +571,8 @@ function LedgerTable({
                         {data.map((row, idx) => {
                             const badge = getVoucherTypeBadge(row.txn_type)
                             // Proper accounting narration
-                            const particulars = row.txn_type === 'invoice' 
-                                ? 'To Sales A/c' 
+                            const particulars = row.txn_type === 'invoice'
+                                ? 'To Sales A/c'
                                 : 'By Bank A/c'
                             return (
                                 <tr
@@ -622,8 +622,8 @@ function LedgerTable({
                                     <td className={`px-4 ${paddingY} text-right font-mono`}>
                                         <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
                                             {formatCurrencyINR(row.running_balance)}
-                                            <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${row.balance_type === 'Dr' 
-                                                ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
+                                            <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${row.balance_type === 'Dr'
+                                                ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
                                                 : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
                                                 {row.balance_type}
                                             </span>
@@ -663,8 +663,8 @@ function LedgerTable({
                             <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Closing Balance</span>
                             <p className={`text-lg font-bold font-mono ${totals.closing > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
                                 {formatCurrencyINR(totals.closing)}
-                                <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${totals.closing > 0 
-                                    ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' 
+                                <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${totals.closing > 0
+                                    ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
                                     : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
                                     {totals.closing > 0 ? 'Dr' : 'Cr'}
                                 </span>
@@ -789,7 +789,7 @@ function VoucherDrawer({
 // ============================================================================
 // MAIN PAGE COMPONENT
 // ============================================================================
-export default function CustomerLedgerPage() {
+function CustomerLedgerContent() {
     const { user, profile, loading: authLoading } = useAuth()
     const router = useRouter()
     const searchParams = useSearchParams()
@@ -960,7 +960,7 @@ export default function CustomerLedgerPage() {
                     }, 0)
                 }
             }
-            
+
             if (mountedRef.current) {
                 setOpeningBalance(calculatedOpeningBalance)
             }
@@ -1118,8 +1118,8 @@ export default function CustomerLedgerPage() {
                             <button
                                 onClick={() => setViewMode('ledger')}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'ledger'
-                                        ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                        : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                    : 'text-gray-600 dark:text-gray-400'
                                     }`}
                             >
                                 <LayoutList size={14} />
@@ -1128,8 +1128,8 @@ export default function CustomerLedgerPage() {
                             <button
                                 onClick={() => setViewMode('statement')}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'statement'
-                                        ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                        : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
+                                    : 'text-gray-600 dark:text-gray-400'
                                     }`}
                             >
                                 <FileText size={14} />
@@ -1142,8 +1142,8 @@ export default function CustomerLedgerPage() {
                             <button
                                 onClick={() => setDensity('comfortable')}
                                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${density === 'comfortable'
-                                        ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
-                                        : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-600 dark:text-gray-400'
                                     }`}
                             >
                                 Comfortable
@@ -1151,8 +1151,8 @@ export default function CustomerLedgerPage() {
                             <button
                                 onClick={() => setDensity('compact')}
                                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${density === 'compact'
-                                        ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
-                                        : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
+                                    : 'text-gray-600 dark:text-gray-400'
                                     }`}
                             >
                                 Compact
@@ -1252,5 +1252,13 @@ export default function CustomerLedgerPage() {
                 onClose={() => setSelectedRow(null)}
             />
         </ReportsLayout>
+    )
+}
+
+export default function CustomerLedgerPage() {
+    return (
+        <Suspense fallback={<div className="flex items-center justify-center p-12 text-gray-500">Loading ledger...</div>}>
+            <CustomerLedgerContent />
+        </Suspense>
     )
 }

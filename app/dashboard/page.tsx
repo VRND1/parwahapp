@@ -1,229 +1,406 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, signOut, isSupabaseConfigured } from '@/lib/auth'
 import { useTheme } from '@/lib/theme-context'
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '../components/dashboard/Sidebar'
 import { Header } from '../components/dashboard/Header'
-import { StatCard } from '../components/dashboard/StatCard'
 import {
-  Users,
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from 'recharts'
+import {
   ShoppingCart,
-  Package,
   TrendingUp,
-  AlertCircle,
+  TrendingDown,
   Clock,
-  CheckCircle,
-  Activity,
+  Package,
+  AlertCircle,
+  RefreshCw,
+  Users,
   FileText,
+  BarChart3,
+  ArrowUpRight,
+  ArrowDownRight,
+  Zap,
+  ChevronRight,
   Truck,
-  Ban
+  CreditCard,
+  Layers,
+  IndianRupee
 } from 'lucide-react'
 
-// Dashboard stats interface
-interface DashboardStats {
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+interface DashboardKPIs {
   totalOrders: number
+  ordersChangePct: number
   totalRevenue: number
+  revenueChangePct: number
   pendingOrders: number
-  activeUsers: number
-  dispatchedOrders: number
-  cancelledOrders: number
-  // For trend calculations
-  lastMonthOrders: number
-  lastMonthRevenue: number
+  stockValue: number
 }
 
-// Recent activity interface
-interface RecentActivity {
-  id: string
-  type: 'order_created' | 'order_dispatched' | 'order_cancelled' | 'payment_received'
-  description: string
-  orderNumber?: string
-  timestamp: string
-  icon: 'order' | 'dispatch' | 'cancel' | 'payment'
+interface SalesPoint {
+  period: string
+  revenue: number
+  orders: number
 }
+
+interface TopProduct {
+  product_id: string
+  sku: string
+  product_name: string
+  qty_sold: number
+  revenue: number
+}
+
+interface RecentOrder {
+  order_number: string
+  customer_name: string
+  created_at: string
+  status: string
+  dispatch_status: string
+  total_amount: number
+}
+
+interface DashboardData {
+  kpis: DashboardKPIs
+  salesSeries: SalesPoint[]
+  topProducts: TopProduct[]
+  recentOrders: RecentOrder[]
+}
+
+type RangeType = '7d' | '30d' | '12m'
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function formatINR(value: number): string {
+  if (value >= 10000000) return `₹${(value / 10000000).toFixed(2)}Cr`
+  if (value >= 100000) return `₹${(value / 100000).toFixed(2)}L`
+  if (value >= 1000) return `₹${(value / 1000).toFixed(1)}K`
+  return `₹${value.toLocaleString('en-IN')}`
+}
+
+function formatINRFull(value: number): string {
+  return `₹${value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function formatRelativeTime(timestamp: string): string {
+  const date = new Date(timestamp)
+  const now = new Date()
+  const diffMs = now.getTime() - date.getTime()
+  const diffMins = Math.floor(diffMs / 60000)
+  const diffHours = Math.floor(diffMs / 3600000)
+  const diffDays = Math.floor(diffMs / 86400000)
+
+  if (diffMins < 1) return 'Just now'
+  if (diffMins < 60) return `${diffMins}m ago`
+  if (diffHours < 24) return `${diffHours}h ago`
+  if (diffDays < 7) return `${diffDays}d ago`
+  return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+}
+
+function getStatusColor(status: string): string {
+  switch (status) {
+    case 'completed': return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+    case 'dispatched': return 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300'
+    case 'processing': return 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+    case 'pending': case 'draft': case 'submitted': case 'new':
+      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+    case 'cancelled': return 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+    default: return 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+  }
+}
+
+// ─── Recharts-based Sales Performance Chart ──────────────────────────────────
+
+function formatYAxisINR(value: number): string {
+  if (value >= 10000000) return `₹${(value / 10000000).toFixed(1)}Cr`
+  if (value >= 100000) return `₹${(value / 100000).toFixed(1)}L`
+  if (value >= 1000) return `₹${(value / 1000).toFixed(1)}K`
+  if (value === 0) return '₹0'
+  return `₹${value.toLocaleString('en-IN')}`
+}
+
+function CustomRevenueTooltip({ active, payload, label }: any) {
+  if (!active || !payload || !payload.length) return null
+  const value = payload[0]?.value ?? 0
+  return (
+    <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-xl shadow-xl px-4 py-3 min-w-[160px]">
+      <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</p>
+      <p className="text-base font-bold text-gray-900 dark:text-white">
+        ₹{value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+      </p>
+    </div>
+  )
+}
+
+function CustomOrdersTooltip({ active, payload, label }: any) {
+  if (!active || !payload || !payload.length) return null
+  const value = payload[0]?.value ?? 0
+  return (
+    <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-xl shadow-xl px-4 py-3 min-w-[140px]">
+      <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</p>
+      <p className="text-base font-bold text-gray-900 dark:text-white">
+        {value} {value === 1 ? 'order' : 'orders'}
+      </p>
+    </div>
+  )
+}
+
+function SalesPerformanceChart({ data, metric, isDark }: { data: SalesPoint[]; metric: 'revenue' | 'orders'; isDark: boolean }) {
+  // Check if data is empty or all zeros
+  const hasActivity = useMemo(() => {
+    if (!data || data.length === 0) return false
+    if (metric === 'revenue') return data.some(d => d.revenue > 0)
+    return data.some(d => d.orders > 0)
+  }, [data, metric])
+
+  if (!data || data.length === 0 || !hasActivity) {
+    return (
+      <div className="flex flex-col items-center justify-center h-72 text-gray-400 dark:text-gray-500">
+        <div className="w-16 h-16 rounded-2xl bg-gray-100 dark:bg-slate-700/50 flex items-center justify-center mb-3">
+          <BarChart3 size={24} className="opacity-40" />
+        </div>
+        <p className="text-sm font-medium">No activity in selected range</p>
+        <p className="text-xs mt-1 opacity-60">Try a wider date range to see data</p>
+      </div>
+    )
+  }
+
+  // Determine tick interval for x-axis based on point count
+  const tickInterval = data.length <= 8 ? 0 : data.length <= 15 ? 2 : data.length <= 31 ? 4 : 'preserveStartEnd'
+
+  const gridColor = isDark ? 'rgba(148,163,184,0.08)' : 'rgba(0,0,0,0.05)'
+  const axisTickColor = isDark ? '#64748b' : '#94a3b8'
+
+  if (metric === 'revenue') {
+    const maxRevenue = Math.max(...data.map(d => d.revenue), 1)
+    // Add 15% headroom for visual appeal
+    const yDomainMax = Math.ceil(maxRevenue * 1.15)
+
+    return (
+      <ResponsiveContainer width="100%" height={288}>
+        <AreaChart data={data} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+          <defs>
+            <linearGradient id="revenueGradient" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#0ea5e9" stopOpacity={0.25} />
+              <stop offset="50%" stopColor="#0ea5e9" stopOpacity={0.08} />
+              <stop offset="100%" stopColor="#0ea5e9" stopOpacity={0.01} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 6" vertical={false} stroke={gridColor} />
+          <XAxis
+            dataKey="period"
+            axisLine={false}
+            tickLine={false}
+            tick={{ fontSize: 11, fill: axisTickColor, fontWeight: 500 }}
+            interval={tickInterval as any}
+            dy={8}
+          />
+          <YAxis
+            axisLine={false}
+            tickLine={false}
+            tickFormatter={formatYAxisINR}
+            tick={{ fontSize: 11, fill: axisTickColor, fontWeight: 500 }}
+            domain={[0, yDomainMax]}
+            width={58}
+            tickCount={5}
+          />
+          <Tooltip
+            content={<CustomRevenueTooltip />}
+            cursor={{ stroke: isDark ? '#475569' : '#cbd5e1', strokeWidth: 1, strokeDasharray: '4 4' }}
+          />
+          <Area
+            type="monotone"
+            dataKey="revenue"
+            stroke="#0ea5e9"
+            strokeWidth={2.5}
+            fill="url(#revenueGradient)"
+            dot={false}
+            activeDot={{ r: 5, fill: '#0ea5e9', stroke: isDark ? '#1e293b' : '#fff', strokeWidth: 2.5 }}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    )
+  }
+
+  // Orders — Bar Chart
+  const maxOrders = Math.max(...data.map(d => d.orders), 1)
+  const yDomainMaxOrders = maxOrders + Math.max(1, Math.ceil(maxOrders * 0.2))
+
+  return (
+    <ResponsiveContainer width="100%" height={288}>
+      <BarChart data={data} margin={{ top: 10, right: 10, left: -10, bottom: 0 }} barCategoryGap="20%">
+        <defs>
+          <linearGradient id="ordersBarGradient" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.9} />
+            <stop offset="100%" stopColor="#7c3aed" stopOpacity={0.7} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid strokeDasharray="3 6" vertical={false} stroke={gridColor} />
+        <XAxis
+          dataKey="period"
+          axisLine={false}
+          tickLine={false}
+          tick={{ fontSize: 11, fill: axisTickColor, fontWeight: 500 }}
+          interval={tickInterval as any}
+          dy={8}
+        />
+        <YAxis
+          axisLine={false}
+          tickLine={false}
+          tick={{ fontSize: 11, fill: axisTickColor, fontWeight: 500 }}
+          domain={[0, yDomainMaxOrders]}
+          width={40}
+          tickCount={5}
+          allowDecimals={false}
+        />
+        <Tooltip
+          content={<CustomOrdersTooltip />}
+          cursor={{ fill: isDark ? 'rgba(148,163,184,0.06)' : 'rgba(0,0,0,0.03)', radius: 6 }}
+        />
+        <Bar
+          dataKey="orders"
+          fill="url(#ordersBarGradient)"
+          radius={[6, 6, 0, 0]}
+          maxBarSize={48}
+        />
+      </BarChart>
+    </ResponsiveContainer>
+  )
+}
+
+// ─── Main Component ──────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
-  const { user, profile, loading, error } = useAuth()
+  const { user, profile, loading: authLoading, error: authError } = useAuth()
   const { resolvedTheme } = useTheme()
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
 
-  // ... (rest of state) ...
-
   // Dashboard data state
-  const [stats, setStats] = useState<DashboardStats>({
-    totalOrders: 0,
-    totalRevenue: 0,
-    pendingOrders: 0,
-    activeUsers: 0,
-    dispatchedOrders: 0,
-    cancelledOrders: 0,
-    lastMonthOrders: 0,
-    lastMonthRevenue: 0
-  })
-  const [recentActivity, setRecentActivity] = useState<RecentActivity[]>([])
-  const [statsLoading, setStatsLoading] = useState(true)
+  const [data, setData] = useState<DashboardData | null>(null)
+  const [dataLoading, setDataLoading] = useState(true)
+  const [dataError, setDataError] = useState<string | null>(null)
+  const [selectedRange, setSelectedRange] = useState<RangeType>('30d')
+  const [chartMetric, setChartMetric] = useState<'revenue' | 'orders'>('revenue')
+  const [refreshing, setRefreshing] = useState(false)
+  const lastFetchRange = useRef<string | null>(null)
 
-  // Fetch dashboard statistics from database
-  const fetchDashboardStats = useCallback(async () => {
-    if (!supabase || !user) return
+  // ─── Fetch Dashboard Data ────────────────────────────────────────────
+  const fetchDashboardData = useCallback(async (range: RangeType, isRefresh = false) => {
+    if (isRefresh) setRefreshing(true)
+    else setDataLoading(true)
+    setDataError(null)
 
-    setStatsLoading(true)
     try {
-      // Get current date info for trend calculations
-      const now = new Date()
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString()
-      const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString()
-      const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0).toISOString()
+      const session = supabase ? await supabase.auth.getSession() : null
+      const accessToken = session?.data?.session?.access_token
 
-      // Fetch all orders
-      const { data: ordersData, error: ordersError } = await supabase
-        .from('orders')
-        .select('id, status, total_amount, dispatch_status, created_at, order_number')
-        .order('created_at', { ascending: false })
+      const res = await fetch(`/api/admin/dashboard/summary?range=${range}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+      })
 
-      if (ordersError) {
-        console.error('Error fetching orders:', ordersError)
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Unknown error' }))
+        throw new Error(err.error || `HTTP ${res.status}`)
       }
 
-      const orders = ordersData || []
-
-      // Calculate stats
-      const totalOrders = orders.length
-      const totalRevenue = orders.reduce((sum, o) => sum + (o.total_amount || 0), 0)
-      const pendingOrders = orders.filter(o =>
-        o.status === 'pending' || o.status === 'draft' || o.status === 'processing'
-      ).length
-      const dispatchedOrders = orders.filter(o => o.dispatch_status === 'dispatched').length
-      const cancelledOrders = orders.filter(o => o.status === 'cancelled').length
-
-      // Calculate last month stats for trends
-      const lastMonthOrders = orders.filter(o => {
-        const orderDate = new Date(o.created_at)
-        return orderDate >= new Date(startOfLastMonth) && orderDate <= new Date(endOfLastMonth)
-      })
-      const lastMonthOrdersCount = lastMonthOrders.length
-      const lastMonthRevenueTotal = lastMonthOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0)
-
-      // Fetch active users count
-      let activeUsersCount = 0
-      const { data: usersData, error: usersError } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('status', 'active')
-
-      if (!usersError && usersData) {
-        activeUsersCount = usersData.length
-      }
-
-      // Build recent activity from recent orders
-      const recentOrders = orders.slice(0, 5)
-      const activityItems: RecentActivity[] = recentOrders.map(order => {
-        let type: RecentActivity['type'] = 'order_created'
-        let icon: RecentActivity['icon'] = 'order'
-        let description = `New order ${order.order_number || order.id.slice(0, 8)} created`
-
-        if (order.status === 'cancelled') {
-          type = 'order_cancelled'
-          icon = 'cancel'
-          description = `Order ${order.order_number || order.id.slice(0, 8)} was cancelled`
-        } else if (order.dispatch_status === 'dispatched') {
-          type = 'order_dispatched'
-          icon = 'dispatch'
-          description = `Order ${order.order_number || order.id.slice(0, 8)} was dispatched`
-        }
-
-        return {
-          id: order.id,
-          type,
-          description,
-          orderNumber: order.order_number || order.id.slice(0, 8),
-          timestamp: order.created_at,
-          icon
-        }
-      })
-
-      setStats({
-        totalOrders,
-        totalRevenue,
-        pendingOrders,
-        activeUsers: activeUsersCount,
-        dispatchedOrders,
-        cancelledOrders,
-        lastMonthOrders: lastMonthOrdersCount,
-        lastMonthRevenue: lastMonthRevenueTotal
-      })
-      setRecentActivity(activityItems)
-
+      const json = await res.json()
+      setData(json)
+      lastFetchRange.current = range
     } catch (err: any) {
-      console.error('Error fetching dashboard stats:', err)
+      console.error('Dashboard fetch error:', err)
+      setDataError(err.message || 'Failed to load dashboard data')
     } finally {
-      setStatsLoading(false)
+      setDataLoading(false)
+      setRefreshing(false)
     }
-  }, [user])
+  }, [])
 
+  // ─── Effects ─────────────────────────────────────────────────────────
   useEffect(() => {
     setMounted(true)
-    if (!loading && !error && !user) {
+    if (!authLoading && !authError && !user) {
       router.push('/login')
       return
     }
-
-    if (!loading && profile && profile.status === 'inactive') {
-      signOut().then(() => {
-        router.push('/login?error=inactive')
-      })
+    if (!authLoading && profile && profile.status === 'inactive') {
+      signOut().then(() => router.push('/login?error=inactive'))
       return
     }
-
-    if (!loading && user && profile && (profile as any).must_set_password === true) {
+    if (!authLoading && user && profile && (profile as any).must_set_password === true) {
       router.replace('/set-password')
       return
     }
-  }, [user, profile, loading, error, router])
+  }, [user, profile, authLoading, authError, router])
 
-  // Fetch stats when user is authenticated
+  // Fetch when user is authenticated
   useEffect(() => {
-    if (user && profile && mounted) {
-      fetchDashboardStats()
+    if (user && profile && mounted && lastFetchRange.current !== selectedRange) {
+      fetchDashboardData(selectedRange)
     }
-  }, [user, profile, mounted, fetchDashboardStats])
+  }, [user, profile, mounted, selectedRange, fetchDashboardData])
 
   const handleSignOut = async () => {
     await signOut()
     router.push('/login')
   }
 
-  // Loading state
-  if (!mounted || loading) {
+  const handleRefresh = () => {
+    lastFetchRange.current = null
+    fetchDashboardData(selectedRange, true)
+  }
+
+  const handleRangeChange = (range: RangeType) => {
+    setSelectedRange(range)
+    lastFetchRange.current = null // Force refetch
+  }
+
+  // ─── Loading state ───────────────────────────────────────────────────
+  if (!mounted || authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600"></div>
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900">
+        <div className="text-center">
+          <div className="relative w-16 h-16 mx-auto mb-4">
+            <div className="absolute inset-0 rounded-full border-4 border-primary-200 dark:border-primary-900"></div>
+            <div className="absolute inset-0 rounded-full border-4 border-primary-600 border-t-transparent animate-spin"></div>
+          </div>
+          <p className="text-gray-500 dark:text-gray-400 text-sm font-medium">Loading dashboard...</p>
+        </div>
       </div>
     )
   }
 
   // Error states
-  if (!isSupabaseConfigured() || error) {
+  if (!isSupabaseConfigured() || authError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-        <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <AlertCircle className="text-red-600" size={32} />
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900 p-4">
+        <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-8 text-center border border-gray-100 dark:border-slate-700">
+          <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="text-red-600 dark:text-red-400" size={32} />
           </div>
-          <h1 className="text-xl font-bold text-gray-900 mb-2">
-            {error ? 'Authentication Error' : 'Configuration Required'}
+          <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+            {authError ? 'Authentication Error' : 'Configuration Required'}
           </h1>
-          <p className="text-gray-500 mb-6">
-            {error || 'Supabase is not configured. Please check your .env.local file.'}
+          <p className="text-gray-500 dark:text-gray-400 mb-6 text-sm">
+            {authError || 'Supabase is not configured. Please check your .env.local file.'}
           </p>
           <button
             onClick={() => router.push('/login')}
-            className="btn btn-primary w-full"
+            className="btn btn-primary w-full py-2.5 rounded-xl"
           >
             Back to Login
           </button>
@@ -234,61 +411,50 @@ export default function DashboardPage() {
 
   if (!user) return null
 
-  const getRoleDisplayName = (role?: string) => {
-    if (!role) return 'User'
-    return role.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
-  }
+  const kpis = data?.kpis
+  const salesSeries = data?.salesSeries || []
+  const topProducts = data?.topProducts || []
+  const recentOrders = data?.recentOrders || []
 
-  // Calculate trends
-  const ordersTrend = stats.lastMonthOrders > 0
-    ? Math.round(((stats.totalOrders - stats.lastMonthOrders) / stats.lastMonthOrders) * 100)
-    : 0
-  const revenueTrend = stats.lastMonthRevenue > 0
-    ? Math.round(((stats.totalRevenue - stats.lastMonthRevenue) / stats.lastMonthRevenue) * 100)
-    : 0
+  const rangeLabel = selectedRange === '7d' ? 'Last 7 Days' : selectedRange === '12m' ? 'Last 12 Months' : 'Last 30 Days'
 
-  // Format timestamp to relative time
-  const formatRelativeTime = (timestamp: string) => {
-    const date = new Date(timestamp)
-    const now = new Date()
-    const diffMs = now.getTime() - date.getTime()
-    const diffMins = Math.floor(diffMs / 60000)
-    const diffHours = Math.floor(diffMs / 3600000)
-    const diffDays = Math.floor(diffMs / 86400000)
+  // ─── KPI Card Sub-Component ──────────────────────────────────────────
+  const KPICard = ({
+    title, value, change, icon: Icon, iconBg, iconColor, loading: isLoading
+  }: {
+    title: string; value: string; change?: number; icon: any;
+    iconBg: string; iconColor: string; loading?: boolean
+  }) => (
+    <div className="group relative bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700/60 p-5 shadow-sm hover:shadow-lg transition-all duration-300 hover:-translate-y-0.5 overflow-hidden">
+      {/* Decorative gradient accent */}
+      <div className={`absolute top-0 left-0 right-0 h-1 ${iconBg} opacity-60 rounded-t-2xl`}></div>
 
-    if (diffMins < 1) return 'Just now'
-    if (diffMins < 60) return `${diffMins} min${diffMins > 1 ? 's' : ''} ago`
-    if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`
-    if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`
-    return date.toLocaleDateString()
-  }
-
-  // Get activity icon
-  const getActivityIcon = (icon: RecentActivity['icon']) => {
-    switch (icon) {
-      case 'dispatch':
-        return <Truck size={16} className="text-purple-600" />
-      case 'cancel':
-        return <Ban size={16} className="text-red-600" />
-      case 'payment':
-        return <FileText size={16} className="text-green-600" />
-      default:
-        return <CheckCircle size={16} className="text-primary-600" />
-    }
-  }
-
-  const getActivityIconBg = (icon: RecentActivity['icon']) => {
-    switch (icon) {
-      case 'dispatch':
-        return 'bg-purple-100'
-      case 'cancel':
-        return 'bg-red-100'
-      case 'payment':
-        return 'bg-green-100'
-      default:
-        return 'bg-primary-100'
-    }
-  }
+      <div className="flex items-start justify-between">
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-2">{title}</p>
+          {isLoading ? (
+            <div className="h-8 w-28 bg-gray-200 dark:bg-slate-700 rounded-lg animate-pulse"></div>
+          ) : (
+            <h3 className="text-2xl font-bold text-gray-900 dark:text-white truncate">{value}</h3>
+          )}
+          {change !== undefined && !isLoading && (
+            <div className={`flex items-center gap-1 mt-2 text-xs font-semibold ${change >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
+              {change >= 0 ? (
+                <ArrowUpRight size={14} />
+              ) : (
+                <ArrowDownRight size={14} />
+              )}
+              <span>{Math.abs(change)}%</span>
+              <span className="text-gray-400 dark:text-gray-500 font-normal ml-1">vs prev period</span>
+            </div>
+          )}
+        </div>
+        <div className={`w-12 h-12 rounded-xl ${iconBg} flex items-center justify-center shrink-0 shadow-sm`}>
+          <Icon size={22} className={iconColor} />
+        </div>
+      </div>
+    </div>
+  )
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-900 transition-colors duration-200">
@@ -297,200 +463,408 @@ export default function DashboardPage() {
       <div className="sidebar-offset transition-all duration-300">
         <Header userEmail={user.email} onSignOut={handleSignOut} onMenuClick={() => setIsSidebarOpen(true)} />
 
-        <main className="p-6 md:p-8 max-w-7xl mx-auto">
-          {/* Welcome Section */}
-          <div className="mb-8">
-            <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">
-              Welcome back, {profile?.name || (user.email ? user.email.split('@')[0].charAt(0).toUpperCase() + user.email.split('@')[0].slice(1) : 'User')}!
-            </h1>
-            <p className="text-gray-500 dark:text-gray-400 mt-1">
-              Here's what's happening with your store today.
-            </p>
+        <main className="p-4 md:p-6 lg:p-8 max-w-[1400px] mx-auto">
+          {/* ─── Page Header ──────────────────────────────────────── */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+            <div>
+              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">
+                Dashboard
+              </h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                Welcome back, {profile?.name || user.email?.split('@')[0] || 'Admin'} — here's your business overview.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              {/* Range Selector */}
+              <div className="flex bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-1 shadow-sm">
+                {(['7d', '30d', '12m'] as RangeType[]).map(range => (
+                  <button
+                    key={range}
+                    onClick={() => handleRangeChange(range)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 ${selectedRange === range
+                      ? 'bg-primary-600 text-white shadow-md shadow-primary-500/25'
+                      : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-700'
+                      }`}
+                  >
+                    {range === '7d' ? '7D' : range === '30d' ? '30D' : '12M'}
+                  </button>
+                ))}
+              </div>
+              {/* Refresh Button */}
+              <button
+                onClick={handleRefresh}
+                disabled={refreshing || dataLoading}
+                className="w-10 h-10 rounded-xl bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 flex items-center justify-center shadow-sm hover:shadow-md hover:bg-gray-50 dark:hover:bg-slate-700 transition-all duration-200 disabled:opacity-50"
+                title="Refresh data"
+              >
+                <RefreshCw size={16} className={`text-gray-600 dark:text-gray-300 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
           </div>
 
-          {/* Quick Stats - Real data from database */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-            <StatCard
+          {/* ─── Error Banner ─────────────────────────────────────── */}
+          {dataError && (
+            <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4 flex items-start gap-3">
+              <AlertCircle size={18} className="text-red-500 dark:text-red-400 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-sm font-medium text-red-800 dark:text-red-300">Failed to load dashboard</p>
+                <p className="text-xs text-red-600 dark:text-red-400 mt-0.5">{dataError}</p>
+              </div>
+              <button onClick={handleRefresh} className="ml-auto text-xs font-medium text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-200 underline">
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* ─── KPI Cards Row ────────────────────────────────────── */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <KPICard
               title="Total Orders"
-              value={statsLoading ? '...' : stats.totalOrders.toLocaleString()}
+              value={kpis ? kpis.totalOrders.toLocaleString() : '—'}
+              change={kpis?.ordersChangePct}
               icon={ShoppingCart}
-              trend={ordersTrend !== 0 ? `${Math.abs(ordersTrend)}%` : undefined}
-              trendUp={ordersTrend >= 0}
-              description="vs last month"
-              color="primary"
+              iconBg="bg-gradient-to-br from-blue-500 to-blue-600"
+              iconColor="text-white"
+              loading={dataLoading}
             />
-            <StatCard
+            <KPICard
               title="Total Revenue"
-              value={statsLoading ? '...' : `₹${stats.totalRevenue.toLocaleString()}`}
-              icon={TrendingUp}
-              trend={revenueTrend !== 0 ? `${Math.abs(revenueTrend)}%` : undefined}
-              trendUp={revenueTrend >= 0}
-              description="vs last month"
-              color="success"
+              value={kpis ? formatINR(kpis.totalRevenue) : '—'}
+              change={kpis?.revenueChangePct}
+              icon={IndianRupee}
+              iconBg="bg-gradient-to-br from-emerald-500 to-emerald-600"
+              iconColor="text-white"
+              loading={dataLoading}
             />
-            <StatCard
+            <KPICard
               title="Pending Orders"
-              value={statsLoading ? '...' : stats.pendingOrders.toString()}
+              value={kpis ? kpis.pendingOrders.toLocaleString() : '—'}
               icon={Clock}
-              description="Requires attention"
-              color="warning"
+              iconBg="bg-gradient-to-br from-amber-500 to-orange-500"
+              iconColor="text-white"
+              loading={dataLoading}
             />
-            <StatCard
-              title="Active Users"
-              value={statsLoading ? '...' : stats.activeUsers.toString()}
-              icon={Activity}
-              description="System users"
-              color="secondary"
+            <KPICard
+              title="Stock Value (HQ)"
+              value={kpis ? formatINR(kpis.stockValue) : '—'}
+              icon={Package}
+              iconBg="bg-gradient-to-br from-violet-500 to-purple-600"
+              iconColor="text-white"
+              loading={dataLoading}
             />
           </div>
 
-          {/* Role Specific Actions Area */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            {/* Main Content Area */}
-            <div className="lg:col-span-2 space-y-6">
+          {/* ─── Main Content Grid ────────────────────────────────── */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
-              {/* Profile Info Card */}
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-6 shadow-sm overflow-hidden">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                  <Users size={20} className="text-primary-600" />
-                  Your Profile Information
-                </h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-1">Full Name</p>
-                    <p className="font-medium text-gray-900 dark:text-white">
-                      {profile?.name || (user.email ? user.email.split('@')[0].charAt(0).toUpperCase() + user.email.split('@')[0].slice(1) : 'N/A')}
-                    </p>
+            {/* ── Sales Performance (2/3 width) ──────────────────── */}
+            <div className="lg:col-span-2 bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700/60 p-5 shadow-sm">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                    <BarChart3 size={16} className="text-primary-600 dark:text-primary-400" />
                   </div>
-                  <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-1">Email Address</p>
-                    <p className="font-medium text-gray-900 dark:text-white">{user.email}</p>
+                  <div>
+                    <h2 className="text-sm font-bold text-gray-900 dark:text-white">Sales Performance</h2>
+                    <p className="text-xs text-gray-400 dark:text-gray-500">{rangeLabel}</p>
                   </div>
-                  <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-1">Current Role</p>
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm ${resolvedTheme === 'dark'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-primary-100 text-primary-800'
-                      }`}>
-                      {getRoleDisplayName(profile?.role)}
-                    </span>
-                  </div>
-                  <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-1">Account Status</p>
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shadow-sm ${profile?.status === 'active'
-                      ? (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
-                      : (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
-                      }`}>
-                      {profile?.status?.toUpperCase()}
-                    </span>
-                  </div>
+                </div>
+                {/* Metric toggle */}
+                <div className="flex bg-gray-100 dark:bg-slate-700 rounded-lg p-0.5">
+                  <button
+                    onClick={() => setChartMetric('revenue')}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${chartMetric === 'revenue'
+                      ? 'bg-white dark:bg-slate-600 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-500 dark:text-gray-400'
+                      }`}
+                  >
+                    Revenue
+                  </button>
+                  <button
+                    onClick={() => setChartMetric('orders')}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${chartMetric === 'orders'
+                      ? 'bg-white dark:bg-slate-600 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-500 dark:text-gray-400'
+                      }`}
+                  >
+                    Orders
+                  </button>
                 </div>
               </div>
 
-              {/* Recent Activity - Real data */}
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-6 shadow-sm">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Recent Activity</h2>
-                <div className="space-y-4">
-                  {statsLoading ? (
-                    <div className="flex items-center justify-center py-8">
-                      <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary-600"></div>
-                    </div>
-                  ) : recentActivity.length > 0 ? (
-                    recentActivity.map((activity) => (
-                      <div key={activity.id} className="flex items-start gap-4 p-3 hover:bg-gray-50 dark:hover:bg-slate-700/50 rounded-lg transition-colors">
-                        <div className={`w-8 h-8 rounded-full ${getActivityIconBg(activity.icon)} flex items-center justify-center shrink-0`}>
-                          {getActivityIcon(activity.icon)}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{activity.description}</p>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">{formatRelativeTime(activity.timestamp)}</p>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="text-center py-8 text-gray-500">
-                      <ShoppingCart size={32} className="mx-auto mb-2 opacity-50" />
-                      <p className="text-sm">No recent activity</p>
-                    </div>
-                  )}
+              {dataLoading ? (
+                <div className="h-72 flex items-center justify-center">
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="animate-spin rounded-full h-8 w-8 border-2 border-primary-600 border-t-transparent"></div>
+                    <p className="text-xs text-gray-400 dark:text-gray-500">Loading chart...</p>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <SalesPerformanceChart data={salesSeries} metric={chartMetric} isDark={resolvedTheme === 'dark'} />
+              )}
 
-              {/* Order Stats Summary */}
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-6 shadow-sm">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Order Summary</h2>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                  <div className="text-center p-4 bg-purple-50 rounded-lg">
-                    <div className="flex items-center justify-center mb-2">
-                      <Truck size={24} className="text-purple-600" />
+              {/* Summary stats below chart — computed from salesSeries */}
+              {!dataLoading && salesSeries.length > 0 && (
+                <div className="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-gray-100 dark:border-slate-700/60">
+                  <div className="flex items-center gap-3">
+                    <div className="w-2 h-8 rounded-full bg-sky-500"></div>
+                    <div>
+                      <p className="text-xs text-gray-400 dark:text-gray-500 font-medium">Total Revenue</p>
+                      <p className="text-sm font-bold text-gray-900 dark:text-white">
+                        {formatINRFull(salesSeries.reduce((s, d) => s + d.revenue, 0))}
+                      </p>
                     </div>
-                    <p className="text-2xl font-bold text-purple-600">
-                      {statsLoading ? '...' : stats.dispatchedOrders}
-                    </p>
-                    <p className="text-xs text-purple-600/70">Dispatched</p>
                   </div>
-                  <div className="text-center p-4 bg-yellow-50 rounded-lg">
-                    <div className="flex items-center justify-center mb-2">
-                      <Clock size={24} className="text-yellow-600" />
+                  <div className="flex items-center gap-3">
+                    <div className="w-2 h-8 rounded-full bg-violet-500"></div>
+                    <div>
+                      <p className="text-xs text-gray-400 dark:text-gray-500 font-medium">Total Orders</p>
+                      <p className="text-sm font-bold text-gray-900 dark:text-white">
+                        {salesSeries.reduce((s, d) => s + d.orders, 0).toLocaleString()}
+                      </p>
                     </div>
-                    <p className="text-2xl font-bold text-yellow-600">
-                      {statsLoading ? '...' : stats.pendingOrders}
-                    </p>
-                    <p className="text-xs text-yellow-600/70">Pending</p>
-                  </div>
-                  <div className="text-center p-4 bg-red-50 rounded-lg">
-                    <div className="flex items-center justify-center mb-2">
-                      <Ban size={24} className="text-red-600" />
-                    </div>
-                    <p className="text-2xl font-bold text-red-600">
-                      {statsLoading ? '...' : stats.cancelledOrders}
-                    </p>
-                    <p className="text-xs text-red-600/70">Cancelled</p>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* Sidebar / Actions Panel */}
-            <div className="space-y-6">
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-6 shadow-sm sticky top-24">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Quick Actions</h2>
+            {/* ── Top Selling Products (1/3 width) ───────────────── */}
+            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700/60 p-5 shadow-sm">
+              <div className="flex items-center gap-2 mb-4">
+                <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
+                  <TrendingUp size={16} className="text-amber-600 dark:text-amber-400" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-gray-900 dark:text-white">Top Products</h2>
+                  <p className="text-xs text-gray-400 dark:text-gray-500">By revenue</p>
+                </div>
+              </div>
+
+              {dataLoading ? (
                 <div className="space-y-3">
-                  {profile?.role === 'superadmin' && (
-                    <button
-                      onClick={() => router.push('/users')}
-                      className="w-full text-left px-4 py-3 bg-gray-50 dark:bg-slate-700/50 hover:bg-primary-50 dark:hover:bg-primary-900/20 hover:text-primary-700 dark:hover:text-primary-300 rounded-lg transition-colors flex items-center gap-3 font-medium text-gray-700 dark:text-gray-200"
-                    >
-                      <Users size={18} />
-                      Manage Users
-                    </button>
-                  )}
+                  {[1, 2, 3, 4, 5].map(i => (
+                    <div key={i} className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse"></div>
+                      <div className="flex-1">
+                        <div className="h-3 w-24 bg-gray-200 dark:bg-slate-700 rounded animate-pulse mb-1"></div>
+                        <div className="h-2.5 w-16 bg-gray-100 dark:bg-slate-700/60 rounded animate-pulse"></div>
+                      </div>
+                      <div className="h-4 w-14 bg-gray-200 dark:bg-slate-700 rounded animate-pulse"></div>
+                    </div>
+                  ))}
+                </div>
+              ) : topProducts.length > 0 ? (
+                <div className="space-y-3">
+                  {topProducts.map((product, index) => {
+                    const maxRev = topProducts[0]?.revenue || 1
+                    const barWidth = (product.revenue / maxRev) * 100
+                    return (
+                      <div key={product.product_id} className="group relative">
+                        <div className="flex items-center gap-3 relative z-10">
+                          {/* Rank */}
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${index === 0
+                            ? 'bg-gradient-to-br from-amber-400 to-amber-500 text-white shadow-sm shadow-amber-500/25'
+                            : index === 1
+                              ? 'bg-gradient-to-br from-gray-300 to-gray-400 text-white'
+                              : index === 2
+                                ? 'bg-gradient-to-br from-orange-300 to-orange-400 text-white'
+                                : 'bg-gray-100 dark:bg-slate-700 text-gray-500 dark:text-gray-400'
+                            }`}>
+                            #{index + 1}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">{product.product_name}</p>
+                            <div className="flex items-center gap-2 text-xs text-gray-400 dark:text-gray-500">
+                              <span className="font-mono">{product.sku}</span>
+                              <span>•</span>
+                              <span>{product.qty_sold} sold</span>
+                            </div>
+                          </div>
+                          <span className="text-sm font-bold text-gray-900 dark:text-white shrink-0">
+                            {formatINR(product.revenue)}
+                          </span>
+                        </div>
+                        {/* Progress bar */}
+                        <div className="mt-1.5 h-1 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-amber-400 to-amber-500 rounded-full transition-all duration-500"
+                            style={{ width: `${barWidth}%` }}
+                          ></div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="h-48 flex flex-col items-center justify-center text-gray-400 dark:text-gray-500">
+                  <Package size={28} className="mb-2 opacity-50" />
+                  <p className="text-xs">No sales data yet</p>
+                </div>
+              )}
+            </div>
 
-                  {(['superadmin', 'operations_admin', 'finance_admin'].includes(profile?.role || '')) && (
-                    <button
-                      onClick={() => router.push('/orders')}
-                      className="w-full text-left px-4 py-3 bg-gray-50 dark:bg-slate-700/50 hover:bg-primary-50 dark:hover:bg-primary-900/20 hover:text-primary-700 dark:hover:text-primary-300 rounded-lg transition-colors flex items-center gap-3 font-medium text-gray-700 dark:text-gray-200"
-                    >
-                      <ShoppingCart size={18} />
-                      {(profile?.role === 'finance_admin' || profile?.role === 'readonly_admin') ? 'View Orders' : 'Manage Orders'}
-                    </button>
-                  )}
+            {/* ── Recent Orders (2/3 width) ──────────────────────── */}
+            <div className="lg:col-span-2 bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700/60 p-5 shadow-sm">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
+                    <FileText size={16} className="text-blue-600 dark:text-blue-400" />
+                  </div>
+                  <h2 className="text-sm font-bold text-gray-900 dark:text-white">Recent Orders</h2>
+                </div>
+                <button
+                  onClick={() => router.push('/orders')}
+                  className="text-xs font-semibold text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 flex items-center gap-1 transition-colors"
+                >
+                  View all <ChevronRight size={14} />
+                </button>
+              </div>
 
-                  {(['superadmin', 'operations_admin', 'finance_admin', 'readonly_admin'].includes(profile?.role || '')) && (
+              {dataLoading ? (
+                <div className="space-y-2">
+                  {[1, 2, 3, 4, 5].map(i => (
+                    <div key={i} className="h-12 bg-gray-100 dark:bg-slate-700/40 rounded-xl animate-pulse"></div>
+                  ))}
+                </div>
+              ) : recentOrders.length > 0 ? (
+                <div className="overflow-x-auto -mx-5">
+                  <table className="w-full min-w-[600px]">
+                    <thead>
+                      <tr className="border-b border-gray-100 dark:border-slate-700/60">
+                        <th className="text-left text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-5 py-2.5">Order</th>
+                        <th className="text-left text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 py-2.5">Customer</th>
+                        <th className="text-left text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 py-2.5">Date</th>
+                        <th className="text-left text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 py-2.5">Status</th>
+                        <th className="text-right text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-5 py-2.5">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentOrders.map((order, idx) => (
+                        <tr
+                          key={idx}
+                          className="border-b border-gray-50 dark:border-slate-700/30 last:border-0 hover:bg-gray-50/50 dark:hover:bg-slate-700/20 transition-colors"
+                        >
+                          <td className="px-5 py-3">
+                            <span className="text-sm font-semibold text-primary-600 dark:text-primary-400 font-mono">
+                              {order.order_number}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-gray-200 to-gray-300 dark:from-slate-600 dark:to-slate-700 flex items-center justify-center text-xs font-bold text-gray-600 dark:text-gray-300 shrink-0">
+                                {order.customer_name?.charAt(0)?.toUpperCase() || '?'}
+                              </div>
+                              <span className="text-sm text-gray-700 dark:text-gray-300 truncate max-w-[120px]">
+                                {order.customer_name}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="text-xs text-gray-400 dark:text-gray-500">{formatRelativeTime(order.created_at)}</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold ${getStatusColor(order.dispatch_status === 'dispatched' ? 'dispatched' : order.status)}`}>
+                              {order.dispatch_status === 'dispatched' ? 'Dispatched' : order.status?.charAt(0).toUpperCase() + order.status?.slice(1)}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 text-right">
+                            <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                              {formatINRFull(order.total_amount)}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="h-40 flex flex-col items-center justify-center text-gray-400 dark:text-gray-500">
+                  <ShoppingCart size={28} className="mb-2 opacity-50" />
+                  <p className="text-xs">No recent orders</p>
+                </div>
+              )}
+            </div>
+
+            {/* ── Quick Actions (1/3 width) ──────────────────────── */}
+            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700/60 p-5 shadow-sm">
+              <div className="flex items-center gap-2 mb-4">
+                <div className="w-8 h-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center">
+                  <Zap size={16} className="text-violet-600 dark:text-violet-400" />
+                </div>
+                <h2 className="text-sm font-bold text-gray-900 dark:text-white">Quick Actions</h2>
+              </div>
+
+              <div className="space-y-2">
+                {profile?.role === 'superadmin' && (
+                  <button
+                    onClick={() => router.push('/users')}
+                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-primary-50 dark:hover:bg-primary-900/20 text-gray-700 dark:text-gray-200 hover:text-primary-700 dark:hover:text-primary-300 transition-all duration-200 group"
+                  >
+                    <Users size={18} className="text-gray-400 group-hover:text-primary-500 transition-colors" />
+                    <span className="text-sm font-medium">Manage Users</span>
+                    <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
+                  </button>
+                )}
+
+                {['superadmin', 'operations_admin', 'finance_admin'].includes(profile?.role || '') && (
+                  <button
+                    onClick={() => router.push('/orders')}
+                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-blue-50 dark:hover:bg-blue-900/20 text-gray-700 dark:text-gray-200 hover:text-blue-700 dark:hover:text-blue-300 transition-all duration-200 group"
+                  >
+                    <ShoppingCart size={18} className="text-gray-400 group-hover:text-blue-500 transition-colors" />
+                    <span className="text-sm font-medium">
+                      {profile?.role === 'finance_admin' ? 'View Orders' : 'Manage Orders'}
+                    </span>
+                    <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
+                  </button>
+                )}
+
+                {['superadmin', 'operations_admin', 'finance_admin', 'readonly_admin'].includes(profile?.role || '') && (
+                  <>
                     <button
                       onClick={() => router.push('/inventory')}
-                      className="w-full text-left px-4 py-3 bg-gray-50 dark:bg-slate-700/50 hover:bg-primary-50 dark:hover:bg-primary-900/20 hover:text-primary-700 dark:hover:text-primary-300 rounded-lg transition-colors flex items-center gap-3 font-medium text-gray-700 dark:text-gray-200"
+                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 text-gray-700 dark:text-gray-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-all duration-200 group"
                     >
-                      <Package size={18} />
-                      {(profile?.role === 'finance_admin' || profile?.role === 'readonly_admin') ? 'View Inventory' : 'Manage Inventory'}
+                      <Package size={18} className="text-gray-400 group-hover:text-emerald-500 transition-colors" />
+                      <span className="text-sm font-medium">
+                        {['finance_admin', 'readonly_admin'].includes(profile?.role || '') ? 'View Inventory' : 'Manage Inventory'}
+                      </span>
+                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
                     </button>
-                  )}
 
-                  <div className="pt-4 border-t border-gray-100 mt-4">
-                    <p className="text-xs text-center text-gray-400">
-                      System Version 1.0.0
-                    </p>
-                  </div>
+                    <button
+                      onClick={() => router.push('/reports/invoices')}
+                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-amber-50 dark:hover:bg-amber-900/20 text-gray-700 dark:text-gray-200 hover:text-amber-700 dark:hover:text-amber-300 transition-all duration-200 group"
+                    >
+                      <FileText size={18} className="text-gray-400 group-hover:text-amber-500 transition-colors" />
+                      <span className="text-sm font-medium">Invoice Register</span>
+                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </button>
+
+                    <button
+                      onClick={() => router.push('/reports/dispatch')}
+                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-purple-50 dark:hover:bg-purple-900/20 text-gray-700 dark:text-gray-200 hover:text-purple-700 dark:hover:text-purple-300 transition-all duration-200 group"
+                    >
+                      <Truck size={18} className="text-gray-400 group-hover:text-purple-500 transition-colors" />
+                      <span className="text-sm font-medium">Dispatch Register</span>
+                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </button>
+
+                    <button
+                      onClick={() => router.push('/reports/payments')}
+                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 hover:bg-teal-50 dark:hover:bg-teal-900/20 text-gray-700 dark:text-gray-200 hover:text-teal-700 dark:hover:text-teal-300 transition-all duration-200 group"
+                    >
+                      <CreditCard size={18} className="text-gray-400 group-hover:text-teal-500 transition-colors" />
+                      <span className="text-sm font-medium">Payment Register</span>
+                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </button>
+                  </>
+                )}
+
+                <div className="pt-3 mt-2 border-t border-gray-100 dark:border-slate-700/40">
+                  <p className="text-xs text-center text-gray-300 dark:text-gray-600 font-medium">
+                    ParWahFin ERP v1.0
+                  </p>
                 </div>
               </div>
             </div>

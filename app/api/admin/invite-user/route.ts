@@ -56,7 +56,7 @@ export async function POST(request: Request) {
     }
 
     // Create admin client with service role key
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+    const supabaseAdmin: any = createClient(supabaseUrl, serviceRoleKey, {
       auth: {
         autoRefreshToken: false,
         persistSession: false
@@ -76,7 +76,7 @@ export async function POST(request: Request) {
 
     // Validate the caller using admin client
     const { data: callerData, error: callerError } = await supabaseAdmin.auth.getUser(accessToken)
-    
+
     if (callerError || !callerData?.user) {
       return NextResponse.json(
         { error: 'Invalid or expired access token' },
@@ -139,8 +139,8 @@ export async function POST(request: Request) {
 
     if (!ALLOWED_ROLES.includes(role as AllowedRole)) {
       return NextResponse.json(
-        { 
-          error: `Invalid role. Must be one of: ${ALLOWED_ROLES.join(', ')}` 
+        {
+          error: `Invalid role. Must be one of: ${ALLOWED_ROLES.join(', ')}`
         },
         { status: 400 }
       )
@@ -189,7 +189,7 @@ export async function POST(request: Request) {
       // Note: User was invited but profile update failed
       // This is a critical error but we still return a meaningful message
       return NextResponse.json(
-        { 
+        {
           error: 'User was invited but failed to update profile. Please update manually.',
           user_id: invitedUserId,
           warning: 'Profile update failed'

@@ -610,7 +610,7 @@ export default function DispatchReportPage() {
                 columns={columns}
                 data={data}
                 loading={loading}
-                rowKey={(row) => row.order_id}
+                rowKey={(row) => `${row.order_id}_${row.invoice_id || 'no-inv'}`}
                 emptyMessage={error ? "Unable to load data" : "No orders found"}
                 emptyIcon={<Truck size={48} />}
                 stickyHeader={true}

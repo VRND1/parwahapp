@@ -10,7 +10,7 @@
  * - Alignment: Right-aligned numbers, Left-aligned text
  */
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, Suspense } from 'react'
 import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import { useAuth, isSupabaseConfigured } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
@@ -212,7 +212,7 @@ function CustomerSection({ order }: { order: Order | null }) {
 function getPackSizeText(categoryName: string | undefined, uomCode: string, packSize: number): string {
   const category = (categoryName || '').toLowerCase()
   const uom = uomCode.toUpperCase()
-  
+
   // Batteries: CARTON → BOX → SHEET → PCS
   if (category.includes('batter')) {
     switch (uom) {
@@ -222,7 +222,7 @@ function getPackSizeText(categoryName: string | undefined, uomCode: string, pack
       default: return `${packSize} Pcs/${uom}`
     }
   }
-  
+
   // Hair Dye: CARTON → BOX → PCS
   if (category.includes('hair') || category.includes('dye')) {
     switch (uom) {
@@ -231,7 +231,7 @@ function getPackSizeText(categoryName: string | undefined, uomCode: string, pack
       default: return `${packSize} Pcs/${uom}`
     }
   }
-  
+
   // Toothbrush / Banat / Oral Care: CARTON → BOX → PCS
   if (category.includes('toothbrush') || category.includes('banat') || category.includes('oral')) {
     switch (uom) {
@@ -240,7 +240,7 @@ function getPackSizeText(categoryName: string | undefined, uomCode: string, pack
       default: return `${packSize} Pcs/${uom}`
     }
   }
-  
+
   // Confectionery (default): CARTON → JAR → PCS
   switch (uom) {
     case 'CARTON': return `${packSize} JAR/CARTON`
@@ -405,7 +405,7 @@ function InvoiceFooter({ invoice }: { invoice: Invoice }) {
 
 // --- Main Page Component ---
 
-export default function InvoicePage() {
+function InvoiceContent() {
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const params = useParams()
@@ -610,7 +610,7 @@ export default function InvoicePage() {
       // Fetch invoice items AND product info for the selected invoice
       const fetchItemsAndProducts = async () => {
         if (!supabase) return
-        
+
         // 1. Fetch invoice items
         const { data: itemsData } = await supabase
           .from('invoice_items')
@@ -622,7 +622,7 @@ export default function InvoicePage() {
           // 2. Fetch order_items to get UOM for each invoice item
           const orderItemIds = itemsData.map((i: any) => i.order_item_id).filter(Boolean)
           let uomCodeMap: Record<string, string> = {}
-          
+
           if (orderItemIds.length > 0) {
             const { data: orderItemsData } = await supabase
               .from('order_items')
@@ -631,7 +631,7 @@ export default function InvoicePage() {
 
             if (orderItemsData) {
               const uomIds = Array.from(new Set(orderItemsData.map((oi: any) => oi.order_uom_id).filter(Boolean)))
-              
+
               if (uomIds.length > 0) {
                 const { data: uomsData } = await supabase
                   .from('uoms')
@@ -666,11 +666,11 @@ export default function InvoicePage() {
               .from('products')
               .select('sku, hsn_sac, mrp')
               .in('sku', skus)
-            
+
             if (pData) {
               const map: Record<string, ProductInfo> = {}
-              pData.forEach((p: any) => { 
-                if (p.sku) map[p.sku] = { hsn_sac: p.hsn_sac, mrp: p.mrp } 
+              pData.forEach((p: any) => {
+                if (p.sku) map[p.sku] = { hsn_sac: p.hsn_sac, mrp: p.mrp }
               })
               setProductInfoMap(map)
             }
@@ -922,5 +922,13 @@ export default function InvoicePage() {
         }
       `}</style>
     </div>
+  )
+}
+
+export default function InvoicePage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-gray-500">Loading invoice...</div>}>
+      <InvoiceContent />
+    </Suspense>
   )
 }
