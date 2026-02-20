@@ -641,8 +641,8 @@ Each customer ONLY sees THEIR price, never other levels!
 
 ### Supabase Configuration
 ```env
-NEXT_PUBLIC_SUPABASE_URL=https://xxxxx.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbG...
+NEXT_PUBLIC_SUPABASE_URL=<YOUR_SUPABASE_URL>
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<YOUR_SUPABASE_ANON_KEY>
 ```
 
 **⚠️ DO NOT use the service role key in the customer app! Only use the anon key. The service role key is only for the admin panel's server-side API routes.**
