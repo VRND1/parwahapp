@@ -78,48 +78,6 @@ import {
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
 
 
-// Extract subcategory from product name/SKU for Confectionery category
-// Returns null for products that should be excluded from all subcategories
-const getSubcategory = (productName: string, sku?: string): string | null => {
-  const name = productName.toLowerCase()
-  const skuLower = (sku || '').toLowerCase()
-
-  // Eclairs - only specific SKUs (exclude CHOCO-ECLAIRS and TEST-CHOCO)
-  if (skuLower === 'conf-choco-eclairs' || skuLower === 'conf-milk-eclairs' || skuLower === 'confo-milk-eclairs') {
-    return 'Eclairs'
-  }
-  // Exclude other eclair variants (CHOCO-ECLAIRS, TEST-CHOCO)
-  if (name.includes('eclair')) {
-    return null // Hide from all subcategories
-  }
-
-  // Jelly - exclude CONF-JELLY-300
-  if (skuLower === 'conf-jelly-300') {
-    return null // Hide from all subcategories
-  }
-  if (name.startsWith('jelly')) return 'Jelly'
-
-  // Candies - includes Imli Goli, Hearties, Coco Bite, Coffee Time, Juicy Strawberry, and all candy products
-  if (name.endsWith('candy') || name.includes(' candy') ||
-    name.includes('imli goli') || name.includes('hearties') ||
-    name.includes('coco bite') || name.includes('coffee time') || name.includes('juicy')) {
-    return 'Candies'
-  }
-
-  // Enrich products
-  if (name.startsWith('enrich')) return 'Enrich'
-
-  // Lollipop - but not jelly lollipop (already handled above)
-  if (name.includes('lollipop')) return 'Lollipop'
-
-  // Toffees - specific products (removed coco bite, coffee time, juicy - now in Candies)
-  if (['mint ball', 'fruit ball', 'mix fruit'].some(t => name.includes(t))) {
-    return 'Toffees'
-  }
-
-  return null // No subcategory match - will be hidden when subcategory is selected
-}
-
 export default function OrdersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
   const { resolvedTheme } = useTheme()
@@ -129,11 +87,7 @@ export default function OrdersPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
-
-  // Mobile sidebar state
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
-
-  // Create order form state
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [customerName, setCustomerName] = useState('')
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
@@ -955,10 +909,10 @@ export default function OrdersPage() {
       // Try new RPC function first (v2 with UOM support)
       try {
         const { error: rpcError } = await supabase.rpc('add_order_item_priced_v2', {
-          p_order_id: orderId,
-          p_product_sku: product.sku,
-          p_order_uom_code: item.order_uom,
-          p_order_qty: item.quantity
+          p_order_id: orderId || '',
+          p_product_sku: product.sku || '',
+          p_order_uom_code: item.order_uom || 'CARTON',
+          p_order_qty: item.quantity || 1
         })
 
         if (rpcError) {
@@ -1105,10 +1059,10 @@ export default function OrdersPage() {
       // Call RPC with SKU directly
       try {
         const { data: rpcData, error: rpcError } = await supabase.rpc('add_order_item_priced_v2', {
-          p_order_id: orderId,
-          p_product_sku: productSku,
-          p_order_uom_code: itemData.order_uom,
-          p_order_qty: itemData.quantity
+          p_order_id: orderId || '',
+          p_product_sku: productSku || '',
+          p_order_uom_code: itemData.order_uom || 'CARTON',
+          p_order_qty: itemData.quantity || 1
         })
 
         if (rpcError) {
@@ -1404,9 +1358,9 @@ export default function OrdersPage() {
       // 5. Check actual inserted item price
       const { data: items } = await supabase
         .from('order_items')
-        .select('id, unit_price, quantity')
+        .select('id, unit_price, quantity, inventory_items!inner(product_name)')
         .eq('order_id', orderId)
-        .ilike('product_name', productName) // Use fuzzy match on name since SKU might be missing in columns
+        .ilike('inventory_items.product_name', `%${productName}%`) // Use fuzzy match on inventory name
         .order('created_at', { ascending: false })
         .limit(1);
 
@@ -1420,8 +1374,7 @@ export default function OrdersPage() {
           await supabase
             .from('order_items')
             .update({
-              unit_price: expectedUnitPrice,
-              total_price: expectedUnitPrice * item.quantity
+              unit_price: expectedUnitPrice
             })
             .eq('id', item.id);
 
@@ -2238,15 +2191,19 @@ export default function OrdersPage() {
         } else {
           setSuccess('Invoice generated successfully')
         }
+
+        // Optimistically update local state to reflect invoiced status
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, invoice_status: 'invoiced' } : o));
       }
 
       // Re-fetch orders to get updated invoice_status and invoice_id
       if (mountedRef.current) {
-        await fetchOrders()
-        // Fetch invoice info for the newly created invoice
+        // Fetch invoice info for the newly created invoice BEFORE general fetch 
+        // to ensure invoices state has the data if orphan detection runs
         if (data) {
           await fetchInvoiceForOrder(orderId)
         }
+        await refetchSingleOrder(orderId)
       }
     } catch (err: any) {
       console.error('Error in handleGenerateInvoice:', err)
@@ -2754,9 +2711,14 @@ export default function OrdersPage() {
                     const isHairDye = categoryName.includes('hair') || categoryName.includes('dye')
                     const isToothbrush = categoryName.includes('banat') || categoryName.includes('toothbrush')
                     const isPaperSheets = categoryName.includes('vinsa') || categoryName.includes('paper')
+                    const selectedProduct = item.product_id ? products.find(p => p.id === item.product_id) : null
+                    const stockQuantity = selectedProduct ? (inventoryBySku[selectedProduct.sku] ?? 0) : 0
 
-                    // Get available UOMs based on category
+                    // Get available UOMs based on category OR product
                     const getAvailableUoms = () => {
+                      if (selectedProduct && productAvailableUoms[selectedProduct.sku]) {
+                        return productAvailableUoms[selectedProduct.sku]
+                      }
                       if (isConfectionery) return ['CARTON', 'JAR']
                       if (isBatteries) return ['CARTON', 'BOX', 'SHEET']
                       if (isHairDye) return ['CARTON', 'BOX']
@@ -2766,19 +2728,17 @@ export default function OrdersPage() {
                     }
                     const categoryUoms = getAvailableUoms()
 
-                    // Get available subcategories from products (filter out null values)
-                    const availableSubcategories = isConfectionery
-                      ? Array.from(new Set(searchFilteredProducts.map(p => getSubcategory(p.product_name, p.sku)).filter(s => s !== null))).sort() as string[]
-                      : []
+                    // Get subcategories from dynamic database relationship
+                    const categorySubcatList = selectedCategory?.product_subcategories || []
+                    const availableSubcategories = [...categorySubcatList].sort((a, b) => a.name.localeCompare(b.name))
 
                     // Apply subcategory filter
-                    const currentSubcategory = selectedSubcategory[index] || 'All'
-                    const filteredProducts = (isConfectionery && currentSubcategory !== 'All')
-                      ? searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === currentSubcategory)
-                      : searchFilteredProducts
+                    const currentSubcategoryId = selectedSubcategory[index] || 'All'
+                    let filteredProducts = searchFilteredProducts
+                    if (currentSubcategoryId !== 'All' && availableSubcategories.length > 0) {
+                      filteredProducts = searchFilteredProducts.filter(p => p.subcategory_id === currentSubcategoryId)
+                    }
 
-                    const selectedProduct = item.product_id ? products.find(p => p.id === item.product_id) : null
-                    const stockQuantity = selectedProduct ? (inventoryBySku[selectedProduct.sku] ?? 0) : 0
 
                     return (
                       <div key={index} className="p-5 bg-white rounded-xl border border-gray-200 relative group transition-all hover:border-gray-300 shadow-sm hover:shadow-md">
@@ -2823,8 +2783,8 @@ export default function OrdersPage() {
                             </select>
                           </div>
 
-                          {/* Subcategory Chips - Only show for Confectionery */}
-                          {isConfectionery && availableSubcategories.length > 0 && (
+                          {/* Subcategory Chips - Only show if subcategories exist */}
+                          {availableSubcategories.length > 0 && (
                             <div className="md:col-span-9 space-y-1.5">
                               <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Sub-Category</label>
                               <div className="flex flex-wrap gap-2">
@@ -2837,37 +2797,41 @@ export default function OrdersPage() {
                                     updated[index].product_id = ''
                                     setNewOrderItems(updated)
                                   }}
-                                  className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === 'All'
+                                  className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategoryId === 'All'
                                     ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
                                     : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
                                     }`}
                                 >
                                   All ({searchFilteredProducts.length})
                                 </button>
-                                {['Candies', 'Toffees', 'Enrich', 'Lollipop', 'Eclairs', 'Jelly']
-                                  .filter(sub => availableSubcategories.includes(sub))
-                                  .map(sub => {
-                                    const count = searchFilteredProducts.filter(p => getSubcategory(p.product_name, p.sku) === sub).length
-                                    return (
-                                      <button
-                                        key={sub}
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedSubcategory(prev => ({ ...prev, [index]: sub }))
-                                          // Clear product selection when subcategory changes
-                                          const updated = [...newOrderItems]
-                                          updated[index].product_id = ''
-                                          setNewOrderItems(updated)
-                                        }}
-                                        className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all ${currentSubcategory === sub
-                                          ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                                          : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
-                                          }`}
-                                      >
-                                        {sub} ({count})
-                                      </button>
-                                    )
-                                  })}
+                                {availableSubcategories.map(sub => {
+                                  const count = searchFilteredProducts.filter(p => p.subcategory_id === sub.id).length
+                                  if (count === 0) return null // Hide empty subcategories
+
+                                  const isSelected = currentSubcategoryId === sub.id
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedSubcategory(prev => ({ ...prev, [index]: sub.id }))
+                                        // Clear product selection when subcategory changes
+                                        const updated = [...newOrderItems]
+                                        updated[index].product_id = ''
+                                        setNewOrderItems(updated)
+                                      }}
+                                      className={`px-3 py-1.5 text-xs font-medium rounded-full border transition-all flex items-center gap-1.5 ${isSelected
+                                        ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                                        : 'bg-white text-gray-600 border-gray-300 hover:border-primary-400 hover:text-primary-600'
+                                        }`}
+                                    >
+                                      {sub.name}
+                                      <span className={`px-1 rounded-full text-[10px] bg-black/10`}>
+                                        {count}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
                               </div>
                             </div>
                           )}
@@ -2895,6 +2859,25 @@ export default function OrdersPage() {
                                   updated[index].product_id = e.target.value
                                   updated[index].product_sku = product?.sku
                                   updated[index].product_name = product?.product_name
+
+                                  // Asynchronously fetch UOMs when product is selected
+                                  if (product?.sku) {
+                                    fetchAvailableUOMsForProduct(product.sku).then(uoms => {
+                                      setProductAvailableUoms(prev => ({ ...prev, [product.sku]: uoms }));
+                                      // Default the UOM to the first available or CARTON
+                                      if (uoms.length > 0) {
+                                        setNewOrderItems(currentItems => {
+                                          const newItems = [...currentItems];
+                                          // check if the selected product hasn't changed in the meantime
+                                          if (newItems[index].product_id === product.id) {
+                                            newItems[index].order_uom = uoms[0];
+                                          }
+                                          return newItems;
+                                        });
+                                      }
+                                    });
+                                  }
+
                                   setNewOrderItems(updated)
                                 }}
                                 className={`w-full h-10 px-3 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-sm outline-none cursor-pointer ${item.category_id ? 'rounded-t-none mt-0 border-t-0' : ''}`}

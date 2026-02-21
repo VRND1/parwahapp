@@ -53,6 +53,7 @@ async function checkUomConversionsTableAccessible(): Promise<boolean> {
 export interface ProductCategory {
   id: string
   name: string
+  product_subcategories?: { id: string; name: string }[]
 }
 
 export interface Product {
@@ -60,6 +61,7 @@ export interface Product {
   sku: string
   product_name: string
   category_id: string | null
+  subcategory_id?: string | null
   base_uom_id: string | null
   gst_percent: number | null
   is_active: boolean
@@ -96,7 +98,7 @@ export async function fetchProductCategories(): Promise<ProductCategory[]> {
   try {
     const { data, error } = await supabase
       .from('product_categories')
-      .select('id, name')
+      .select('id, name, product_subcategories(id, name)')
       .order('name')
 
     if (error) {
@@ -120,7 +122,7 @@ export async function fetchProducts(activeOnly: boolean = true): Promise<Product
   try {
     let query = supabase
       .from('products')
-      .select('id, sku, product_name, category_id, base_uom_id, gst_percent, is_active')
+      .select('id, sku, product_name, category_id, subcategory_id, base_uom_id, gst_percent, is_active')
       .order('product_name')
 
     if (activeOnly) {
@@ -279,13 +281,16 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
     // First get product by SKU
     const { data: product, error: productError } = await supabase
       .from('products')
-      .select('id')
+      .select('id, base_uom:uoms!base_uom_id(code)')
       .eq('sku', sku)
       .maybeSingle()
 
+    const baseUomCode = (product as any).base_uom?.code || 'PCS'
+    const defaultUoms = Array.from(new Set(['CARTON', baseUomCode]))
+
     console.log('[UOM Debug] Product lookup:', product, 'Error:', productError)
     if (productError || !product) {
-      return ['CARTON']
+      return defaultUoms
     }
 
     // Fetch conversions for this product
@@ -296,7 +301,7 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
 
     console.log('[UOM Debug] Conversions:', conversions, 'Error:', error)
     if (error || !conversions || conversions.length === 0) {
-      return ['CARTON']
+      return defaultUoms
     }
 
     // Collect unique UOM IDs
@@ -313,17 +318,22 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
       .in('id', Array.from(uomIds))
 
     if (uomError || !uoms) {
-      return ['CARTON']
+      return defaultUoms
     }
 
     // Extract UOM codes
-    const uomCodes = uoms.map(u => u.code)
+    const uomCodes = new Set(uoms.map(u => u.code))
+    // Make sure base UOM and CARTON are available as options even if not in conversions explicitly
+    uomCodes.add('CARTON')
+    uomCodes.add(baseUomCode)
+
+    const uomCodesArray = Array.from(uomCodes)
 
     // Define priority order
-    const priorityOrder = ['CARTON', 'JAR', 'PCS', 'UNIT']
+    const priorityOrder = ['CARTON', 'JAR', 'PCS', 'PAIR', 'UNIT']
 
     // Sort by priority, keeping unknown UOMs at the end
-    const sortedUoms = uomCodes.sort((a, b) => {
+    const sortedUoms = uomCodesArray.sort((a, b) => {
       const aIndex = priorityOrder.indexOf(a)
       const bIndex = priorityOrder.indexOf(b)
       const aOrder = aIndex === -1 ? 999 : aIndex
@@ -331,10 +341,10 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
       return aOrder - bOrder
     })
 
-    return sortedUoms.length > 0 ? sortedUoms : ['CARTON']
+    return sortedUoms.length > 0 ? sortedUoms : defaultUoms
   } catch (err) {
     console.error('Error fetching available UOMs:', err)
-    return ['CARTON']
+    return ['CARTON', 'PCS']
   }
 }
 

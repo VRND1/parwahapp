@@ -1,0 +1,24 @@
+RPC result: {"error":null,"data":{"success":true,"order_id":"43bf8d82-8b2d-4764-858e-0bac7139e76a","invoices_count":1,"invoices":[{"gst_rate":10,"subtotal":600,"gst_amount":60,"invoice_id":"8c083aba-5b26-41b6-b3f0-4dd36d2e1e11","total_amount":660,"category_name":"Footwear","invoice_number":"INV-000009"}]},"count":null,"status":200,"statusText":"OK"}
+
+Invoices: [
+  {
+    "id": "8c083aba-5b26-41b6-b3f0-4dd36d2e1e11",
+    "invoice_number": "INV-000009",
+    "order_id": "43bf8d82-8b2d-4764-858e-0bac7139e76a",
+    "gst_type": "IGST",
+    "subtotal": 600,
+    "gst_amount": 60,
+    "total_amount": 660,
+    "status": "pending",
+    "created_at": "2026-02-21T05:12:42.490527+00:00",
+    "paid_amount": 0,
+    "balance_due": 0,
+    "payment_status": "unpaid",
+    "discount_type": null,
+    "discount_value": null,
+    "discount_amount": null,
+    "gst_rate": 10,
+    "category_name": "Footwear",
+    "updated_at": "2026-02-21T05:12:42.490527+00:00"
+  }
+]

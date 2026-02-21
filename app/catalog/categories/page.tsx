@@ -24,6 +24,7 @@ interface Category {
     is_active: boolean
     gst_percent: number
     product_count?: number
+    product_subcategories?: { id: string; name: string }[]
 }
 
 export default function ManageCategoriesPage() {
@@ -41,6 +42,8 @@ export default function ManageCategoriesPage() {
     const [editingCategory, setEditingCategory] = useState<Category | null>(null)
     const [categoryName, setCategoryName] = useState('')
     const [categoryGst, setCategoryGst] = useState('18')
+    const [subcategories, setSubcategories] = useState<string[]>([])
+    const [newSubcategory, setNewSubcategory] = useState('')
     const [modalError, setModalError] = useState('')
     const [saving, setSaving] = useState(false)
 
@@ -55,11 +58,21 @@ export default function ManageCategoriesPage() {
         try {
             const { data, error } = await supabase
                 .from('product_categories')
-                .select('*')
+                .select('*, product_subcategories(id, name)')
                 .order('name')
 
-            if (error) throw error
-            setCategories(data || [])
+            if (error) {
+                // If table doesn't exist yet, gracefully fallback
+                if (error.code === '42P01' || error.message?.includes('product_subcategories')) {
+                    const fallback = await supabase.from('product_categories').select('*').order('name')
+                    if (fallback.error) throw fallback.error
+                    setCategories(fallback.data || [])
+                } else {
+                    throw error
+                }
+            } else {
+                setCategories(data || [])
+            }
         } catch (error) {
             console.error('Error fetching categories:', error)
         } finally {
@@ -82,11 +95,13 @@ export default function ManageCategoriesPage() {
         setModalError('')
 
         try {
+            let categoryId = editingCategory?.id
+
             if (editingCategory) {
                 // Update
                 const { error } = await supabase
                     .from('product_categories')
-                    .update({ 
+                    .update({
                         name: categoryName.trim(),
                         gst_percent: parseFloat(categoryGst) || 0
                     })
@@ -95,14 +110,52 @@ export default function ManageCategoriesPage() {
                 if (error) throw error
             } else {
                 // Create
-                const { error } = await supabase
+                const { data, error } = await supabase
                     .from('product_categories')
-                    .insert([{ 
+                    .insert([{
                         name: categoryName.trim(),
                         gst_percent: parseFloat(categoryGst) || 0
                     }])
+                    .select()
+                    .single()
 
                 if (error) throw error
+                categoryId = data.id
+            }
+
+            // Sync subcategories if product_subcategories table exists
+            if (categoryId) {
+                try {
+                    // Get existing
+                    const { data: existingSubs, error: subErr } = await supabase
+                        .from('product_subcategories')
+                        .select('id, name')
+                        .eq('category_id', categoryId)
+
+                    if (existingSubs && !subErr) {
+                        const existingNames = existingSubs.map(s => s.name)
+                        const namesToAdd = subcategories.filter(s => !existingNames.includes(s))
+                        const namesToRemove = existingNames.filter(name => !subcategories.includes(name))
+
+                        // Remove deleted
+                        if (namesToRemove.length > 0) {
+                            await supabase.from('product_subcategories')
+                                .delete()
+                                .eq('category_id', categoryId)
+                                .in('name', namesToRemove)
+                        }
+
+                        // Add new
+                        if (namesToAdd.length > 0) {
+                            await supabase.from('product_subcategories')
+                                .insert(namesToAdd.map(name => ({ category_id: categoryId, name })))
+                        }
+                    } else if (subErr && !subErr.message?.includes('does not exist')) {
+                        console.error('Subcategories fetch error:', subErr)
+                    }
+                } catch (e: any) {
+                    console.log('Skipping subcategories sync, table might not exist yet', e.message)
+                }
             }
 
             await fetchCategories()
@@ -119,11 +172,14 @@ export default function ManageCategoriesPage() {
             setEditingCategory(category)
             setCategoryName(category.name)
             setCategoryGst(category.gst_percent?.toString() || '18')
+            setSubcategories(category.product_subcategories?.map(s => s.name) || [])
         } else {
             setEditingCategory(null)
             setCategoryName('')
             setCategoryGst('18')
+            setSubcategories([])
         }
+        setNewSubcategory('')
         setModalError('')
         setIsModalOpen(true)
     }
@@ -132,6 +188,8 @@ export default function ManageCategoriesPage() {
         setIsModalOpen(false)
         setEditingCategory(null)
         setCategoryName('')
+        setSubcategories([])
+        setNewSubcategory('')
         setModalError('')
     }
 
@@ -203,7 +261,12 @@ export default function ManageCategoriesPage() {
                                             </div>
                                             <div>
                                                 <h3 className="font-medium text-gray-900 dark:text-white">{cat.name}</h3>
-                                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">GST: {cat.gst_percent || 18}%</p>
+                                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                                    GST: {cat.gst_percent || 18}%
+                                                    {cat.product_subcategories && cat.product_subcategories.length > 0 &&
+                                                        ` • Subcategories: ${cat.product_subcategories.length}`
+                                                    }
+                                                </p>
                                             </div>
                                         </div>
                                         <button
@@ -260,6 +323,59 @@ export default function ManageCategoriesPage() {
                                 className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                 placeholder="e.g. 18"
                             />
+
+                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mt-6 mb-2">
+                                Sub-Categories
+                            </label>
+                            <div className="flex gap-2 mb-2">
+                                <input
+                                    type="text"
+                                    value={newSubcategory}
+                                    onChange={(e) => setNewSubcategory(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault()
+                                            if (newSubcategory.trim() && !subcategories.includes(newSubcategory.trim())) {
+                                                setSubcategories([...subcategories, newSubcategory.trim()])
+                                                setNewSubcategory('')
+                                            }
+                                        }
+                                    }}
+                                    className="flex-1 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                    placeholder="Add sub-category and press Enter"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (newSubcategory.trim() && !subcategories.includes(newSubcategory.trim())) {
+                                            setSubcategories([...subcategories, newSubcategory.trim()])
+                                            setNewSubcategory('')
+                                        }
+                                    }}
+                                    className="px-4 py-2 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 text-sm font-medium rounded-lg hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors"
+                                >
+                                    Add
+                                </button>
+                            </div>
+
+                            {subcategories.length > 0 ? (
+                                <div className="flex flex-wrap gap-2 mt-3">
+                                    {subcategories.map(sub => (
+                                        <div key={sub} className="flex items-center gap-1 bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 px-3 py-1.5 rounded-full text-sm font-medium border border-primary-100 dark:border-primary-800/30">
+                                            {sub}
+                                            <button
+                                                type="button"
+                                                onClick={() => setSubcategories(subcategories.filter(s => s !== sub))}
+                                                className="hover:text-primary-900 dark:hover:text-primary-200 ml-1 rounded-full p-0.5 hover:bg-primary-100 dark:hover:bg-primary-800 transition-colors"
+                                            >
+                                                <X size={14} />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-sm text-gray-500 mb-2 mt-2 italic">No sub-categories added yet.</p>
+                            )}
                         </div>
                         <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 flex justify-end gap-3">
                             <button

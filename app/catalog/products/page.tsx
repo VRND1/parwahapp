@@ -37,6 +37,7 @@ interface Product {
 interface Category {
     id: string
     name: string
+    product_subcategories?: { id: string, name: string }[]
 }
 
 interface UOM {
@@ -83,6 +84,7 @@ export default function ManageProductsPage() {
 
     // Form Fields
     const [formCategoryId, setFormCategoryId] = useState('')
+    const [formSubcategoryId, setFormSubcategoryId] = useState('')
     const [formSku, setFormSku] = useState('')
     const [formName, setFormName] = useState('')
     const [formMrp, setFormMrp] = useState('')
@@ -132,7 +134,7 @@ export default function ManageProductsPage() {
     }
 
     const fetchDropdowns = async () => {
-        const { data: catData } = await supabase!.from('product_categories').select('id, name').order('name')
+        const { data: catData } = await supabase!.from('product_categories').select('id, name, product_subcategories(id, name)').order('name')
         setCategories(catData || [])
 
         const { data: uomData } = await supabase!.from('uoms').select('id, code, name').order('code')
@@ -186,6 +188,7 @@ export default function ManageProductsPage() {
                 .from('products')
                 .insert({
                     category_id: formCategoryId,
+                    subcategory_id: formSubcategoryId || null,
                     sku: formSku.toUpperCase(),
                     product_name: formName,
                     mrp: parseFloat(formMrp) || 0,
@@ -277,9 +280,10 @@ export default function ManageProductsPage() {
         setCreateError(null)
         setCreateSuccess(null)
         // Defaults
+        setFormCategoryId('')
+        setFormSubcategoryId('')
         setFormSku('')
         setFormName('')
-        setFormMrp('')
         setFormMrp('')
         setFormBasePrice('')
         setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
@@ -617,7 +621,10 @@ export default function ManageProductsPage() {
                                                 </label>
                                                 <select
                                                     value={formCategoryId}
-                                                    onChange={(e) => setFormCategoryId(e.target.value)}
+                                                    onChange={(e) => {
+                                                        setFormCategoryId(e.target.value)
+                                                        setFormSubcategoryId('') // auto-clear subcategory on category change
+                                                    }}
                                                     className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 >
                                                     <option value="">Select Category</option>
@@ -626,6 +633,26 @@ export default function ManageProductsPage() {
                                                     ))}
                                                 </select>
                                             </div>
+
+                                            {/* Subcategory */}
+                                            {formCategoryId && categories.find(c => c.id === formCategoryId)?.product_subcategories && categories.find(c => c.id === formCategoryId)!.product_subcategories!.length > 0 && (
+                                                <div className="md:col-span-2">
+                                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                        Sub-Category (Optional)
+                                                    </label>
+                                                    <select
+                                                        value={formSubcategoryId}
+                                                        onChange={(e) => setFormSubcategoryId(e.target.value)}
+                                                        className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    >
+                                                        <option value="">No Subcategory</option>
+                                                        {categories.find(c => c.id === formCategoryId)?.product_subcategories?.sort((a, b) => a.name.localeCompare(b.name)).map(sub => (
+                                                            <option key={sub.id} value={sub.id}>{sub.name}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
+
                                             <div>
                                                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                                                     SKU <span className="text-red-500">*</span>
