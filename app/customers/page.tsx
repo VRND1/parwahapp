@@ -14,6 +14,7 @@ import { useRouter } from 'next/navigation'
 import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
 
 import { supabase } from '@/lib/supabase'
+import { useCustomers as useCustomersQuery, useInvalidate } from '@/lib/hooks/useSupabaseQuery'
 import { Sidebar } from '../components/dashboard/Sidebar'
 import { Header } from '../components/dashboard/Header'
 import {
@@ -43,6 +44,7 @@ interface Customer {
   address: string | null
   status: string
   customer_level?: string | null
+  parent_id?: string | null
   default_price_list_id?: string | null
   gstin?: string | null
   created_at?: string
@@ -82,8 +84,13 @@ const INDIAN_STATES = [
 
 export default function CustomersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
-  
+
   const router = useRouter()
+
+  // React Query: customers are cached for 10 min, instant on revisit
+  const { data: cachedCustomers, isLoading: customersLoading, error: customersError } = useCustomersQuery()
+  const invalidate = useInvalidate()
+
   const [customers, setCustomers] = useState<Customer[]>([])
   const [priceLists, setPriceLists] = useState<PriceList[]>([])
   const [loading, setLoading] = useState(true)
@@ -111,17 +118,13 @@ export default function CustomersPage() {
     status: 'active' as 'active' | 'inactive',
     email: '',
     password: '',
-    cf_state_id: '',
-    ss_cf_id: '',
-    dbr_super_stockist_id: ''
+    cf_state_id: ''
   })
   const [gstinError, setGstinError] = useState<string | null>(null)
   const [formLoading, setFormLoading] = useState(false)
 
   // Hierarchy lookup data for CF/SS/DBR creation
   const [states, setStates] = useState<{ id: string; name: string }[]>([])
-  const [cfList, setCfList] = useState<{ id: string; name: string }[]>([])
-  const [ssList, setSsList] = useState<{ id: string; name: string }[]>([])
 
   // Delete confirmation
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
@@ -237,7 +240,26 @@ export default function CustomersPage() {
     return { total, active, byLevel }
   }, [customers])
 
-  // Initial load
+  // Sync React Query cache into local state (for compatibility with existing filters/mutations)
+  useEffect(() => {
+    if (cachedCustomers) {
+      setCustomers(cachedCustomers as Customer[])
+      setLoading(false)
+    }
+  }, [cachedCustomers])
+
+  useEffect(() => {
+    if (customersError) {
+      setError((customersError as Error).message)
+      setLoading(false)
+    }
+  }, [customersError])
+
+  useEffect(() => {
+    setLoading(customersLoading)
+  }, [customersLoading])
+
+  // Initial load — auth guards
   useEffect(() => {
     mountedRef.current = true
 
@@ -257,14 +279,10 @@ export default function CustomersPage() {
       return
     }
 
-    if (!authLoading && user && profile && isSuperadmin && !fetchingRef.current) {
-      fetchCustomers()
-    }
-
     return () => {
       mountedRef.current = false
     }
-  }, [user, profile, authLoading, isSuperadmin, router, fetchCustomers])
+  }, [user, profile, authLoading, isSuperadmin, router])
 
   // Load states for CF/SS/DBR when form opens
   useEffect(() => {
@@ -287,9 +305,7 @@ export default function CustomersPage() {
       status: 'active',
       email: '',
       password: '',
-      cf_state_id: '',
-      ss_cf_id: '',
-      dbr_super_stockist_id: ''
+      cf_state_id: ''
     })
     setGstinError(null)
     setShowForm(true)
@@ -307,9 +323,7 @@ export default function CustomersPage() {
       status: customer.status as 'active' | 'inactive',
       email: '',
       password: '',
-      cf_state_id: '',
-      ss_cf_id: '',
-      dbr_super_stockist_id: ''
+      cf_state_id: ''
     })
     setGstinError(null)
     setShowForm(true)
@@ -328,9 +342,7 @@ export default function CustomersPage() {
       status: 'active',
       email: '',
       password: '',
-      cf_state_id: '',
-      ss_cf_id: '',
-      dbr_super_stockist_id: ''
+      cf_state_id: ''
     })
     setGstinError(null)
     setError(null)
@@ -361,7 +373,8 @@ export default function CustomersPage() {
       }
     }
 
-    // Validate state for CF/SS/DBR (Hierarchy requirement)
+
+    // Validate state for CF/SS/DBR (State requirement)
     if (['cf', 'ss', 'dbr'].includes(formData.customer_level) && !editingCustomer) {
       if (!formData.cf_state_id) {
         setError('State is required for this customer level')
@@ -450,7 +463,8 @@ export default function CustomersPage() {
       }
 
       closeForm()
-      await fetchCustomers()
+      // Invalidate React Query cache — triggers background refetch
+      invalidate.customers()
     } catch (err: any) {
       console.error('Error in handleSubmit:', err)
       if (mountedRef.current) {
@@ -548,7 +562,7 @@ export default function CustomersPage() {
       // Success
       setSuccess('Customer deleted successfully')
       setDeleteConfirmId(null)
-      await fetchCustomers() // Refresh list
+      invalidate.customers() // Refresh list via React Query cache
       return
 
 
@@ -563,7 +577,7 @@ export default function CustomersPage() {
 
   // Get level badge color
   const getLevelBadgeClass = (level: string | null | undefined) => {
-    
+
     switch (level) {
       case 'cf':
         return 'bg-purple-100 text-purple-700 border-purple-200'
@@ -874,6 +888,7 @@ export default function CustomersPage() {
                       </div>
                     </div>
                   )}
+
 
                   {/* State selector - for CF/SS/DBR when creating */}
                   {!editingCustomer && ['cf', 'ss', 'dbr'].includes(formData.customer_level) && (

@@ -186,6 +186,9 @@ export default function OrdersPage() {
   const [generatingInvoice, setGeneratingInvoice] = useState<Record<string, boolean>>({}) // order_id -> boolean
   const [invoices, setInvoices] = useState<Record<string, any>>({}) // order_id -> invoice info (including _all for array of all invoices)
 
+  // Accept order state (seller confirms a received order)
+  const [acceptingOrder, setAcceptingOrder] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
   // Expanded orders state for UI
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({})
 
@@ -217,7 +220,7 @@ export default function OrdersPage() {
 
   // Memoize role checks to prevent unnecessary re-renders
   const canModifyOrders = useMemo(() =>
-    profile?.role === 'operations_admin' || profile?.role === 'superadmin',
+    profile?.role === 'operations_admin' || profile?.role === 'superadmin' || profile?.role === 'customer',
     [profile?.role]
   )
 
@@ -226,7 +229,8 @@ export default function OrdersPage() {
     profile?.role === 'operations_admin' ||
     profile?.role === 'finance_admin' ||
     profile?.role === 'mis_admin' ||
-    profile?.role === 'readonly_admin',
+    profile?.role === 'readonly_admin' ||
+    profile?.role === 'customer',
     [profile?.role]
   )
 
@@ -2157,6 +2161,47 @@ export default function OrdersPage() {
     }
   }
 
+  // ─── Accept Received Order (Draft -> Confirmed) ──────────────────────────
+  const handleAcceptOrder = async (orderId: string) => {
+    if (!supabase || !canModifyOrders) {
+      setError('You do not have permission to accept orders')
+      return
+    }
+
+    if (mountedRef.current) {
+      setAcceptingOrder(prev => ({ ...prev, [orderId]: true }))
+      setError(null)
+      setSuccess(null)
+    }
+
+    try {
+      const { error: updateError } = await supabase
+        .from('orders')
+        .update({ status: 'confirmed' })
+        .eq('id', orderId)
+
+      if (updateError) throw updateError
+
+      if (mountedRef.current) {
+        setSuccess('Order accepted successfully! Status changed to Confirmed.')
+      }
+
+      // We will re-fetch or rely on the Realtime/existing data flow. 
+      // If we use React Query in the future, we'd invalidate here. For now:
+      await fetchOrders()
+
+    } catch (err: any) {
+      console.error('Error accepting order:', err)
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to accept order')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setAcceptingOrder(prev => ({ ...prev, [orderId]: false }))
+      }
+    }
+  }
+
   const handleGenerateInvoice = async (orderId: string) => {
     if (!supabase || !canModifyOrders) {
       setError('You do not have permission to generate invoices')
@@ -3349,6 +3394,18 @@ export default function OrdersPage() {
 
                                     {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
                                       <>
+                                        {/* Accept Order */}
+                                        {((order as any).status === 'draft' || (order as any).status === 'pending' || (order as any).status === 'submitted' || (order as any).status === 'new') && (
+                                          <button
+                                            onClick={() => handleAcceptOrder(order.id)}
+                                            disabled={acceptingOrder[order.id]}
+                                            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-medium"
+                                          >
+                                            {acceptingOrder[order.id] ? <div className="w-3 h-3 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin" /> : <CheckCircle size={14} />}
+                                            Accept
+                                          </button>
+                                        )}
+
                                         {/* Generate/Regenerate Invoice */}
                                         <button
                                           onClick={() => handleGenerateInvoice(order.id)}
@@ -3739,14 +3796,6 @@ export default function OrdersPage() {
                                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.status)}`}>
                                         {order.status}
                                       </span>
-                                      {(order as any).dispatch_status === 'dispatched' && (
-                                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${expandedOrders[order.id] ? '' : ''} ${false
-                                          ? 'bg-purple-600 text-white border-purple-600'
-                                          : 'bg-purple-100 text-purple-700 border-purple-200'
-                                          }`}>
-                                          Dispatched
-                                        </span>
-                                      )}
                                     </div>
                                   </td>
                                   <td className="px-3 py-4 text-center">
@@ -3847,6 +3896,19 @@ export default function OrdersPage() {
                                             </div>
                                           </div>
                                           <div className="flex gap-2">
+                                            {/* Accept Order Action */}
+                                            {canModifyOrders && ((order as any).status === 'draft' || (order as any).status === 'pending' || (order as any).status === 'submitted' || (order as any).status === 'new') && (
+                                              <button
+                                                className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-colors disabled:opacity-50"
+                                                onClick={() => handleAcceptOrder(order.id)}
+                                                disabled={acceptingOrder[order.id]}
+                                                title="Accept this order to confirm it"
+                                              >
+                                                {acceptingOrder[order.id] ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <CheckCircle size={16} />}
+                                                Accept Order
+                                              </button>
+                                            )}
+
                                             {/* Dispatch Action */}
                                             {canModifyOrders && (order as any).dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
                                               const invoiceStatus = (order as any).invoice_status

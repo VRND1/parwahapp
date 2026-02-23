@@ -398,3 +398,62 @@ CREATE OR REPLACE VIEW public.v_order_invoices AS
    FROM (public.invoices i
      LEFT JOIN public.orders o ON ((i.order_id = o.id)))
   ORDER BY i.created_at DESC;
+
+
+-- 10. Remove auto-seller trigger — seller_id is now explicitly chosen at order time
+-- The customer picks who to place the order with (which parent/seller) when creating the order.
+-- parent_id on customers table is kept as optional/informational but NOT used for order routing.
+DROP TRIGGER IF EXISTS trigger_set_order_seller_id ON public.orders;
+DROP FUNCTION IF EXISTS public.set_order_seller_id();
+
+
+-- 11. Row Level Security Update for App Order Ecosystem
+-- Enable customers to view orders where they are the buyer or the seller
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Customers can read their own or received orders" ON public.orders;
+CREATE POLICY "Customers can read their own or received orders" ON public.orders
+FOR SELECT USING (
+    EXISTS (
+        SELECT 1 FROM public.profiles
+        WHERE profiles.id = auth.uid() AND profiles.role = 'customer'
+        AND (orders.customer_id = profiles.customer_id OR orders.seller_id = profiles.customer_id)
+    )
+);
+
+-- Enable customers to place new draft orders natively
+DROP POLICY IF EXISTS "Customers can create orders natively" ON public.orders;
+CREATE POLICY "Customers can create orders natively" ON public.orders
+FOR INSERT WITH CHECK (
+    EXISTS (
+        SELECT 1 FROM public.profiles
+        WHERE profiles.id = auth.uid() AND profiles.role = 'customer'
+        AND orders.customer_id = profiles.customer_id
+    )
+);
+
+-- Enable customers to view their order items
+ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Customers can read their order items" ON public.order_items;
+CREATE POLICY "Customers can read their order items" ON public.order_items
+FOR SELECT USING (
+    EXISTS (
+        SELECT 1 FROM public.orders o
+        JOIN public.profiles p ON p.id = auth.uid()
+        WHERE o.id = order_items.order_id 
+        AND p.role = 'customer'
+        AND (o.customer_id = p.customer_id OR o.seller_id = p.customer_id)
+    )
+);
+
+-- Enable customers to securely insert their order items
+DROP POLICY IF EXISTS "Customers can insert their order items" ON public.order_items;
+CREATE POLICY "Customers can insert their order items" ON public.order_items
+FOR INSERT WITH CHECK (
+    EXISTS (
+        SELECT 1 FROM public.orders o
+        JOIN public.profiles p ON p.id = auth.uid()
+        WHERE o.id = order_items.order_id 
+        AND p.role = 'customer'
+        AND o.customer_id = p.customer_id
+    )
+);

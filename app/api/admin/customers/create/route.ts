@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
 
     try {
         const body = await req.json()
-        const { customer_level, name, phone, address, gstin, email, password, cf_state_id } = body
+        const { customer_level, name, phone, address, gstin, email, password, cf_state_id, parent_id } = body
 
         const isHierarchyLevel = ['cf', 'ss', 'dbr'].includes(customer_level)
 
@@ -178,37 +178,20 @@ export async function POST(req: NextRequest) {
             console.log('[create customer] CF record created')
 
         } else if (customer_level === 'ss') {
-            // SS: needs a cf_id. Find or create a CF in the same state.
-            let cfId: string
+            // SS: needs a cf_id. Find the CF record for the provided parent_id (customer_id).
+            let cfId: string | undefined
 
-            const { data: existingCf } = await supabaseAdmin
-                .from('cfs')
-                .select('id')
-                .eq('state_id', resolvedStateId)
-                .eq('status', 'active')
-                .limit(1)
-                .single()
-
-            if (existingCf) {
-                cfId = existingCf.id
-                console.log('[create customer] Using existing CF in state:', cfId)
-            } else {
-                // Auto-create a placeholder CF for this state
-                const { data: newCf, error: cfCreateErr } = await supabaseAdmin
+            if (parent_id) {
+                const { data: existingCf } = await supabaseAdmin
                     .from('cfs')
-                    .insert({
-                        name: `Auto-CF (${cf_state_id})`,
-                        state_id: resolvedStateId,
-                        status: 'active'
-                    })
                     .select('id')
+                    .eq('customer_id', parent_id)
+                    .limit(1)
                     .single()
 
-                if (cfCreateErr || !newCf) {
-                    throw new Error(`Failed to create CF for SS: ${cfCreateErr?.message}`)
+                if (existingCf) {
+                    cfId = existingCf.id
                 }
-                cfId = newCf.id
-                console.log('[create customer] Auto-created CF for state:', cfId)
             }
 
             // Insert into super_stockists
@@ -216,7 +199,7 @@ export async function POST(req: NextRequest) {
                 .from('super_stockists')
                 .insert({
                     name,
-                    cf_id: cfId,
+                    cf_id: cfId || null,
                     customer_id: customerId,
                     status: 'active'
                 })
@@ -228,64 +211,20 @@ export async function POST(req: NextRequest) {
             console.log('[create customer] Super Stockist record created')
 
         } else if (customer_level === 'dbr') {
-            // DBR: needs a super_stockist_id. Find or create CF + SS in the same state.
-            let cfId: string
-            let ssId: string
+            // DBR: needs a super_stockist_id. Find the SS record for the provided parent_id (customer_id).
+            let ssId: string | undefined
 
-            // Find or create CF in this state
-            const { data: existingCf } = await supabaseAdmin
-                .from('cfs')
-                .select('id')
-                .eq('state_id', resolvedStateId)
-                .eq('status', 'active')
-                .limit(1)
-                .single()
-
-            if (existingCf) {
-                cfId = existingCf.id
-            } else {
-                const { data: newCf, error: cfCreateErr } = await supabaseAdmin
-                    .from('cfs')
-                    .insert({
-                        name: `Auto-CF (${cf_state_id})`,
-                        state_id: resolvedStateId,
-                        status: 'active'
-                    })
-                    .select('id')
-                    .single()
-
-                if (cfCreateErr || !newCf) {
-                    throw new Error(`Failed to create CF for DBR: ${cfCreateErr?.message}`)
-                }
-                cfId = newCf.id
-            }
-
-            // Find or create SS under that CF
-            const { data: existingSs } = await supabaseAdmin
-                .from('super_stockists')
-                .select('id')
-                .eq('cf_id', cfId)
-                .eq('status', 'active')
-                .limit(1)
-                .single()
-
-            if (existingSs) {
-                ssId = existingSs.id
-            } else {
-                const { data: newSs, error: ssCreateErr } = await supabaseAdmin
+            if (parent_id) {
+                const { data: existingSs } = await supabaseAdmin
                     .from('super_stockists')
-                    .insert({
-                        name: `Auto-SS (${cf_state_id})`,
-                        cf_id: cfId,
-                        status: 'active'
-                    })
                     .select('id')
+                    .eq('customer_id', parent_id)
+                    .limit(1)
                     .single()
 
-                if (ssCreateErr || !newSs) {
-                    throw new Error(`Failed to create SS for DBR: ${ssCreateErr?.message}`)
+                if (existingSs) {
+                    ssId = existingSs.id
                 }
-                ssId = newSs.id
             }
 
             // Insert into distributors
@@ -293,7 +232,7 @@ export async function POST(req: NextRequest) {
                 .from('distributors')
                 .insert({
                     name,
-                    super_stockist_id: ssId,
+                    super_stockist_id: ssId || null,
                     customer_id: customerId,
                     status: 'active'
                 })

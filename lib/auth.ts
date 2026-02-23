@@ -9,7 +9,7 @@ export interface Profile {
   id: string
   email?: string  // Optional since it might come from auth.users
   name?: string
-  role: 'superadmin' | 'finance_admin' | 'operations_admin' | 'mis_admin' | 'readonly_admin'
+  role: 'superadmin' | 'finance_admin' | 'operations_admin' | 'mis_admin' | 'readonly_admin' | 'customer'
   status: 'active' | 'inactive'
   must_set_password?: boolean
   created_at?: string
