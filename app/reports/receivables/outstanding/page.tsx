@@ -103,13 +103,13 @@ export default function OutstandingInvoicesPage() {
     // Ageing badge
     const getAgeingBadge = (days: number) => {
         if (days <= 30) {
-            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">0-30 days</span>
+            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-700">0-30 days</span>
         } else if (days <= 60) {
-            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400">31-60 days</span>
+            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-700">31-60 days</span>
         } else if (days <= 90) {
-            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">61-90 days</span>
+            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-700">61-90 days</span>
         } else {
-            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400">90+ days</span>
+            return <span className="px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-700">90+ days</span>
         }
     }
 
@@ -240,7 +240,7 @@ export default function OutstandingInvoicesPage() {
             header: 'Invoice No',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium font-mono">
+                <span className="text-gray-900 font-medium font-mono">
                     {row.invoice_number}
                 </span>
             )
@@ -250,7 +250,7 @@ export default function OutstandingInvoicesPage() {
             header: 'Date',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatDate(row.invoice_date)}
                 </span>
             )
@@ -260,7 +260,7 @@ export default function OutstandingInvoicesPage() {
             header: 'Customer',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300">
+                <span className="text-gray-700">
                     {row.customer_name}
                 </span>
             )
@@ -270,7 +270,7 @@ export default function OutstandingInvoicesPage() {
             header: 'Total',
             align: 'right',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatCurrency(row.grand_total)}
                 </span>
             )
@@ -280,7 +280,7 @@ export default function OutstandingInvoicesPage() {
             header: 'Paid',
             align: 'right',
             render: (row) => (
-                <span className="text-green-600 dark:text-green-400">
+                <span className="text-green-600">
                     {formatCurrency(row.paid_amount)}
                 </span>
             )
@@ -291,7 +291,7 @@ export default function OutstandingInvoicesPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="font-bold text-red-600 dark:text-red-400">
+                <span className="font-bold text-red-600">
                     {formatCurrency(row.balance_due)}
                 </span>
             )
@@ -328,14 +328,14 @@ export default function OutstandingInvoicesPage() {
         >
             {/* Permission Error */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
+                            <p className="text-red-800 font-semibold">
                                 Backend Permission Issue
                             </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                             <p className="text-red-500 text-xs mt-2">
                                 Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_outstanding_invoices TO authenticated;</code>
                             </p>
@@ -346,12 +346,12 @@ export default function OutstandingInvoicesPage() {
 
             {/* Generic Error */}
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -363,7 +363,7 @@ export default function OutstandingInvoicesPage() {
                     label="Outstanding Invoices"
                     value={kpis.total_invoices}
                     icon={<AlertCircle size={24} />}
-                    iconBgColor="bg-red-100 dark:bg-red-900/30"
+                    iconBgColor="bg-red-100 "
                     iconColor="text-red-600"
                     loading={loading}
                 />
@@ -371,7 +371,7 @@ export default function OutstandingInvoicesPage() {
                     label="Total Outstanding"
                     value={formatCurrency(kpis.total_outstanding)}
                     icon={<DollarSign size={24} />}
-                    iconBgColor="bg-orange-100 dark:bg-orange-900/30"
+                    iconBgColor="bg-orange-100 "
                     iconColor="text-orange-600"
                     loading={loading}
                 />
@@ -379,7 +379,7 @@ export default function OutstandingInvoicesPage() {
                     label="Customers"
                     value={kpis.unique_customers}
                     icon={<Users size={24} />}
-                    iconBgColor="bg-blue-100 dark:bg-blue-900/30"
+                    iconBgColor="bg-blue-100 "
                     iconColor="text-blue-600"
                     subtitle="With outstanding"
                     loading={loading}
@@ -388,7 +388,7 @@ export default function OutstandingInvoicesPage() {
                     label="Over 90 Days"
                     value={formatCurrency(kpis.over_90_days)}
                     icon={<Clock size={24} />}
-                    iconBgColor="bg-purple-100 dark:bg-purple-900/30"
+                    iconBgColor="bg-purple-100 "
                     iconColor="text-purple-600"
                     subtitle="Critical ageing"
                     loading={loading}
@@ -396,7 +396,7 @@ export default function OutstandingInvoicesPage() {
             </KPIGrid>
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex-1 min-w-[200px] max-w-md">
                         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -405,7 +405,7 @@ export default function OutstandingInvoicesPage() {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search customer, invoice..."
-                            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <button
@@ -429,7 +429,7 @@ export default function OutstandingInvoicesPage() {
 
             {/* Table */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Outstanding Invoices ({data.length})
                 </h2>
             </div>

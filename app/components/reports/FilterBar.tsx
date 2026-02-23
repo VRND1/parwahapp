@@ -116,7 +116,7 @@ export function FilterBar({
     }
 
     return (
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden mb-6">
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden mb-6">
             {/* Main filter row - always visible */}
             <div className="p-4">
                 <div className="flex flex-col lg:flex-row gap-4">
@@ -129,7 +129,7 @@ export function FilterBar({
                                 placeholder={searchPlaceholder}
                                 value={filters.search || ''}
                                 onChange={(e) => updateFilter('search', e.target.value)}
-                                className="w-full h-11 pl-10 pr-4 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none transition-colors"
+                                className="w-full h-11 pl-10 pr-4 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 placeholder-gray-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none transition-colors"
                             />
                         </div>
                     )}
@@ -142,14 +142,14 @@ export function FilterBar({
                                 type="date"
                                 value={filters.dateFrom || ''}
                                 onChange={(e) => updateFilter('dateFrom', e.target.value)}
-                                className="h-11 px-3 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                className="h-11 px-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                             />
                             <span className="text-gray-400 text-sm">to</span>
                             <input
                                 type="date"
                                 value={filters.dateTo || ''}
                                 onChange={(e) => updateFilter('dateTo', e.target.value)}
-                                className="h-11 px-3 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                className="h-11 px-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                             />
                         </div>
                     )}
@@ -160,8 +160,8 @@ export function FilterBar({
                         <button
                             onClick={() => setIsExpanded(!isExpanded)}
                             className={`inline-flex items-center gap-2 px-4 py-2.5 border rounded-lg font-medium text-sm transition-colors ${isExpanded || hasActiveFilters
-                                    ? 'bg-primary-50 dark:bg-primary-900/30 border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300'
-                                    : 'bg-white dark:bg-slate-700 border-gray-300 dark:border-slate-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-600'
+                                    ? 'bg-primary-50  border-primary-300  text-primary-700 '
+                                    : 'bg-white  border-gray-300  text-gray-700  hover:bg-gray-50 :bg-slate-600'
                                 }`}
                         >
                             <Filter size={18} />
@@ -178,7 +178,7 @@ export function FilterBar({
                         {hasActiveFilters && (
                             <button
                                 onClick={clearFilters}
-                                className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg font-medium text-sm text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
+                                className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-50 border border-red-200 rounded-lg font-medium text-sm text-red-700 hover:bg-red-100 :bg-red-900/30 transition-colors"
                             >
                                 <X size={16} />
                                 Clear
@@ -190,7 +190,7 @@ export function FilterBar({
                             <button
                                 onClick={onRefresh}
                                 disabled={loading}
-                                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg font-medium text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors disabled:opacity-50"
+                                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-700 hover:bg-gray-50 :bg-slate-600 transition-colors disabled:opacity-50"
                             >
                                 <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
                                 Refresh
@@ -213,17 +213,17 @@ export function FilterBar({
 
             {/* Expanded filters row */}
             {isExpanded && (
-                <div className="px-4 pb-4 pt-0 border-t border-gray-100 dark:border-slate-700">
+                <div className="px-4 pb-4 pt-0 border-t border-gray-100">
                     <div className="flex flex-wrap gap-4 pt-4">
                         {/* Customer Filter */}
                         {showCustomerFilter && (
                             <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Customer:</label>
+                                <label className="text-sm font-medium text-gray-600">Customer:</label>
                                 <select
                                     value={filters.customerId || ''}
                                     onChange={(e) => updateFilter('customerId', e.target.value)}
                                     disabled={loadingCustomers}
-                                    className="h-10 px-3 min-w-[180px] bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                    className="h-10 px-3 min-w-[180px] bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                                 >
                                     <option value="">All Customers</option>
                                     {customers.map(customer => (
@@ -238,11 +238,11 @@ export function FilterBar({
                         {/* Invoice Status Filter */}
                         {showInvoiceStatus && (
                             <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Invoice Status:</label>
+                                <label className="text-sm font-medium text-gray-600">Invoice Status:</label>
                                 <select
                                     value={filters.invoiceStatus || ''}
                                     onChange={(e) => updateFilter('invoiceStatus', e.target.value)}
-                                    className="h-10 px-3 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                    className="h-10 px-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                                 >
                                     <option value="">All</option>
                                     <option value="pending">Pending</option>
@@ -255,11 +255,11 @@ export function FilterBar({
                         {/* Payment Status Filter */}
                         {showPaymentStatus && (
                             <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Payment Status:</label>
+                                <label className="text-sm font-medium text-gray-600">Payment Status:</label>
                                 <select
                                     value={filters.paymentStatus || ''}
                                     onChange={(e) => updateFilter('paymentStatus', e.target.value)}
-                                    className="h-10 px-3 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                    className="h-10 px-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                                 >
                                     <option value="">All</option>
                                     <option value="unpaid">Unpaid</option>
@@ -272,11 +272,11 @@ export function FilterBar({
                         {/* Dispatch Status Filter */}
                         {showDispatchStatus && (
                             <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Dispatch Status:</label>
+                                <label className="text-sm font-medium text-gray-600">Dispatch Status:</label>
                                 <select
                                     value={filters.dispatchStatus || ''}
                                     onChange={(e) => updateFilter('dispatchStatus', e.target.value)}
-                                    className="h-10 px-3 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                    className="h-10 px-3 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                                 >
                                     <option value="">All</option>
                                     <option value="pending">Pending</option>
@@ -289,11 +289,11 @@ export function FilterBar({
                         {/* Category Filter */}
                         {showCategoryFilter && categories.length > 0 && (
                             <div className="flex items-center gap-2">
-                                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Category:</label>
+                                <label className="text-sm font-medium text-gray-600">Category:</label>
                                 <select
                                     value={filters.category || ''}
                                     onChange={(e) => updateFilter('category', e.target.value)}
-                                    className="h-10 px-3 min-w-[150px] bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
+                                    className="h-10 px-3 min-w-[150px] bg-white border border-gray-300 rounded-lg text-sm text-gray-900 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none cursor-pointer"
                                 >
                                     <option value="">All Categories</option>
                                     {categories.map(cat => (

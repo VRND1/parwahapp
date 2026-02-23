@@ -156,8 +156,8 @@ function NavItemComponent({
                 <button
                     onClick={() => setIsOpen(!isOpen)}
                     className={`w-full flex items-center justify-between pr-3 ${paddingLeft} py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                        ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400'
-                        : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
+                        ? 'bg-primary-50  text-primary-700 '
+                        : 'text-gray-600  hover:bg-gray-50 :bg-slate-800 hover:text-gray-900 :text-white'
                         }`}
                 >
                     <div className="flex items-center gap-3">
@@ -196,8 +196,8 @@ function NavItemComponent({
             href={item.href}
             onClick={onNavigate}
             className={`flex items-center gap-3 ${paddingLeft} pr-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 border-l-3 border-primary-600'
-                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white'
+                ? 'bg-primary-50  text-primary-700  border-l-3 border-primary-600'
+                : 'text-gray-600  hover:bg-gray-50 :bg-slate-800 hover:text-gray-900 :text-white'
                 }`}
         >
             <Icon size={depth > 0 ? 16 : 18} className={isActive ? 'text-primary-600' : ''} />
@@ -349,21 +349,21 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
     const sidebarContent = (
         <>
             {/* Logo / Brand */}
-            <div className="p-5 border-b border-gray-200 dark:border-slate-700 flex items-center justify-between">
+            <div className="p-5 border-b border-gray-200 flex items-center justify-between">
                 <Link href="/dashboard" className="flex items-center gap-3" onClick={onClose}>
                     <div className="w-10 h-10 bg-gradient-to-br from-primary-600 to-primary-700 rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-lg shadow-primary-600/25">
                         P
                     </div>
                     <div>
-                        <h1 className="text-lg font-bold text-gray-900 dark:text-white">ParWahFin</h1>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">Enterprise v1.0</p>
+                        <h1 className="text-lg font-bold text-gray-900">ParWahFin</h1>
+                        <p className="text-xs text-gray-500">Enterprise v1.0</p>
                     </div>
                 </Link>
                 {/* Close button - only visible on mobile */}
                 {onClose && (
                     <button
                         onClick={onClose}
-                        className="lg:hidden p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                        className="lg:hidden p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-800 rounded-lg transition-colors"
                         aria-label="Close sidebar"
                     >
                         <X size={20} />
@@ -372,10 +372,10 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
             </div>
 
             {/* Navigation */}
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-slate-600">
+            <nav className="flex-1 p-3 space-y-1 overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300">
                 {/* Section: Main */}
                 <div className="mb-6">
-                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 uppercase tracking-wider">
                         Main
                     </p>
                     {navItems.slice(0, 4).map((item) => (
@@ -391,7 +391,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
 
                 {/* Section: Management */}
                 <div className="mb-6">
-                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 uppercase tracking-wider">
                         Management
                     </p>
                     {navItems.slice(4, 6).map((item) => (
@@ -407,7 +407,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
 
                 {/* Section: Catalog */}
                 <div className="mb-6">
-                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 uppercase tracking-wider">
                         Catalog
                     </p>
                     {navItems.slice(6, 7).map((item) => (
@@ -423,7 +423,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
 
                 {/* Section: System */}
                 <div>
-                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+                    <p className="px-4 py-2 text-xs font-semibold text-gray-400 uppercase tracking-wider">
                         System
                     </p>
                     {navItems.slice(7).map((item) => (
@@ -439,18 +439,18 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
             </nav>
 
             {/* User Info Footer */}
-            <div className="p-4 border-t border-gray-200 dark:border-slate-700">
-                <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-slate-800">
+            <div className="p-4 border-t border-gray-200">
+                <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-gray-50">
                     <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary-500 to-primary-700 flex items-center justify-center text-white font-semibold text-sm shadow-md">
                         {userRole?.charAt(0).toUpperCase() || 'U'}
                     </div>
                     <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-900 dark:text-white truncate capitalize">
+                        <p className="text-sm font-medium text-gray-900 truncate capitalize">
                             {userRole?.replace(/_/g, ' ') || 'User'}
                         </p>
                         <div className="flex items-center gap-1.5">
                             <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Online</span>
+                            <span className="text-xs text-gray-500">Online</span>
                         </div>
                     </div>
                 </div>
@@ -462,7 +462,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
         <>
             {/* Desktop sidebar - always visible on lg+ screens */}
             <aside
-                className="bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-700 hidden md:flex flex-col h-screen fixed left-0 top-0 z-40"
+                className="bg-white border-r border-gray-200 hidden md:flex flex-col h-screen fixed left-0 top-0 z-40"
                 style={{ width: `${sidebarWidth}px` }}
             >
                 {sidebarContent}
@@ -480,7 +480,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
                     <div className={`absolute right-0 top-1/2 -translate-y-1/2 w-[3px] h-8 rounded-full transition-all duration-200
                         ${isDragging
                             ? 'bg-primary-500 opacity-100 h-full'
-                            : 'bg-gray-300 dark:bg-slate-600 opacity-0 group-hover:opacity-100'
+                            : 'bg-gray-300  opacity-0 group-hover:opacity-100'
                         }`}
                     />
                 </div>
@@ -498,7 +498,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
                 />
                 {/* Sidebar drawer */}
                 <aside
-                    className={`absolute left-0 top-0 h-full w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-700 flex flex-col shadow-2xl transition-transform duration-300 ease-in-out ${isOpen ? 'translate-x-0' : '-translate-x-full'
+                    className={`absolute left-0 top-0 h-full w-72 max-w-[85vw] bg-white  border-r border-gray-200  flex flex-col shadow-2xl transition-transform duration-300 ease-in-out ${isOpen ? 'translate-x-0' : '-translate-x-full'
                         }`}
                 >
                     {sidebarContent}

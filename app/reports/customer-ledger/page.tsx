@@ -104,13 +104,13 @@ const getFinancialYearDates = () => {
 
 const getVoucherTypeBadge = (type: string) => {
     const badges: Record<string, { bg: string, text: string, label: string }> = {
-        'invoice': { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-700 dark:text-red-400', label: 'Sales Invoice' },
-        'payment': { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-700 dark:text-green-400', label: 'Receipt' },
-        'credit_note': { bg: 'bg-blue-100 dark:bg-blue-900/30', text: 'text-blue-700 dark:text-blue-400', label: 'Credit Note' },
-        'debit_note': { bg: 'bg-orange-100 dark:bg-orange-900/30', text: 'text-orange-700 dark:text-orange-400', label: 'Debit Note' },
-        'journal': { bg: 'bg-purple-100 dark:bg-purple-900/30', text: 'text-purple-700 dark:text-purple-400', label: 'Journal' }
+        'invoice': { bg: 'bg-red-100 ', text: 'text-red-700 ', label: 'Sales Invoice' },
+        'payment': { bg: 'bg-green-100 ', text: 'text-green-700 ', label: 'Receipt' },
+        'credit_note': { bg: 'bg-blue-100 ', text: 'text-blue-700 ', label: 'Credit Note' },
+        'debit_note': { bg: 'bg-orange-100 ', text: 'text-orange-700 ', label: 'Debit Note' },
+        'journal': { bg: 'bg-purple-100 ', text: 'text-purple-700 ', label: 'Journal' }
     }
-    return badges[type] || { bg: 'bg-gray-100 dark:bg-gray-800', text: 'text-gray-700 dark:text-gray-400', label: type }
+    return badges[type] || { bg: 'bg-gray-100 ', text: 'text-gray-700 ', label: type }
 }
 
 // ============================================================================
@@ -169,24 +169,24 @@ function FiltersBar({
     const selectedCustomer = customers.find(c => c.id === selectedCustomerId)
 
     return (
-        <div className="sticky top-0 z-20 bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-700 shadow-sm">
+        <div className="sticky top-0 z-20 bg-white border-b border-gray-200 shadow-sm">
             <div className="px-6 py-4">
                 {/* Row 1: Main filters */}
                 <div className="flex flex-wrap items-center gap-4 mb-4">
                     {/* Customer Selector */}
                     <div className="relative min-w-[250px]">
-                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Customer</label>
+                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Customer</label>
                         <button
                             onClick={() => setShowCustomerDropdown(!showCustomerDropdown)}
-                            className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg text-left flex items-center justify-between text-sm text-gray-900 dark:text-white hover:border-primary-400 transition-colors"
+                            className="w-full h-10 px-3 bg-white border border-gray-200 rounded-lg text-left flex items-center justify-between text-sm text-gray-900 hover:border-primary-400 transition-colors"
                         >
                             <span className="truncate">{selectedCustomer?.name || 'Select Customer...'}</span>
                             <ChevronDown size={16} className="text-gray-400 shrink-0" />
                         </button>
 
                         {showCustomerDropdown && (
-                            <div className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg shadow-xl z-30 max-h-64 overflow-hidden">
-                                <div className="p-2 border-b border-gray-100 dark:border-slate-700">
+                            <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-xl z-30 max-h-64 overflow-hidden">
+                                <div className="p-2 border-b border-gray-100">
                                     <div className="relative">
                                         <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
                                         <input
@@ -194,7 +194,7 @@ function FiltersBar({
                                             placeholder="Search customer..."
                                             value={customerSearch}
                                             onChange={(e) => setCustomerSearch(e.target.value)}
-                                            className="w-full h-8 pl-8 pr-3 text-sm bg-gray-50 dark:bg-slate-700 border-0 rounded-md focus:ring-2 focus:ring-primary-500 outline-none"
+                                            className="w-full h-8 pl-8 pr-3 text-sm bg-gray-50 border-0 rounded-md focus:ring-2 focus:ring-primary-500 outline-none"
                                             autoFocus
                                         />
                                     </div>
@@ -208,7 +208,7 @@ function FiltersBar({
                                                 setShowCustomerDropdown(false)
                                                 setCustomerSearch('')
                                             }}
-                                            className={`w-full px-3 py-2 text-left text-sm hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors ${customer.id === selectedCustomerId ? 'bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400' : 'text-gray-700 dark:text-gray-300'
+                                            className={`w-full px-3 py-2 text-left text-sm hover:bg-primary-50 :bg-primary-900/20 transition-colors ${customer.id === selectedCustomerId ? 'bg-primary-50  text-primary-700 ' : 'text-gray-700 '
                                                 }`}
                                         >
                                             {customer.name}
@@ -224,8 +224,8 @@ function FiltersBar({
 
                     {/* Date Range Presets */}
                     <div>
-                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Period</label>
-                        <div className="flex items-center bg-gray-100 dark:bg-slate-800 rounded-lg p-0.5">
+                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Period</label>
+                        <div className="flex items-center bg-gray-100 rounded-lg p-0.5">
                             {[
                                 { value: 'today', label: 'Today' },
                                 { value: 'this_month', label: 'This Month' },
@@ -236,8 +236,8 @@ function FiltersBar({
                                     key={preset.value}
                                     onClick={() => onDatePresetChange(preset.value as DatePreset)}
                                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${datePreset === preset.value
-                                        ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                                        ? 'bg-white  text-primary-700  shadow-sm'
+                                        : 'text-gray-600  hover:text-gray-900 :text-white'
                                         }`}
                                 >
                                     {preset.label}
@@ -250,21 +250,21 @@ function FiltersBar({
                     {datePreset === 'custom' && (
                         <div className="flex items-center gap-2">
                             <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">From</label>
+                                <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">From</label>
                                 <input
                                     type="date"
                                     value={customDateFrom}
                                     onChange={(e) => onCustomDateChange(e.target.value, customDateTo)}
-                                    className="h-10 px-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white"
+                                    className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm text-gray-900"
                                 />
                             </div>
                             <div>
-                                <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">To</label>
+                                <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">To</label>
                                 <input
                                     type="date"
                                     value={customDateTo}
                                     onChange={(e) => onCustomDateChange(customDateFrom, e.target.value)}
-                                    className="h-10 px-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white"
+                                    className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm text-gray-900"
                                 />
                             </div>
                         </div>
@@ -272,11 +272,11 @@ function FiltersBar({
 
                     {/* Voucher Type Filter */}
                     <div>
-                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Type</label>
+                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Type</label>
                         <select
                             value={voucherTypeFilter}
                             onChange={(e) => onVoucherTypeChange(e.target.value as VoucherType)}
-                            className="h-10 px-3 pr-8 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white cursor-pointer"
+                            className="h-10 px-3 pr-8 bg-white border border-gray-200 rounded-lg text-sm text-gray-900 cursor-pointer"
                         >
                             <option value="all">All Vouchers</option>
                             <option value="invoice">Sales Invoice</option>
@@ -289,7 +289,7 @@ function FiltersBar({
 
                     {/* Search */}
                     <div className="flex-1 min-w-[200px]">
-                        <label className="block text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Search</label>
+                        <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Search</label>
                         <div className="relative">
                             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                             <input
@@ -297,7 +297,7 @@ function FiltersBar({
                                 placeholder="Voucher no, reference, narration..."
                                 value={searchQuery}
                                 onChange={(e) => onSearchChange(e.target.value)}
-                                className="w-full h-10 pl-9 pr-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg text-sm text-gray-900 dark:text-white placeholder:text-gray-400"
+                                className="w-full h-10 pl-9 pr-3 bg-white border border-gray-200 rounded-lg text-sm text-gray-900 placeholder:text-gray-400"
                             />
                         </div>
                     </div>
@@ -317,23 +317,23 @@ function FiltersBar({
                         <div className="relative">
                             <button
                                 onClick={() => setShowExportMenu(!showExportMenu)}
-                                className="h-10 px-4 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-2"
+                                className="h-10 px-4 bg-white border border-gray-200 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50 :bg-slate-700 transition-colors flex items-center gap-2"
                             >
                                 <Download size={16} />
                                 Export
                                 <ChevronDown size={14} />
                             </button>
                             {showExportMenu && (
-                                <div className="absolute top-full right-0 mt-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 rounded-lg shadow-xl z-30 w-44 py-1">
+                                <div className="absolute top-full right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-xl z-30 w-44 py-1">
                                     <button
                                         onClick={() => { onExport('pdf'); setShowExportMenu(false) }}
-                                        className="w-full px-3 py-2 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-2"
+                                        className="w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 :bg-slate-700 flex items-center gap-2"
                                     >
                                         <FileText size={16} /> PDF Statement
                                     </button>
                                     <button
                                         onClick={() => { onExport('excel'); setShowExportMenu(false) }}
-                                        className="w-full px-3 py-2 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-2"
+                                        className="w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50 :bg-slate-700 flex items-center gap-2"
                                     >
                                         <FileSpreadsheet size={16} /> Excel/CSV
                                     </button>
@@ -343,7 +343,7 @@ function FiltersBar({
 
                         <button
                             onClick={onPrint}
-                            className="h-10 px-4 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-2"
+                            className="h-10 px-4 bg-white border border-gray-200 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50 :bg-slate-700 transition-colors flex items-center gap-2"
                         >
                             <Printer size={16} />
                             Print
@@ -353,10 +353,10 @@ function FiltersBar({
 
                 {/* Row 2: Period display */}
                 <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+                    <div className="flex items-center gap-2 text-sm text-gray-500">
                         <Calendar size={14} />
                         <span>Period:</span>
-                        <span className="font-semibold text-gray-900 dark:text-white">{periodLabel}</span>
+                        <span className="font-semibold text-gray-900">{periodLabel}</span>
                     </div>
                 </div>
             </div>
@@ -424,18 +424,18 @@ function SummaryCards({
                 return (
                     <div
                         key={idx}
-                        className={`relative overflow-hidden bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-5 ${card.highlight ? 'ring-2 ring-primary-500/20' : ''
+                        className={`relative overflow-hidden bg-white  rounded-xl border border-gray-200  p-5 ${card.highlight ? 'ring-2 ring-primary-500/20' : ''
                             }`}
                     >
                         {loading ? (
                             <div className="animate-pulse space-y-3">
-                                <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded w-24"></div>
-                                <div className="h-8 bg-gray-200 dark:bg-slate-700 rounded w-32"></div>
+                                <div className="h-4 bg-gray-200 rounded w-24"></div>
+                                <div className="h-8 bg-gray-200 rounded w-32"></div>
                             </div>
                         ) : (
                             <>
                                 <div className="flex items-center justify-between mb-3">
-                                    <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                    <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
                                         {card.label}
                                     </span>
                                     <div className={`p-2 rounded-lg bg-gradient-to-br ${card.gradient} shadow-lg`}>
@@ -443,16 +443,16 @@ function SummaryCards({
                                     </div>
                                 </div>
                                 <div className="flex items-baseline gap-2">
-                                    <span className={`text-2xl font-bold ${card.isDebit ? 'text-red-600 dark:text-red-400' :
-                                        card.isCredit ? 'text-green-600 dark:text-green-400' :
-                                            isPositive ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
+                                    <span className={`text-2xl font-bold ${card.isDebit ? 'text-red-600 ' :
+                                        card.isCredit ? 'text-green-600 ' :
+                                            isPositive ? 'text-red-600 ' : 'text-green-600 '
                                         }`}>
                                         {formatCurrencyINR(card.value)}
                                     </span>
                                     {balanceType && (
                                         <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${balanceType === 'Dr'
-                                            ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
-                                            : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+                                            ? 'bg-red-100  text-red-700 '
+                                            : 'bg-green-100  text-green-700 '
                                             }`}>
                                             {balanceType}
                                         </span>
@@ -499,11 +499,11 @@ function LedgerTable({
 
     if (loading) {
         return (
-            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
                 <div className="p-8">
                     <div className="flex flex-col items-center justify-center">
                         <div className="w-10 h-10 border-4 border-primary-200 border-t-primary-600 rounded-full animate-spin mb-4"></div>
-                        <p className="text-gray-500 dark:text-gray-400">Loading transactions...</p>
+                        <p className="text-gray-500">Loading transactions...</p>
                     </div>
                 </div>
             </div>
@@ -512,40 +512,40 @@ function LedgerTable({
 
     if (data.length === 0) {
         return (
-            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center">
-                <div className="w-16 h-16 mx-auto mb-4 bg-gray-100 dark:bg-slate-700 rounded-2xl flex items-center justify-center">
+            <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
+                <div className="w-16 h-16 mx-auto mb-4 bg-gray-100 rounded-2xl flex items-center justify-center">
                     <BookOpen size={32} className="text-gray-400" />
                 </div>
-                <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-1">No transactions found</h3>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Try adjusting your filters or date range</p>
+                <h3 className="text-lg font-semibold text-gray-700 mb-1">No transactions found</h3>
+                <p className="text-sm text-gray-500">Try adjusting your filters or date range</p>
             </div>
         )
     }
 
     return (
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden shadow-sm">
+        <div className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                    <thead className="bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-700 dark:to-slate-700 sticky top-0 z-10">
-                        <tr className="border-b border-gray-200 dark:border-slate-600">
-                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Date</th>
-                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider min-w-[250px]`}>Particulars</th>
-                            <th className={`px-4 ${paddingY} text-center text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Vch Type</th>
-                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Vch No.</th>
-                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Ref No.</th>
-                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Debit (₹)</th>
-                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider`}>Credit (₹)</th>
-                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider min-w-[140px]`}>Balance</th>
+                    <thead className="bg-gradient-to-r from-slate-50 to-gray-50 sticky top-0 z-10">
+                        <tr className="border-b border-gray-200">
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 uppercase tracking-wider`}>Date</th>
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 uppercase tracking-wider min-w-[250px]`}>Particulars</th>
+                            <th className={`px-4 ${paddingY} text-center text-xs font-bold text-gray-600 uppercase tracking-wider`}>Vch Type</th>
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 uppercase tracking-wider`}>Vch No.</th>
+                            <th className={`px-4 ${paddingY} text-left text-xs font-bold text-gray-600 uppercase tracking-wider`}>Ref No.</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 uppercase tracking-wider`}>Debit (₹)</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 uppercase tracking-wider`}>Credit (₹)</th>
+                            <th className={`px-4 ${paddingY} text-right text-xs font-bold text-gray-600 uppercase tracking-wider min-w-[140px]`}>Balance</th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                    <tbody className="divide-y divide-gray-100">
                         {/* Opening Balance Row - Shows period start date and calculated balance */}
-                        <tr className="bg-slate-50 dark:bg-slate-700/50">
-                            <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
+                        <tr className="bg-slate-50">
+                            <td className={`px-4 ${paddingY} font-medium text-gray-900 whitespace-nowrap`}>
                                 {formatDateShort(periodStartDate)}
                             </td>
                             <td className={`px-4 ${paddingY}`}>
-                                <span className="font-semibold text-gray-900 dark:text-white">Opening Balance</span>
+                                <span className="font-semibold text-gray-900">Opening Balance</span>
                                 <span className="ml-2 text-xs text-gray-500">(B/F)</span>
                             </td>
                             <td className={`px-4 ${paddingY} text-center`}>
@@ -556,13 +556,13 @@ function LedgerTable({
                             <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
                             <td className={`px-4 ${paddingY} text-right text-gray-400`}>—</td>
                             <td className={`px-4 ${paddingY} text-right font-mono`}>
-                                <span className={`font-bold ${openingBalance > 0 ? 'text-red-600 dark:text-red-400' : openingBalance < 0 ? 'text-green-600 dark:text-green-400' : 'text-gray-600 dark:text-gray-300'}`}>
+                                <span className={`font-bold ${openingBalance > 0 ? 'text-red-600 ' : openingBalance < 0 ? 'text-green-600 ' : 'text-gray-600 '}`}>
                                     {formatCurrencyINR(openingBalance)}
                                     <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${openingBalance > 0
-                                        ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
+                                        ? 'bg-red-100  text-red-700 '
                                         : openingBalance < 0
-                                            ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
-                                            : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'}`}>
+                                            ? 'bg-green-100  text-green-700 '
+                                            : 'bg-gray-100  text-gray-600 '}`}>
                                         {openingBalanceType || '—'}
                                     </span>
                                 </span>
@@ -578,18 +578,18 @@ function LedgerTable({
                                 <tr
                                     key={`${row.txn_date}-${row.ref_no}-${idx}`}
                                     onClick={() => onRowClick(row)}
-                                    className={`cursor-pointer transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-900/10 ${(idx + 1) % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-gray-50/50 dark:bg-slate-800/50'
+                                    className={`cursor-pointer transition-colors hover:bg-primary-50/50 :bg-primary-900/10 ${(idx + 1) % 2 === 0 ? 'bg-white ' : 'bg-gray-50/50 '
                                         }`}
                                 >
-                                    <td className={`px-4 ${paddingY} font-medium text-gray-900 dark:text-white whitespace-nowrap`}>
+                                    <td className={`px-4 ${paddingY} font-medium text-gray-900 whitespace-nowrap`}>
                                         {formatDateShort(row.txn_date)}
                                     </td>
                                     <td className={`px-4 ${paddingY}`}>
                                         <div className="flex flex-col">
-                                            <span className="font-medium text-gray-900 dark:text-white">
+                                            <span className="font-medium text-gray-900">
                                                 {particulars}
                                             </span>
-                                            <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]">
+                                            <span className="text-xs text-gray-500 truncate max-w-[200px]">
                                                 {row.ref_no || '—'}
                                             </span>
                                         </div>
@@ -599,32 +599,32 @@ function LedgerTable({
                                             {badge.label}
                                         </span>
                                     </td>
-                                    <td className={`px-4 ${paddingY} font-mono text-gray-700 dark:text-gray-300`}>
+                                    <td className={`px-4 ${paddingY} font-mono text-gray-700`}>
                                         {row.ref_no || '—'}
                                     </td>
-                                    <td className={`px-4 ${paddingY} font-mono text-gray-500 dark:text-gray-400`}>
+                                    <td className={`px-4 ${paddingY} font-mono text-gray-500`}>
                                         —
                                     </td>
                                     <td className={`px-4 ${paddingY} text-right font-medium font-mono`}>
                                         {row.debit_amount > 0 ? (
-                                            <span className="text-red-600 dark:text-red-400">{formatCurrencyINR(row.debit_amount)}</span>
+                                            <span className="text-red-600">{formatCurrencyINR(row.debit_amount)}</span>
                                         ) : (
-                                            <span className="text-gray-300 dark:text-gray-600">—</span>
+                                            <span className="text-gray-300">—</span>
                                         )}
                                     </td>
                                     <td className={`px-4 ${paddingY} text-right font-medium font-mono`}>
                                         {row.credit_amount > 0 ? (
-                                            <span className="text-green-600 dark:text-green-400">{formatCurrencyINR(row.credit_amount)}</span>
+                                            <span className="text-green-600">{formatCurrencyINR(row.credit_amount)}</span>
                                         ) : (
-                                            <span className="text-gray-300 dark:text-gray-600">—</span>
+                                            <span className="text-gray-300">—</span>
                                         )}
                                     </td>
                                     <td className={`px-4 ${paddingY} text-right font-mono`}>
-                                        <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+                                        <span className={`font-bold ${row.balance_type === 'Dr' ? 'text-red-600 ' : 'text-green-600 '}`}>
                                             {formatCurrencyINR(row.running_balance)}
                                             <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${row.balance_type === 'Dr'
-                                                ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
-                                                : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
+                                                ? 'bg-red-100  text-red-700 '
+                                                : 'bg-green-100  text-green-700 '}`}>
                                                 {row.balance_type}
                                             </span>
                                         </span>
@@ -637,35 +637,35 @@ function LedgerTable({
             </div>
 
             {/* Footer Totals Row */}
-            <div className="border-t-2 border-gray-300 dark:border-slate-600 bg-gradient-to-r from-slate-100 to-gray-100 dark:from-slate-700 dark:to-slate-700 px-4 py-4">
+            <div className="border-t-2 border-gray-300 bg-gradient-to-r from-slate-100 to-gray-100 px-4 py-4">
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-4">
-                        <span className="text-sm font-medium text-gray-600 dark:text-gray-300">
-                            Records: <span className="font-bold text-gray-900 dark:text-white">{data.length}</span>
+                        <span className="text-sm font-medium text-gray-600">
+                            Records: <span className="font-bold text-gray-900">{data.length}</span>
                         </span>
                     </div>
                     <div className="flex items-center gap-8">
                         <div className="text-right">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Total Debit</span>
-                            <p className="text-lg font-bold font-mono text-red-600 dark:text-red-400">
+                            <span className="text-xs text-gray-500 uppercase block mb-1">Total Debit</span>
+                            <p className="text-lg font-bold font-mono text-red-600">
                                 {formatCurrencyINR(totals.debit)}
-                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">Dr</span>
+                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-red-100 text-red-700">Dr</span>
                             </p>
                         </div>
                         <div className="text-right">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Total Credit</span>
-                            <p className="text-lg font-bold font-mono text-green-600 dark:text-green-400">
+                            <span className="text-xs text-gray-500 uppercase block mb-1">Total Credit</span>
+                            <p className="text-lg font-bold font-mono text-green-600">
                                 {formatCurrencyINR(totals.credit)}
-                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400">Cr</span>
+                                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-green-100 text-green-700">Cr</span>
                             </p>
                         </div>
-                        <div className="text-right border-l-2 border-gray-300 dark:border-slate-600 pl-6">
-                            <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Closing Balance</span>
-                            <p className={`text-lg font-bold font-mono ${totals.closing > 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+                        <div className="text-right border-l-2 border-gray-300 pl-6">
+                            <span className="text-xs text-gray-500 uppercase block mb-1">Closing Balance</span>
+                            <p className={`text-lg font-bold font-mono ${totals.closing > 0 ? 'text-red-600 ' : 'text-green-600 '}`}>
                                 {formatCurrencyINR(totals.closing)}
                                 <span className={`ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded ${totals.closing > 0
-                                    ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
-                                    : 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'}`}>
+                                    ? 'bg-red-100  text-red-700 '
+                                    : 'bg-green-100  text-green-700 '}`}>
                                     {totals.closing > 0 ? 'Dr' : 'Cr'}
                                 </span>
                             </p>
@@ -695,18 +695,18 @@ function VoucherDrawer({
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose}></div>
 
             {/* Drawer */}
-            <div className="relative w-full max-w-lg bg-white dark:bg-slate-800 shadow-2xl animate-in slide-in-from-right duration-300">
+            <div className="relative w-full max-w-lg bg-white shadow-2xl animate-in slide-in-from-right duration-300">
                 {/* Header */}
-                <div className="sticky top-0 bg-white dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700 px-6 py-4 flex items-center justify-between">
+                <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
                     <div className="flex items-center gap-3">
                         <span className={`px-3 py-1 text-xs font-bold uppercase rounded-full ${badge.bg} ${badge.text}`}>
                             {badge.label}
                         </span>
-                        <span className="font-bold text-gray-900 dark:text-white">{row.ref_no}</span>
+                        <span className="font-bold text-gray-900">{row.ref_no}</span>
                     </div>
                     <button
                         onClick={onClose}
-                        className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                        className="p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors"
                     >
                         <X size={20} />
                     </button>
@@ -717,49 +717,49 @@ function VoucherDrawer({
                     {/* Basic Info */}
                     <div className="grid grid-cols-2 gap-4">
                         <div>
-                            <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Date</label>
-                            <p className="font-medium text-gray-900 dark:text-white mt-1">{formatDate(row.txn_date)}</p>
+                            <label className="text-xs font-semibold text-gray-500 uppercase">Date</label>
+                            <p className="font-medium text-gray-900 mt-1">{formatDate(row.txn_date)}</p>
                         </div>
                         <div>
-                            <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Customer</label>
-                            <p className="font-medium text-gray-900 dark:text-white mt-1">{row.customer_name}</p>
+                            <label className="text-xs font-semibold text-gray-500 uppercase">Customer</label>
+                            <p className="font-medium text-gray-900 mt-1">{row.customer_name}</p>
                         </div>
                     </div>
 
                     {/* Particulars */}
                     <div>
-                        <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Particulars</label>
-                        <p className="font-medium text-gray-900 dark:text-white mt-1">
+                        <label className="text-xs font-semibold text-gray-500 uppercase">Particulars</label>
+                        <p className="font-medium text-gray-900 mt-1">
                             {row.txn_type === 'invoice' ? 'To Sales Account' : 'By Cash/Bank Account'}
                         </p>
                     </div>
 
                     {/* Reference */}
                     <div>
-                        <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Reference No.</label>
-                        <p className="font-mono text-gray-700 dark:text-gray-300 mt-1">{row.ref_no || '—'}</p>
+                        <label className="text-xs font-semibold text-gray-500 uppercase">Reference No.</label>
+                        <p className="font-mono text-gray-700 mt-1">{row.ref_no || '—'}</p>
                     </div>
 
                     {/* Narration */}
                     <div>
-                        <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Narration / Remarks</label>
-                        <p className="text-gray-700 dark:text-gray-300 mt-1 p-3 bg-gray-50 dark:bg-slate-700 rounded-lg text-sm">
+                        <label className="text-xs font-semibold text-gray-500 uppercase">Narration / Remarks</label>
+                        <p className="text-gray-700 mt-1 p-3 bg-gray-50 rounded-lg text-sm">
                             Being goods sold as per invoice {row.ref_no}
                         </p>
                     </div>
 
                     {/* Amounts */}
-                    <div className="bg-gradient-to-r from-gray-50 to-slate-50 dark:from-slate-700 dark:to-slate-700 rounded-xl p-4">
+                    <div className="bg-gradient-to-r from-gray-50 to-slate-50 rounded-xl p-4">
                         <div className="grid grid-cols-2 gap-4">
-                            <div className="text-center p-3 bg-white dark:bg-slate-800 rounded-lg">
-                                <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Debit</span>
-                                <span className="text-xl font-bold text-red-600 dark:text-red-400">
+                            <div className="text-center p-3 bg-white rounded-lg">
+                                <span className="text-xs text-gray-500 uppercase block mb-1">Debit</span>
+                                <span className="text-xl font-bold text-red-600">
                                     {row.debit_amount > 0 ? formatCurrencyINR(row.debit_amount) : '—'}
                                 </span>
                             </div>
-                            <div className="text-center p-3 bg-white dark:bg-slate-800 rounded-lg">
-                                <span className="text-xs text-gray-500 dark:text-gray-400 uppercase block mb-1">Credit</span>
-                                <span className="text-xl font-bold text-green-600 dark:text-green-400">
+                            <div className="text-center p-3 bg-white rounded-lg">
+                                <span className="text-xs text-gray-500 uppercase block mb-1">Credit</span>
+                                <span className="text-xl font-bold text-green-600">
                                     {row.credit_amount > 0 ? formatCurrencyINR(row.credit_amount) : '—'}
                                 </span>
                             </div>
@@ -768,16 +768,16 @@ function VoucherDrawer({
                 </div>
 
                 {/* Footer Actions */}
-                <div className="sticky bottom-0 bg-white dark:bg-slate-800 border-t border-gray-200 dark:border-slate-700 px-6 py-4 flex items-center gap-3">
+                <div className="sticky bottom-0 bg-white border-t border-gray-200 px-6 py-4 flex items-center gap-3">
                     <button className="flex-1 h-10 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700 transition-colors flex items-center justify-center gap-2">
                         <Printer size={16} />
                         Print Voucher
                     </button>
-                    <button className="h-10 px-4 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-2">
+                    <button className="h-10 px-4 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 :bg-slate-600 transition-colors flex items-center gap-2">
                         <Download size={16} />
                         PDF
                     </button>
-                    <button className="h-10 px-4 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-2">
+                    <button className="h-10 px-4 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 :bg-slate-600 transition-colors flex items-center gap-2">
                         <Copy size={16} />
                     </button>
                 </div>
@@ -1076,10 +1076,10 @@ function CustomerLedgerContent() {
     // Loading state
     if (!isSupabaseConfigured() || authLoading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900">
+            <div className="min-h-screen flex items-center justify-center bg-gray-50">
                 <div className="text-center">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                    <p className="text-gray-500 dark:text-gray-400">Loading...</p>
+                    <p className="text-gray-500">Loading...</p>
                 </div>
             </div>
         )
@@ -1095,7 +1095,7 @@ function CustomerLedgerContent() {
             <div className="mb-6">
                 <button
                     onClick={() => router.push('/reports/receivables')}
-                    className="mb-4 inline-flex items-center gap-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors text-sm"
+                    className="mb-4 inline-flex items-center gap-2 text-gray-600 hover:text-gray-900 :text-white transition-colors text-sm"
                 >
                     <ArrowLeft size={16} />
                     Back to Receivables
@@ -1107,19 +1107,19 @@ function CustomerLedgerContent() {
                             <BookOpen size={28} className="text-white" />
                         </div>
                         <div>
-                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Customer Ledger</h1>
-                            <p className="text-gray-500 dark:text-gray-400">Transaction history (ERP format)</p>
+                            <h1 className="text-2xl font-bold text-gray-900">Customer Ledger</h1>
+                            <p className="text-gray-500">Transaction history (ERP format)</p>
                         </div>
                     </div>
 
                     {/* View Mode Toggle */}
                     <div className="flex items-center gap-3">
-                        <div className="flex items-center bg-gray-100 dark:bg-slate-800 rounded-lg p-0.5">
+                        <div className="flex items-center bg-gray-100 rounded-lg p-0.5">
                             <button
                                 onClick={() => setViewMode('ledger')}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'ledger'
-                                    ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                    : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white  text-primary-700  shadow-sm'
+                                    : 'text-gray-600 '
                                     }`}
                             >
                                 <LayoutList size={14} />
@@ -1128,8 +1128,8 @@ function CustomerLedgerContent() {
                             <button
                                 onClick={() => setViewMode('statement')}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'statement'
-                                    ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                    : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white  text-primary-700  shadow-sm'
+                                    : 'text-gray-600 '
                                     }`}
                             >
                                 <FileText size={14} />
@@ -1138,12 +1138,12 @@ function CustomerLedgerContent() {
                         </div>
 
                         {/* Density Toggle */}
-                        <div className="flex items-center bg-gray-100 dark:bg-slate-800 rounded-lg p-0.5">
+                        <div className="flex items-center bg-gray-100 rounded-lg p-0.5">
                             <button
                                 onClick={() => setDensity('comfortable')}
                                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${density === 'comfortable'
-                                    ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
-                                    : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white  text-gray-900  shadow-sm'
+                                    : 'text-gray-600 '
                                     }`}
                             >
                                 Comfortable
@@ -1151,8 +1151,8 @@ function CustomerLedgerContent() {
                             <button
                                 onClick={() => setDensity('compact')}
                                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${density === 'compact'
-                                    ? 'bg-white dark:bg-slate-700 text-gray-900 dark:text-white shadow-sm'
-                                    : 'text-gray-600 dark:text-gray-400'
+                                    ? 'bg-white  text-gray-900  shadow-sm'
+                                    : 'text-gray-600 '
                                     }`}
                             >
                                 Compact
@@ -1185,14 +1185,14 @@ function CustomerLedgerContent() {
 
             {/* Customer Header */}
             {selectedCustomerId && customerName && (
-                <div className="my-6 p-5 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/20 dark:to-blue-900/20 rounded-xl border border-primary-100 dark:border-primary-800">
+                <div className="my-6 p-5 bg-gradient-to-r from-primary-50 to-blue-50 rounded-xl border border-primary-100">
                     <div className="flex items-center gap-4">
                         <div className="w-12 h-12 rounded-full bg-gradient-to-br from-primary-500 to-primary-600 flex items-center justify-center text-white font-bold text-lg shadow-lg">
                             {customerName.charAt(0).toUpperCase()}
                         </div>
                         <div>
-                            <h2 className="text-lg font-bold text-gray-900 dark:text-white">{customerName}</h2>
-                            <p className="text-sm text-gray-500 dark:text-gray-400">Customer Account Ledger</p>
+                            <h2 className="text-lg font-bold text-gray-900">{customerName}</h2>
+                            <p className="text-sm text-gray-500">Customer Account Ledger</p>
                         </div>
                     </div>
                 </div>
@@ -1200,11 +1200,11 @@ function CustomerLedgerContent() {
 
             {/* Error Display */}
             {error && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-3">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3">
                     <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
                     <div>
-                        <p className="text-red-800 dark:text-red-200 font-medium">Error</p>
-                        <p className="text-red-600 dark:text-red-300 text-sm">{error}</p>
+                        <p className="text-red-800 font-medium">Error</p>
+                        <p className="text-red-600 text-sm">{error}</p>
                     </div>
                 </div>
             )}
@@ -1222,12 +1222,12 @@ function CustomerLedgerContent() {
 
             {/* No Customer Selected State */}
             {!selectedCustomerId && (
-                <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center">
-                    <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-primary-100 to-blue-100 dark:from-primary-900/30 dark:to-blue-900/30 rounded-2xl flex items-center justify-center">
+                <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
+                    <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-primary-100 to-blue-100 rounded-2xl flex items-center justify-center">
                         <User size={40} className="text-primary-600" />
                     </div>
-                    <h3 className="text-xl font-bold text-gray-700 dark:text-gray-300 mb-2">Select a Customer</h3>
-                    <p className="text-gray-500 dark:text-gray-400 max-w-md mx-auto">
+                    <h3 className="text-xl font-bold text-gray-700 mb-2">Select a Customer</h3>
+                    <p className="text-gray-500 max-w-md mx-auto">
                         Choose a customer from the dropdown above to view their complete transaction ledger with running balances.
                     </p>
                 </div>

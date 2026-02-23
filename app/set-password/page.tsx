@@ -319,7 +319,7 @@ export default function SetPasswordPage() {
       </div>
 
       {/* Right Panel - Set Password Form */}
-      <div className="w-full lg:w-1/2 xl:w-2/5 flex items-center justify-center bg-gray-50 dark:bg-slate-900 p-6 sm:p-12">
+      <div className="w-full lg:w-1/2 xl:w-2/5 flex items-center justify-center bg-gray-50 p-6 sm:p-12">
         <div className="w-full max-w-md">
           {/* Mobile Logo */}
           <div className="lg:hidden mb-8 text-center">
@@ -328,23 +328,23 @@ export default function SetPasswordPage() {
                 <span className="text-2xl font-bold text-white">E</span>
               </div>
               <div className="text-left">
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white">ERP System</h1>
-                <p className="text-gray-500 dark:text-gray-400 text-sm">Enterprise Resource Planning</p>
+                <h1 className="text-xl font-bold text-gray-900">ERP System</h1>
+                <p className="text-gray-500 text-sm">Enterprise Resource Planning</p>
               </div>
             </div>
           </div>
 
           {/* Welcome Text */}
           <div className="mb-8">
-            <div className="w-14 h-14 bg-primary-100 dark:bg-primary-900/30 rounded-2xl flex items-center justify-center mb-4">
-              <KeyRound className="text-primary-600 dark:text-primary-400" size={28} />
+            <div className="w-14 h-14 bg-primary-100 rounded-2xl flex items-center justify-center mb-4">
+              <KeyRound className="text-primary-600" size={28} />
             </div>
-            <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white mb-2">
+            <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-2">
               Set Your Password
             </h2>
-            <p className="text-gray-500 dark:text-gray-400">
+            <p className="text-gray-500">
               {user?.email ? (
-                <>Setting up password for <span className="font-medium text-gray-700 dark:text-gray-300">{user.email}</span></>
+                <>Setting up password for <span className="font-medium text-gray-700">{user.email}</span></>
               ) : (
                 'Set a secure password to complete your account setup'
               )}
@@ -355,7 +355,7 @@ export default function SetPasswordPage() {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Password Field */}
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-2">
                 New Password
               </label>
               <div className="relative">
@@ -371,12 +371,12 @@ export default function SetPasswordPage() {
                   disabled={loading || !!success}
                   placeholder="Minimum 8 characters"
                   minLength={8}
-                  className="w-full pl-12 pr-12 py-3.5 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full pl-12 pr-12 py-3.5 bg-white border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 :text-gray-300 transition-colors"
                 >
                   {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
@@ -385,7 +385,7 @@ export default function SetPasswordPage() {
 
             {/* Confirm Password Field */}
             <div>
-              <label htmlFor="confirm-password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              <label htmlFor="confirm-password" className="block text-sm font-medium text-gray-700 mb-2">
                 Confirm Password
               </label>
               <div className="relative">
@@ -401,12 +401,12 @@ export default function SetPasswordPage() {
                   disabled={loading || !!success}
                   placeholder="Confirm your password"
                   minLength={8}
-                  className="w-full pl-12 pr-12 py-3.5 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full pl-12 pr-12 py-3.5 bg-white border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 />
                 <button
                   type="button"
                   onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 :text-gray-300 transition-colors"
                 >
                   {showConfirmPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
@@ -415,22 +415,22 @@ export default function SetPasswordPage() {
 
             {/* Error Message */}
             {error && (
-              <div className="flex items-start gap-3 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+              <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 rounded-xl">
                 <AlertCircle className="text-red-500 shrink-0 mt-0.5" size={20} />
                 <div>
-                  <p className="text-red-800 dark:text-red-200 font-medium text-sm">Error</p>
-                  <p className="text-red-600 dark:text-red-300 text-sm">{error}</p>
+                  <p className="text-red-800 font-medium text-sm">Error</p>
+                  <p className="text-red-600 text-sm">{error}</p>
                 </div>
               </div>
             )}
 
             {/* Success Message */}
             {success && (
-              <div className="flex items-start gap-3 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+              <div className="flex items-start gap-3 p-4 bg-green-50 border border-green-200 rounded-xl">
                 <CheckCircle2 className="text-green-500 shrink-0 mt-0.5" size={20} />
                 <div>
-                  <p className="text-green-800 dark:text-green-200 font-medium text-sm">Success</p>
-                  <p className="text-green-600 dark:text-green-300 text-sm">{success}</p>
+                  <p className="text-green-800 font-medium text-sm">Success</p>
+                  <p className="text-green-600 text-sm">{success}</p>
                 </div>
               </div>
             )}
@@ -460,17 +460,17 @@ export default function SetPasswordPage() {
           {/* Divider */}
           <div className="relative my-8">
             <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-gray-200 dark:border-slate-700"></div>
+              <div className="w-full border-t border-gray-200"></div>
             </div>
             <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-gray-400">
+              <span className="px-4 bg-gray-50 text-gray-500">
                 Protected by enterprise security
               </span>
             </div>
           </div>
 
           {/* Security Badge */}
-          <div className="flex items-center justify-center gap-6 text-gray-400 dark:text-gray-500">
+          <div className="flex items-center justify-center gap-6 text-gray-400">
             <div className="flex items-center gap-2">
               <Shield size={16} />
               <span className="text-xs">256-bit SSL</span>

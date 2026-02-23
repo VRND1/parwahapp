@@ -92,15 +92,15 @@ export function DataTable<T>({
     // Loading skeleton
     if (loading) {
         return (
-            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
                 <div className="overflow-x-auto">
                     <table className="w-full min-w-[1200px]">
-                        <thead className="bg-gray-50 dark:bg-slate-700/50">
+                        <thead className="bg-gray-50">
                             <tr>
                                 {columns.map(col => (
                                     <th
                                         key={col.key}
-                                        className={`px-4 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
+                                        className={`px-4 py-3 text-xs font-semibold text-gray-500  uppercase tracking-wider ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                                             }`}
                                         style={{ width: col.width }}
                                     >
@@ -109,12 +109,12 @@ export function DataTable<T>({
                                 ))}
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                        <tbody className="divide-y divide-gray-100">
                             {[1, 2, 3, 4, 5].map(i => (
                                 <tr key={i}>
                                     {columns.map(col => (
                                         <td key={col.key} className="px-4 py-4">
-                                            <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded animate-pulse" />
+                                            <div className="h-4 bg-gray-200 rounded animate-pulse" />
                                         </td>
                                     ))}
                                 </tr>
@@ -129,12 +129,12 @@ export function DataTable<T>({
     // Empty state
     if (data.length === 0) {
         return (
-            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
                 <div className="p-12 text-center">
-                    <div className="mb-4 text-gray-300 dark:text-gray-600">
+                    <div className="mb-4 text-gray-300">
                         {emptyIcon || <Inbox size={48} className="mx-auto" />}
                     </div>
-                    <p className="text-gray-500 dark:text-gray-400">{emptyMessage}</p>
+                    <p className="text-gray-500">{emptyMessage}</p>
                 </div>
             </div>
         )
@@ -143,16 +143,16 @@ export function DataTable<T>({
     const containerStyle = maxHeight ? { maxHeight, overflowY: 'auto' as const } : undefined
 
     return (
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+        <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
             <div className="overflow-x-auto" style={containerStyle}>
                 <table className="w-full min-w-[1200px]">
-                    <thead className={`bg-gray-50 dark:bg-slate-700/50 ${stickyHeader ? 'sticky top-0 z-10' : ''}`}>
+                    <thead className={`bg-gray-50 ${stickyHeader ? 'sticky top-0 z-10' : ''}`}>
                         <tr>
                             {columns.map(col => (
                                 <th
                                     key={col.key}
-                                    className={`px-4 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider select-none ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
-                                        } ${col.sortable ? 'cursor-pointer hover:text-gray-700 dark:hover:text-gray-200 transition-colors' : ''}`}
+                                    className={`px-4 py-3 text-xs font-semibold text-gray-500  uppercase tracking-wider select-none ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
+                                        } ${col.sortable ? 'cursor-pointer hover:text-gray-700 :text-gray-200 transition-colors' : ''}`}
                                     style={{ width: col.width }}
                                     onClick={() => col.sortable && handleSort(col.key)}
                                 >
@@ -165,14 +165,14 @@ export function DataTable<T>({
                                                     size={12}
                                                     className={`-mb-1 ${sortConfig?.key === col.key && sortConfig.direction === 'asc'
                                                         ? 'text-primary-600'
-                                                        : 'text-gray-300 dark:text-gray-600'
+                                                        : 'text-gray-300 '
                                                         }`}
                                                 />
                                                 <ChevronDown
                                                     size={12}
                                                     className={`${sortConfig?.key === col.key && sortConfig.direction === 'desc'
                                                         ? 'text-primary-600'
-                                                        : 'text-gray-300 dark:text-gray-600'
+                                                        : 'text-gray-300 '
                                                         }`}
                                                 />
                                             </span>
@@ -182,13 +182,13 @@ export function DataTable<T>({
                             ))}
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                    <tbody className="divide-y divide-gray-100">
                         {sortedData.map((row, index) => (
                             <tr
                                 key={rowKey(row)}
                                 className={`transition-colors ${onRowClick
-                                    ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/50'
-                                    : 'hover:bg-gray-50/50 dark:hover:bg-slate-700/30'
+                                    ? 'cursor-pointer hover:bg-gray-50 :bg-slate-700/50'
+                                    : 'hover:bg-gray-50/50 :bg-slate-700/30'
                                     }`}
                                 onClick={() => onRowClick?.(row)}
                             >

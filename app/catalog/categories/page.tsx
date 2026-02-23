@@ -200,7 +200,7 @@ export default function ManageCategoriesPage() {
     if (!user) return null
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -210,11 +210,11 @@ export default function ManageCategoriesPage() {
                     {/* Header */}
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                         <div>
-                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                            <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
                                 <Layers className="text-primary-600" />
                                 Manage Categories
                             </h1>
-                            <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">
+                            <p className="text-gray-500 text-sm mt-1">
                                 Create and organize product categories
                             </p>
                         </div>
@@ -228,8 +228,8 @@ export default function ManageCategoriesPage() {
                     </div>
 
                     {/* Search & List */}
-                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                        <div className="p-4 border-b border-gray-200 dark:border-slate-700 flex gap-4">
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                        <div className="p-4 border-b border-gray-200 flex gap-4">
                             <div className="relative flex-1 max-w-md">
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                                 <input
@@ -237,7 +237,7 @@ export default function ManageCategoriesPage() {
                                     placeholder="Search categories..."
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
-                                    className="w-full pl-10 pr-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none transition-all"
+                                    className="w-full pl-10 pr-4 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none transition-all"
                                 />
                             </div>
                         </div>
@@ -252,16 +252,16 @@ export default function ManageCategoriesPage() {
                                 No categories found.
                             </div>
                         ) : (
-                            <div className="divide-y divide-gray-200 dark:divide-slate-700">
+                            <div className="divide-y divide-gray-200">
                                 {filteredCategories.map((cat) => (
-                                    <div key={cat.id} className="p-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-slate-700/50 transition-colors">
+                                    <div key={cat.id} className="p-4 flex items-center justify-between hover:bg-gray-50 :bg-slate-700/50 transition-colors">
                                         <div className="flex items-center gap-3">
-                                            <div className="w-10 h-10 rounded-lg bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center text-primary-600 dark:text-primary-400">
+                                            <div className="w-10 h-10 rounded-lg bg-primary-100 flex items-center justify-center text-primary-600">
                                                 <Layers size={20} />
                                             </div>
                                             <div>
-                                                <h3 className="font-medium text-gray-900 dark:text-white">{cat.name}</h3>
-                                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                                <h3 className="font-medium text-gray-900">{cat.name}</h3>
+                                                <p className="text-xs text-gray-500 mt-0.5">
                                                     GST: {cat.gst_percent || 18}%
                                                     {cat.product_subcategories && cat.product_subcategories.length > 0 &&
                                                         ` • Subcategories: ${cat.product_subcategories.length}`
@@ -271,7 +271,7 @@ export default function ManageCategoriesPage() {
                                         </div>
                                         <button
                                             onClick={() => openModal(cat)}
-                                            className="p-2 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors"
+                                            className="p-2 text-gray-400 hover:text-primary-600 :text-primary-400 rounded-lg hover:bg-gray-100 :bg-slate-700 transition-colors"
                                         >
                                             <Edit2 size={18} />
                                         </button>
@@ -286,45 +286,45 @@ export default function ManageCategoriesPage() {
             {/* Modal */}
             {isModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between">
-                            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                    <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                            <h2 className="text-lg font-semibold text-gray-900">
                                 {editingCategory ? 'Edit Category' : 'New Category'}
                             </h2>
-                            <button onClick={closeModal} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                            <button onClick={closeModal} className="text-gray-400 hover:text-gray-600 :text-gray-200">
                                 <X size={20} />
                             </button>
                         </div>
                         <div className="p-6">
                             {modalError && (
-                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 text-red-600 text-sm rounded-lg flex gap-2">
+                                <div className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded-lg flex gap-2">
                                     <AlertCircle size={16} className="mt-0.5" />
                                     {modalError}
                                 </div>
                             )}
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                            <label className="block text-sm font-medium text-gray-700 mb-2">
                                 Category Name
                             </label>
                             <input
                                 type="text"
                                 value={categoryName}
                                 onChange={(e) => setCategoryName(e.target.value)}
-                                className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                className="w-full px-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                 placeholder="e.g. Confectionery"
                                 autoFocus
                             />
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mt-4 mb-2">
+                            <label className="block text-sm font-medium text-gray-700 mt-4 mb-2">
                                 GST Percentage (%)
                             </label>
                             <input
                                 type="number"
                                 value={categoryGst}
                                 onChange={(e) => setCategoryGst(e.target.value)}
-                                className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                className="w-full px-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                 placeholder="e.g. 18"
                             />
 
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mt-6 mb-2">
+                            <label className="block text-sm font-medium text-gray-700 mt-6 mb-2">
                                 Sub-Categories
                             </label>
                             <div className="flex gap-2 mb-2">
@@ -341,7 +341,7 @@ export default function ManageCategoriesPage() {
                                             }
                                         }
                                     }}
-                                    className="flex-1 px-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                    className="flex-1 px-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
                                     placeholder="Add sub-category and press Enter"
                                 />
                                 <button
@@ -352,7 +352,7 @@ export default function ManageCategoriesPage() {
                                             setNewSubcategory('')
                                         }
                                     }}
-                                    className="px-4 py-2 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 text-sm font-medium rounded-lg hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors"
+                                    className="px-4 py-2 bg-gray-100 text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-200 :bg-slate-600 transition-colors"
                                 >
                                     Add
                                 </button>
@@ -361,12 +361,12 @@ export default function ManageCategoriesPage() {
                             {subcategories.length > 0 ? (
                                 <div className="flex flex-wrap gap-2 mt-3">
                                     {subcategories.map(sub => (
-                                        <div key={sub} className="flex items-center gap-1 bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 px-3 py-1.5 rounded-full text-sm font-medium border border-primary-100 dark:border-primary-800/30">
+                                        <div key={sub} className="flex items-center gap-1 bg-primary-50 text-primary-700 px-3 py-1.5 rounded-full text-sm font-medium border border-primary-100">
                                             {sub}
                                             <button
                                                 type="button"
                                                 onClick={() => setSubcategories(subcategories.filter(s => s !== sub))}
-                                                className="hover:text-primary-900 dark:hover:text-primary-200 ml-1 rounded-full p-0.5 hover:bg-primary-100 dark:hover:bg-primary-800 transition-colors"
+                                                className="hover:text-primary-900 :text-primary-200 ml-1 rounded-full p-0.5 hover:bg-primary-100 :bg-primary-800 transition-colors"
                                             >
                                                 <X size={14} />
                                             </button>
@@ -377,10 +377,10 @@ export default function ManageCategoriesPage() {
                                 <p className="text-sm text-gray-500 mb-2 mt-2 italic">No sub-categories added yet.</p>
                             )}
                         </div>
-                        <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 flex justify-end gap-3">
+                        <div className="px-6 py-4 bg-gray-50 flex justify-end gap-3">
                             <button
                                 onClick={closeModal}
-                                className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg"
+                                className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 :bg-slate-700 rounded-lg"
                             >
                                 Cancel
                             </button>

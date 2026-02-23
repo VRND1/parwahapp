@@ -12,7 +12,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
-import { useTheme } from '@/lib/theme-context'
+
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '../components/dashboard/Sidebar'
 import { Header } from '../components/dashboard/Header'
@@ -82,7 +82,7 @@ const INDIAN_STATES = [
 
 export default function CustomersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
-  const { resolvedTheme } = useTheme()
+  
   const router = useRouter()
   const [customers, setCustomers] = useState<Customer[]>([])
   const [priceLists, setPriceLists] = useState<PriceList[]>([])
@@ -563,18 +563,18 @@ export default function CustomersPage() {
 
   // Get level badge color
   const getLevelBadgeClass = (level: string | null | undefined) => {
-    const isDark = resolvedTheme === 'dark';
+    
     switch (level) {
       case 'cf':
-        return isDark ? 'bg-purple-600 text-white border-purple-600' : 'bg-purple-100 text-purple-700 border-purple-200'
+        return 'bg-purple-100 text-purple-700 border-purple-200'
       case 'ss':
-        return isDark ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-100 text-blue-700 border-blue-200'
+        return 'bg-blue-100 text-blue-700 border-blue-200'
       case 'dbr':
-        return isDark ? 'bg-cyan-600 text-white border-cyan-600' : 'bg-cyan-100 text-cyan-700 border-cyan-200'
+        return 'bg-cyan-100 text-cyan-700 border-cyan-200'
       case 'retailer':
-        return isDark ? 'bg-amber-600 text-white border-amber-600' : 'bg-amber-100 text-amber-700 border-amber-200'
+        return 'bg-amber-100 text-amber-700 border-amber-200'
       default:
-        return isDark ? 'bg-gray-600 text-white border-gray-600' : 'bg-gray-100 text-gray-600 border-gray-200'
+        return 'bg-gray-100 text-gray-600 border-gray-200'
     }
   }
 
@@ -639,7 +639,7 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+    <div className="min-h-screen bg-gray-50">
       <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
       <div className="sidebar-offset transition-all duration-300">
@@ -649,11 +649,11 @@ export default function CustomersPage() {
           {/* Page Header */}
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
             <div>
-              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
+              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
                 <UserCircle className="text-primary-600" size={28} />
                 Customer Management
               </h1>
-              <p className="text-gray-500 dark:text-gray-400 mt-1">Manage your customers, levels, and contact information</p>
+              <p className="text-gray-500 mt-1">Manage your customers, levels, and contact information</p>
             </div>
             <div className="flex gap-3">
               <button
@@ -699,14 +699,14 @@ export default function CustomersPage() {
               </div>
             </div>
             {stats.byLevel.map(level => (
-              <div key={level.value} className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl p-4 shadow-sm">
+              <div key={level.value} className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
                 <div className="flex items-center gap-3 mb-2">
                   <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${getLevelBadgeClass(level.value)}`}>
                     <span className="text-sm font-bold">{level.label}</span>
                   </div>
                   <div>
-                    <p className="text-2xl font-bold text-gray-900 dark:text-white">{level.count}</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider">{level.label}</p>
+                    <p className="text-2xl font-bold text-gray-900">{level.count}</p>
+                    <p className="text-xs text-gray-500 uppercase tracking-wider">{level.label}</p>
                   </div>
                 </div>
               </div>
@@ -998,8 +998,8 @@ export default function CustomersPage() {
           )}
 
           {/* Filters & Search */}
-          <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm mb-6 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 bg-gray-50/50 dark:bg-slate-800/50">
+          <div className="bg-white rounded-xl border border-gray-200 shadow-sm mb-6 overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50">
               <div className="flex flex-col md:flex-row gap-4">
                 {/* Search */}
                 <div className="flex-1 relative">
@@ -1054,9 +1054,9 @@ export default function CustomersPage() {
             </div>
 
             {/* Results Count */}
-            <div className="px-6 py-3 bg-gray-50/30 dark:bg-slate-800/50 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between">
-              <p className="text-sm text-gray-600 dark:text-gray-400">
-                Showing <span className="font-semibold text-gray-900 dark:text-white">{filteredCustomers.length}</span> of <span className="font-semibold text-gray-900 dark:text-white">{customers.length}</span> customers
+            <div className="px-6 py-3 bg-gray-50/30 border-b border-gray-100 flex items-center justify-between">
+              <p className="text-sm text-gray-600">
+                Showing <span className="font-semibold text-gray-900">{filteredCustomers.length}</span> of <span className="font-semibold text-gray-900">{customers.length}</span> customers
               </p>
               {(searchFilter || levelFilter || statusFilter !== 'all') && (
                 <button
@@ -1083,7 +1083,7 @@ export default function CustomersPage() {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[800px]">
                   <thead>
-                    <tr className="bg-gray-50/50 dark:bg-slate-700 border-b border-gray-200 dark:border-slate-600 text-xs uppercase tracking-wider text-gray-500 dark:text-gray-300 font-semibold">
+                    <tr className="bg-gray-50/50 border-b border-gray-200 text-xs uppercase tracking-wider text-gray-500 font-semibold">
                       <th className="px-6 py-4 text-left">Customer</th>
                       <th className="px-6 py-4 text-left">Contact</th>
                       <th className="px-6 py-4 text-left">GSTIN</th>
@@ -1092,25 +1092,25 @@ export default function CustomersPage() {
                       <th className="px-6 py-4 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-slate-700">
+                  <tbody className="divide-y divide-gray-100">
                     {filteredCustomers.map((customer) => (
-                      <tr key={customer.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-700/50 transition-colors group">
+                      <tr key={customer.id} className="hover:bg-gray-50/50 :bg-slate-700/50 transition-colors group">
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
                             <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-semibold text-sm">
                               {customer.name.charAt(0).toUpperCase()}
                             </div>
                             <div>
-                              <p className="font-semibold text-gray-900 dark:text-white">{customer.name}</p>
+                              <p className="font-semibold text-gray-900">{customer.name}</p>
                               {customer.address && (
-                                <p className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]">{customer.address}</p>
+                                <p className="text-xs text-gray-500 truncate max-w-[200px]">{customer.address}</p>
                               )}
                             </div>
                           </div>
                         </td>
                         <td className="px-6 py-4">
                           {customer.phone ? (
-                            <div className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                            <div className="flex items-center gap-2 text-sm text-gray-700">
                               <Phone size={14} className="text-gray-400" />
                               {customer.phone}
                             </div>
@@ -1120,7 +1120,7 @@ export default function CustomersPage() {
                         </td>
                         <td className="px-6 py-4">
                           {customer.gstin ? (
-                            <span className="text-sm font-mono text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-slate-600 px-2 py-1 rounded">
+                            <span className="text-sm font-mono text-gray-700 bg-gray-100 px-2 py-1 rounded">
                               {customer.gstin}
                             </span>
                           ) : (
@@ -1134,8 +1134,8 @@ export default function CustomersPage() {
                         </td>
                         <td className="px-6 py-4 text-center">
                           <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${customer.status === 'active'
-                            ? (resolvedTheme === 'dark' ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200')
-                            : (resolvedTheme === 'dark' ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200')
+                            ? (false ? 'bg-green-600 text-white border-green-600' : 'bg-green-100 text-green-700 border-green-200')
+                            : (false ? 'bg-red-600 text-white border-red-600' : 'bg-red-100 text-red-700 border-red-200')
                             }`}>
                             {customer.status === 'active' ? 'Active' : 'Inactive'}
                           </span>
@@ -1144,14 +1144,14 @@ export default function CustomersPage() {
                           <div className="flex items-center justify-end gap-2">
                             <button
                               onClick={() => openEditForm(customer)}
-                              className="p-2 text-gray-500 dark:text-gray-400 hover:text-primary-600 dark:hover:text-white hover:bg-primary-50 dark:hover:bg-primary-600/20 rounded-lg transition-colors"
+                              className="p-2 text-gray-500 hover:text-primary-600 :text-white hover:bg-primary-50 :bg-primary-600/20 rounded-lg transition-colors"
                               title="Edit"
                             >
                               <Edit3 size={16} />
                             </button>
                             <button
                               onClick={() => setDeleteConfirmId(customer.id)}
-                              className="p-2 text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-white hover:bg-red-50 dark:hover:bg-red-600/20 rounded-lg transition-colors"
+                              className="p-2 text-gray-500 hover:text-red-600 :text-white hover:bg-red-50 :bg-red-600/20 rounded-lg transition-colors"
                               title="Delete"
                             >
                               <Trash2 size={16} />

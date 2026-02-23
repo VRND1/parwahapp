@@ -104,28 +104,28 @@ export default function DispatchReportPage() {
     const getStatusBadge = (status: string, type: 'dispatch' | 'invoice' | 'payment') => {
         const configs = {
             dispatch: {
-                dispatched: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-                reversed: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-                pending: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400',
-                not_dispatched: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
+                dispatched: 'bg-green-100 text-green-700  ',
+                reversed: 'bg-red-100 text-red-700  ',
+                pending: 'bg-gray-100 text-gray-600  ',
+                not_dispatched: 'bg-yellow-100 text-yellow-700  '
             },
             invoice: {
-                confirmed: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-                invoiced: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-                pending: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400',
-                not_invoiced: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400',
-                cancelled: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+                confirmed: 'bg-blue-100 text-blue-700  ',
+                invoiced: 'bg-blue-100 text-blue-700  ',
+                pending: 'bg-gray-100 text-gray-600  ',
+                not_invoiced: 'bg-gray-100 text-gray-600  ',
+                cancelled: 'bg-red-100 text-red-700  '
             },
             payment: {
-                paid: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-                partial: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-                pending: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
-                unpaid: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+                paid: 'bg-green-100 text-green-700  ',
+                partial: 'bg-orange-100 text-orange-700  ',
+                pending: 'bg-yellow-100 text-yellow-700  ',
+                unpaid: 'bg-red-100 text-red-700  '
             }
         }
 
         const colorClass = configs[type][status as keyof typeof configs[typeof type]] ||
-            'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
+            'bg-gray-100 text-gray-600  '
 
         return (
             <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${colorClass}`}>
@@ -309,7 +309,7 @@ export default function DispatchReportPage() {
             key: 'invoice_number',
             header: 'Invoice No',
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium">
+                <span className="text-gray-900 font-medium">
                     {row.invoice_number || '-'}
                 </span>
             )
@@ -319,7 +319,7 @@ export default function DispatchReportPage() {
             header: 'Customer',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300">
+                <span className="text-gray-700">
                     {row.customer_name || 'N/A'}
                 </span>
             )
@@ -328,7 +328,7 @@ export default function DispatchReportPage() {
             key: 'price_list_name',
             header: 'Price List',
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-400 text-sm">
+                <span className="text-gray-500 text-sm">
                     {row.price_list_name || '-'}
                 </span>
             )
@@ -353,7 +353,7 @@ export default function DispatchReportPage() {
             header: 'Order Date',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-500 text-sm">
+                <span className="text-gray-500 text-sm">
                     {formatDate(row.order_created_at)}
                 </span>
             )
@@ -363,7 +363,7 @@ export default function DispatchReportPage() {
             header: 'Updated',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-500 text-sm">
+                <span className="text-gray-500 text-sm">
                     {formatDateTime(row.dispatch_updated_at)}
                 </span>
             )
@@ -381,7 +381,7 @@ export default function DispatchReportPage() {
                         setDeleteConfirmId(row.order_id)
                         setDeleteError(null)
                     }}
-                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors"
                     title="Delete Dispatch Record"
                 >
                     <Trash2 size={16} />
@@ -412,14 +412,14 @@ export default function DispatchReportPage() {
         >
             {/* Permission Error */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
+                            <p className="text-red-800 font-semibold">
                                 Backend Permission Issue
                             </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                             <p className="text-red-500 text-xs mt-2">
                                 Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_dispatch_register TO authenticated;</code>
                             </p>
@@ -430,12 +430,12 @@ export default function DispatchReportPage() {
 
             {/* Generic Error */}
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -443,11 +443,11 @@ export default function DispatchReportPage() {
 
             {/* Success Message */}
             {successMessage && (
-                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+                <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-green-800 dark:text-green-200 font-medium">{successMessage}</p>
+                            <p className="text-green-800 font-medium">{successMessage}</p>
                         </div>
                         <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-400 hover:text-green-600">
                             <X size={18} />
@@ -459,9 +459,9 @@ export default function DispatchReportPage() {
             {/* Delete Confirmation Modal */}
             {deleteConfirmId && (
                 <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-red-50 dark:bg-red-900/20">
-                            <h3 className="text-lg font-semibold text-red-800 dark:text-red-200">Confirm Delete Dispatch</h3>
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-red-50">
+                            <h3 className="text-lg font-semibold text-red-800">Confirm Delete Dispatch</h3>
                             <button
                                 onClick={() => {
                                     setDeleteConfirmId(null)
@@ -473,16 +473,16 @@ export default function DispatchReportPage() {
                             </button>
                         </div>
                         <div className="p-6">
-                            <p className="text-gray-700 dark:text-gray-300 mb-2">
+                            <p className="text-gray-700 mb-2">
                                 Are you sure you want to delete this dispatch record?
                             </p>
-                            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                            <p className="text-sm text-gray-500 mb-4">
                                 This action cannot be undone. The order will be marked as not dispatched.
                             </p>
 
                             {deleteError && (
-                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-                                    <p className="text-red-600 dark:text-red-400 text-sm">{deleteError}</p>
+                                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                                    <p className="text-red-600 text-sm">{deleteError}</p>
                                 </div>
                             )}
 
@@ -492,7 +492,7 @@ export default function DispatchReportPage() {
                                         setDeleteConfirmId(null)
                                         setDeleteError(null)
                                     }}
-                                    className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 :bg-slate-600 transition-colors"
                                     disabled={deleting}
                                 >
                                     Cancel
@@ -526,7 +526,7 @@ export default function DispatchReportPage() {
                     label="Total Orders"
                     value={kpis.total_orders}
                     icon={<Package size={24} />}
-                    iconBgColor="bg-primary-100 dark:bg-primary-900/30"
+                    iconBgColor="bg-primary-100 "
                     iconColor="text-primary-600"
                     loading={loading}
                 />
@@ -534,7 +534,7 @@ export default function DispatchReportPage() {
                     label="Ready to Dispatch"
                     value={kpis.ready_to_dispatch}
                     icon={<Clock size={24} />}
-                    iconBgColor="bg-orange-100 dark:bg-orange-900/30"
+                    iconBgColor="bg-orange-100 "
                     iconColor="text-orange-600"
                     subtitle="Invoiced + Paid"
                     loading={loading}
@@ -543,7 +543,7 @@ export default function DispatchReportPage() {
                     label="Dispatched"
                     value={kpis.dispatched}
                     icon={<CheckCircle size={24} />}
-                    iconBgColor="bg-green-100 dark:bg-green-900/30"
+                    iconBgColor="bg-green-100 "
                     iconColor="text-green-600"
                     loading={loading}
                 />
@@ -551,14 +551,14 @@ export default function DispatchReportPage() {
                     label="Pending Dispatch"
                     value={kpis.not_dispatched}
                     icon={<Truck size={24} />}
-                    iconBgColor="bg-yellow-100 dark:bg-yellow-900/30"
+                    iconBgColor="bg-yellow-100 "
                     iconColor="text-yellow-600"
                     loading={loading}
                 />
             </KPIGrid>
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex-1 min-w-[180px] max-w-xs">
                         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -567,13 +567,13 @@ export default function DispatchReportPage() {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search customer, invoice..."
-                            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <select
                         value={dispatchStatus}
                         onChange={(e) => setDispatchStatus(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                        className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                     >
                         <option value="">All Status</option>
                         <option value="dispatched">Dispatched</option>
@@ -601,7 +601,7 @@ export default function DispatchReportPage() {
 
             {/* Table */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Dispatch Register ({data.length})
                 </h2>
             </div>

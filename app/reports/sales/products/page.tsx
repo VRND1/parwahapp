@@ -228,7 +228,7 @@ export default function ProductSalesReportPage() {
             header: 'SKU',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400 font-mono text-sm">
+                <span className="text-gray-600 font-mono text-sm">
                     {row.sku}
                 </span>
             )
@@ -238,7 +238,7 @@ export default function ProductSalesReportPage() {
             header: 'Product',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium">
+                <span className="text-gray-900 font-medium">
                     {row.product_name}
                 </span>
             )
@@ -248,7 +248,7 @@ export default function ProductSalesReportPage() {
             header: 'Category',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-400">
+                <span className="text-gray-500">
                     {row.category_name || '-'}
                 </span>
             )
@@ -259,7 +259,7 @@ export default function ProductSalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300 font-medium">
+                <span className="text-gray-700 font-medium">
                     {formatNumber(row.total_cartons_sold)}
                 </span>
             )
@@ -270,7 +270,7 @@ export default function ProductSalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-400">
+                <span className="text-gray-500">
                     {formatNumber(row.total_pcs_sold)}
                 </span>
             )
@@ -281,7 +281,7 @@ export default function ProductSalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatCurrency(row.taxable_total)}
                 </span>
             )
@@ -292,7 +292,7 @@ export default function ProductSalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-500">
+                <span className="text-gray-500">
                     {formatCurrency(row.gst_total)}
                 </span>
             )
@@ -303,7 +303,7 @@ export default function ProductSalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="font-bold text-green-600 dark:text-green-400">
+                <span className="font-bold text-green-600">
                     {formatCurrency(row.grand_total)}
                 </span>
             )
@@ -314,7 +314,7 @@ export default function ProductSalesReportPage() {
             align: 'center',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300">
+                <span className="text-gray-700">
                     {row.invoices_count}
                 </span>
             )
@@ -346,14 +346,14 @@ export default function ProductSalesReportPage() {
         >
             {/* Permission Error */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
+                            <p className="text-red-800 font-semibold">
                                 Backend Permission Issue
                             </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                             <p className="text-red-500 text-xs mt-2">
                                 Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_product_sales TO authenticated;</code>
                             </p>
@@ -364,12 +364,12 @@ export default function ProductSalesReportPage() {
 
             {/* Generic Error */}
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -381,7 +381,7 @@ export default function ProductSalesReportPage() {
                     label="Total Products"
                     value={kpis.total_products}
                     icon={<Package size={24} />}
-                    iconBgColor="bg-blue-100 dark:bg-blue-900/30"
+                    iconBgColor="bg-blue-100 "
                     iconColor="text-blue-600"
                     loading={loading}
                 />
@@ -389,7 +389,7 @@ export default function ProductSalesReportPage() {
                     label="Total Sales"
                     value={formatCurrency(kpis.total_sales)}
                     icon={<DollarSign size={24} />}
-                    iconBgColor="bg-green-100 dark:bg-green-900/30"
+                    iconBgColor="bg-green-100 "
                     iconColor="text-green-600"
                     loading={loading}
                 />
@@ -397,7 +397,7 @@ export default function ProductSalesReportPage() {
                     label="Total Taxable"
                     value={formatCurrency(kpis.total_taxable)}
                     icon={<ShoppingBag size={24} />}
-                    iconBgColor="bg-primary-100 dark:bg-primary-900/30"
+                    iconBgColor="bg-primary-100 "
                     iconColor="text-primary-600"
                     loading={loading}
                 />
@@ -405,14 +405,14 @@ export default function ProductSalesReportPage() {
                     label="Total GST"
                     value={formatCurrency(kpis.total_gst)}
                     icon={<Percent size={24} />}
-                    iconBgColor="bg-orange-100 dark:bg-orange-900/30"
+                    iconBgColor="bg-orange-100 "
                     iconColor="text-orange-600"
                     loading={loading}
                 />
             </KPIGrid>
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex-1 min-w-[200px] max-w-md">
                         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -421,7 +421,7 @@ export default function ProductSalesReportPage() {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search by SKU, product, or category..."
-                            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <button
@@ -445,7 +445,7 @@ export default function ProductSalesReportPage() {
 
             {/* Table */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Product Sales ({data.length} products{hasMore ? '+' : ''})
                 </h2>
             </div>
@@ -467,7 +467,7 @@ export default function ProductSalesReportPage() {
                     <button
                         onClick={() => fetchData(true)}
                         disabled={loading}
-                        className="flex items-center gap-2 px-6 py-3 bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors"
+                        className="flex items-center gap-2 px-6 py-3 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 :bg-slate-600 transition-colors"
                     >
                         <ChevronDown size={18} />
                         Load More Products

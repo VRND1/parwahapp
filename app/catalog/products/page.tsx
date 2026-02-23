@@ -362,7 +362,7 @@ export default function ManageProductsPage() {
     if (!user) return null
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -372,11 +372,11 @@ export default function ManageProductsPage() {
                     {/* Page Header */}
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                         <div>
-                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                            <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
                                 <Package className="text-primary-600" />
                                 Manage Products
                             </h1>
-                            <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">
+                            <p className="text-gray-500 text-sm mt-1">
                                 Browse and edit product details, pricing, and pack sizes
                             </p>
                         </div>
@@ -392,7 +392,7 @@ export default function ManageProductsPage() {
                     {/* Search & List */}
                     <div className="space-y-6">
                         {/* Search Bar - Extracted to standalone card */}
-                        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-4">
+                        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
                             <div className="relative max-w-md">
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                                 <input
@@ -400,27 +400,27 @@ export default function ManageProductsPage() {
                                     placeholder="Search by name or SKU..."
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
-                                    className="w-full pl-10 pr-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none transition-all"
+                                    className="w-full pl-10 pr-4 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none transition-all"
                                 />
                             </div>
                         </div>
 
                         {loading ? (
-                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center text-gray-500">
+                            <div className="bg-white rounded-xl border border-gray-200 p-12 text-center text-gray-500">
                                 <Loader2 className="animate-spin mx-auto mb-2" />
                                 Loading products...
                             </div>
                         ) : filteredProducts.length === 0 ? (
-                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-12 text-center text-gray-500">
+                            <div className="bg-white rounded-xl border border-gray-200 p-12 text-center text-gray-500">
                                 No products found.
                             </div>
                         ) : (
                             <div className="space-y-6">
                                 {/* Category Pill Buttons */}
-                                <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-4">
+                                <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
                                     <div className="flex items-center gap-2 mb-3">
                                         <Filter size={14} className="text-gray-400" />
-                                        <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Categories</span>
+                                        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Categories</span>
                                     </div>
                                     <div className="flex flex-wrap gap-2">
                                         {Object.entries(groupedProducts.groups).map(([catId, items]) => {
@@ -433,13 +433,13 @@ export default function ManageProductsPage() {
                                                     onClick={() => toggleCategory(catId)}
                                                     className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 border ${isActive
                                                         ? 'bg-primary-600 text-white border-primary-600 shadow-md shadow-primary-500/20 scale-[1.02]'
-                                                        : 'bg-gray-50 dark:bg-slate-700/50 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-700 hover:border-gray-300 dark:hover:border-slate-500'
+                                                        : 'bg-gray-50  text-gray-700  border-gray-200  hover:bg-gray-100 :bg-slate-700 hover:border-gray-300 :border-slate-500'
                                                         }`}
                                                 >
                                                     {categoryName}
                                                     <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${isActive
                                                         ? 'bg-white/20 text-white'
-                                                        : 'bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
+                                                        : 'bg-primary-100  text-primary-700 '
                                                         }`}>
                                                         {items.length}
                                                     </span>
@@ -454,13 +454,13 @@ export default function ManageProductsPage() {
                                                 onClick={() => toggleCategory('__uncategorized__')}
                                                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 border ${selectedCategoryId === '__uncategorized__'
                                                     ? 'bg-gray-600 text-white border-gray-600 shadow-md shadow-gray-500/20 scale-[1.02]'
-                                                    : 'bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-700 border-dashed'
+                                                    : 'bg-gray-50  text-gray-500  border-gray-200  hover:bg-gray-100 :bg-slate-700 border-dashed'
                                                     }`}
                                             >
                                                 Uncategorized
                                                 <span className={`px-1.5 py-0.5 rounded-full text-xs font-bold ${selectedCategoryId === '__uncategorized__'
                                                     ? 'bg-white/20 text-white'
-                                                    : 'bg-gray-200 dark:bg-slate-600 text-gray-600 dark:text-gray-300'
+                                                    : 'bg-gray-200  text-gray-600 '
                                                     }`}>
                                                     {groupedProducts.others.length}
                                                 </span>
@@ -485,20 +485,20 @@ export default function ManageProductsPage() {
                                     return (
                                         <div
                                             key={selectedCategoryId}
-                                            className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden animate-in fade-in slide-in-from-top-2 duration-300"
+                                            className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden animate-in fade-in slide-in-from-top-2 duration-300"
                                         >
                                             {/* Category Header */}
-                                            <div className="px-6 py-4 bg-gradient-to-r from-gray-50 to-white dark:from-slate-800 dark:to-slate-800 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between">
+                                            <div className="px-6 py-4 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100 flex items-center justify-between">
                                                 <div className="flex items-center gap-3">
                                                     <div className="w-1 h-8 rounded-full bg-primary-500"></div>
                                                     <div>
-                                                        <h3 className="text-lg font-bold text-gray-900 dark:text-white">{categoryName}</h3>
-                                                        <p className="text-xs text-gray-500 dark:text-gray-400">{items.length} product{items.length !== 1 ? 's' : ''} in this category</p>
+                                                        <h3 className="text-lg font-bold text-gray-900">{categoryName}</h3>
+                                                        <p className="text-xs text-gray-500">{items.length} product{items.length !== 1 ? 's' : ''} in this category</p>
                                                     </div>
                                                 </div>
                                                 <button
                                                     onClick={() => setSelectedCategoryId(null)}
-                                                    className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                                                    className="p-1.5 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors text-gray-400 hover:text-gray-600 :text-gray-200"
                                                 >
                                                     <X size={18} />
                                                 </button>
@@ -507,7 +507,7 @@ export default function ManageProductsPage() {
                                             {/* Products Table */}
                                             <div className="overflow-x-auto">
                                                 <table className="w-full text-left text-sm">
-                                                    <thead className="bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-medium">
+                                                    <thead className="bg-gray-50 text-gray-500 font-medium">
                                                         <tr>
                                                             <th className="px-6 py-3">SKU</th>
                                                             <th className="px-6 py-3">Product Name</th>
@@ -517,25 +517,25 @@ export default function ManageProductsPage() {
                                                             <th className="px-6 py-3 text-right">Actions</th>
                                                         </tr>
                                                     </thead>
-                                                    <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
+                                                    <tbody className="divide-y divide-gray-200">
                                                         {items.map((product) => (
-                                                            <tr key={product.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors">
-                                                                <td className="px-6 py-4 font-mono text-gray-600 dark:text-gray-400">
+                                                            <tr key={product.id} className="hover:bg-gray-50 :bg-slate-700/30 transition-colors">
+                                                                <td className="px-6 py-4 font-mono text-gray-600">
                                                                     {product.sku}
                                                                 </td>
-                                                                <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">
+                                                                <td className="px-6 py-4 font-medium text-gray-900">
                                                                     {product.product_name}
                                                                 </td>
-                                                                <td className="px-6 py-4 text-right font-medium text-gray-900 dark:text-white">
+                                                                <td className="px-6 py-4 text-right font-medium text-gray-900">
                                                                     ₹{product.mrp?.toFixed(2) || '0.00'}
                                                                 </td>
-                                                                <td className="px-6 py-4 text-center text-gray-600 dark:text-gray-400">
+                                                                <td className="px-6 py-4 text-center text-gray-600">
                                                                     {product.category?.gst_percent || 18}%
                                                                 </td>
                                                                 <td className="px-6 py-4 text-center">
                                                                     <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${product.is_active
-                                                                        ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                                                                        : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400'
+                                                                        ? 'bg-green-100 text-green-700  '
+                                                                        : 'bg-gray-100 text-gray-700  '
                                                                         }`}>
                                                                         {product.is_active ? 'Active' : 'Inactive'}
                                                                     </span>
@@ -543,14 +543,14 @@ export default function ManageProductsPage() {
                                                                 <td className="px-6 py-4 text-right">
                                                                     <Link
                                                                         href={`/catalog/products/${product.id}`}
-                                                                        className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                                                                        className="inline-flex items-center justify-center p-2 text-primary-600 hover:text-primary-700 hover:bg-primary-50 :bg-primary-900/20 rounded-lg transition-colors"
                                                                         title="Edit Product"
                                                                     >
                                                                         <Edit2 size={18} />
                                                                     </Link>
                                                                     <button
                                                                         onClick={() => openDeleteModal(product)}
-                                                                        className="inline-flex items-center justify-center p-2 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors ml-2"
+                                                                        className="inline-flex items-center justify-center p-2 text-red-600 hover:text-red-700 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors ml-2"
                                                                         title="Delete Product"
                                                                     >
                                                                         <Trash2 size={18} />
@@ -574,14 +574,14 @@ export default function ManageProductsPage() {
             {/* ─── Create Product Modal ──────────────────────────────────────── */}
             {isCreateModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-2xl overflow-y-auto max-h-[90vh] animate-in md:scale-95 duration-200">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-y-auto max-h-[90vh] animate-in md:scale-95 duration-200">
                         {/* Modal Header */}
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex items-center justify-between sticky top-0 bg-white dark:bg-slate-800 z-10">
-                            <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                        <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between sticky top-0 bg-white z-10">
+                            <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                                 <Package className="text-primary-600" />
                                 Create New Product
                             </h2>
-                            <button onClick={closeCreateModal} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-2 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg">
+                            <button onClick={closeCreateModal} className="text-gray-400 hover:text-gray-600 :text-gray-200 p-2 hover:bg-gray-100 :bg-slate-700 rounded-lg">
                                 <X size={20} />
                             </button>
                         </div>
@@ -590,21 +590,21 @@ export default function ManageProductsPage() {
                         <div className="p-6">
                             {/* Messages */}
                             {createError && (
-                                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start gap-3">
+                                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3">
                                     <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
                                     <div>
-                                        <p className="text-red-800 dark:text-red-200 font-medium">Validation Error</p>
-                                        <p className="text-red-600 dark:text-red-300 text-sm mt-0.5">{createError}</p>
+                                        <p className="text-red-800 font-medium">Validation Error</p>
+                                        <p className="text-red-600 text-sm mt-0.5">{createError}</p>
                                     </div>
                                 </div>
                             )}
 
                             {createSuccess && (
-                                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl flex items-start gap-3 justify-center text-center">
+                                <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl flex items-start gap-3 justify-center text-center">
                                     <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={24} />
                                     <div>
-                                        <p className="text-green-800 dark:text-green-200 font-semibold text-lg">Success!</p>
-                                        <p className="text-green-600 dark:text-green-300 mt-1">{createSuccess}</p>
+                                        <p className="text-green-800 font-semibold text-lg">Success!</p>
+                                        <p className="text-green-600 mt-1">{createSuccess}</p>
                                     </div>
                                 </div>
                             )}
@@ -616,7 +616,7 @@ export default function ManageProductsPage() {
                                         <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Basic Information</h3>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                             <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     Category <span className="text-red-500">*</span>
                                                 </label>
                                                 <select
@@ -625,7 +625,7 @@ export default function ManageProductsPage() {
                                                         setFormCategoryId(e.target.value)
                                                         setFormSubcategoryId('') // auto-clear subcategory on category change
                                                     }}
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 >
                                                     <option value="">Select Category</option>
                                                     {categories.map(c => (
@@ -637,13 +637,13 @@ export default function ManageProductsPage() {
                                             {/* Subcategory */}
                                             {formCategoryId && categories.find(c => c.id === formCategoryId)?.product_subcategories && categories.find(c => c.id === formCategoryId)!.product_subcategories!.length > 0 && (
                                                 <div className="md:col-span-2">
-                                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                    <label className="block text-sm font-medium text-gray-700 mb-1">
                                                         Sub-Category (Optional)
                                                     </label>
                                                     <select
                                                         value={formSubcategoryId}
                                                         onChange={(e) => setFormSubcategoryId(e.target.value)}
-                                                        className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                        className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                     >
                                                         <option value="">No Subcategory</option>
                                                         {categories.find(c => c.id === formCategoryId)?.product_subcategories?.sort((a, b) => a.name.localeCompare(b.name)).map(sub => (
@@ -654,7 +654,7 @@ export default function ManageProductsPage() {
                                             )}
 
                                             <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     SKU <span className="text-red-500">*</span>
                                                 </label>
                                                 <input
@@ -662,11 +662,11 @@ export default function ManageProductsPage() {
                                                     value={formSku}
                                                     onChange={(e) => setFormSku(e.target.value.toUpperCase())}
                                                     placeholder="e.g. PROD-001"
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none font-mono"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none font-mono"
                                                 />
                                             </div>
                                             <div className="md:col-span-2">
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     Product Name <span className="text-red-500">*</span>
                                                 </label>
                                                 <input
@@ -674,17 +674,17 @@ export default function ManageProductsPage() {
                                                     value={formName}
                                                     onChange={(e) => setFormName(e.target.value)}
                                                     placeholder="e.g. Premium Item 500g"
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     Base UOM <span className="text-red-500">*</span>
                                                 </label>
                                                 <select
                                                     value={formBaseUomId}
                                                     onChange={(e) => setFormBaseUomId(e.target.value)}
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 >
                                                     <option value="">Select UOM (e.g. PCS)</option>
                                                     {uoms.map(u => (
@@ -695,7 +695,7 @@ export default function ManageProductsPage() {
                                         </div>
                                     </div>
 
-                                    <hr className="border-gray-100 dark:border-slate-700" />
+                                    <hr className="border-gray-100" />
 
                                     {/* Section 2: Pricing */}
                                     <div>
@@ -704,7 +704,7 @@ export default function ManageProductsPage() {
                                         {/* Base & MRP */}
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                                             <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     MRP (₹)
                                                 </label>
                                                 <input
@@ -712,11 +712,11 @@ export default function ManageProductsPage() {
                                                     value={formMrp}
                                                     onChange={(e) => setFormMrp(e.target.value)}
                                                     placeholder="0.00"
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                                                <label className="block text-sm font-medium text-gray-700 mb-1">
                                                     Base Price (Universal) (₹)
                                                 </label>
                                                 <input
@@ -724,7 +724,7 @@ export default function ManageProductsPage() {
                                                     value={formBasePrice}
                                                     onChange={(e) => setFormBasePrice(e.target.value)}
                                                     placeholder="0.00"
-                                                    className="w-full px-4 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
                                                 />
                                                 <p className="text-xs text-gray-500 mt-1">Fallback price if no level price is found.</p>
                                             </div>
@@ -745,7 +745,7 @@ export default function ManageProductsPage() {
                                                                     type="number"
                                                                     value={levelPrices[key] || ''}
                                                                     onChange={(e) => setLevelPrices({ ...levelPrices, [key]: e.target.value })}
-                                                                    className="w-full pl-6 pr-3 py-2 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                    className="w-full pl-6 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
                                                                     placeholder="0.00"
                                                                 />
                                                             </div>
@@ -756,18 +756,18 @@ export default function ManageProductsPage() {
                                         </div>
                                     </div>
 
-                                    <hr className="border-gray-100 dark:border-slate-700" />
+                                    <hr className="border-gray-100" />
 
                                     {/* Section 3: Conversions (Pack Sizes) */}
-                                    <div className="bg-blue-50 dark:bg-slate-800/50 p-6 rounded-xl border border-blue-100 dark:border-slate-700">
+                                    <div className="bg-blue-50 p-6 rounded-xl border border-blue-100">
                                         <div className="flex items-center justify-between mb-4">
-                                            <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider flex items-center gap-2">
+                                            <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider flex items-center gap-2">
                                                 <Box size={16} /> Conversion Edges
                                             </h3>
                                             <button
                                                 type="button"
                                                 onClick={addConversionRow}
-                                                className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:bg-white dark:hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-primary-200 dark:border-primary-900 transition-colors shadow-sm"
+                                                className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:bg-white :bg-slate-700 px-3 py-1.5 rounded-lg border border-primary-200 transition-colors shadow-sm"
                                             >
                                                 + Add Row
                                             </button>
@@ -775,7 +775,7 @@ export default function ManageProductsPage() {
 
                                         <div className="overflow-x-auto">
                                             {conversionRows.length === 0 ? (
-                                                <div className="text-center py-6 text-gray-500 text-sm bg-white dark:bg-slate-900/50 rounded-lg border border-dashed border-gray-300 dark:border-slate-700">
+                                                <div className="text-center py-6 text-gray-500 text-sm bg-white rounded-lg border border-dashed border-gray-300">
                                                     No conversions defined. Add a row to define pack sizes (e.g. 1 Carton = 12 PCS)
                                                 </div>
                                             ) : (
@@ -799,7 +799,7 @@ export default function ManageProductsPage() {
                                                                         <select
                                                                             value={row.fromUomId}
                                                                             onChange={(e) => updateConversionRow(row.tempId, 'fromUomId', e.target.value)}
-                                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
                                                                         >
                                                                             <option value="">From...</option>
                                                                             {uoms.map(u => (
@@ -814,7 +814,7 @@ export default function ManageProductsPage() {
                                                                         <select
                                                                             value={row.toUomId}
                                                                             onChange={(e) => updateConversionRow(row.tempId, 'toUomId', e.target.value)}
-                                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                                                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm"
                                                                         >
                                                                             <option value="">To...</option>
                                                                             {uoms.map(u => (
@@ -829,14 +829,14 @@ export default function ManageProductsPage() {
                                                                         value={row.multiplier}
                                                                         onChange={(e) => updateConversionRow(row.tempId, 'multiplier', e.target.value)}
                                                                         placeholder="Qty"
-                                                                        className="w-24 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm font-mono text-center"
+                                                                        className="w-24 px-3 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none text-sm font-mono text-center"
                                                                     />
                                                                 </td>
                                                                 <td className="py-1 align-middle text-right">
                                                                     <button
                                                                         type="button"
                                                                         onClick={() => removeConversionRow(row.tempId)}
-                                                                        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                                                                        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors"
                                                                     >
                                                                         <Trash2 size={16} />
                                                                     </button>
@@ -857,11 +857,11 @@ export default function ManageProductsPage() {
 
                         {/* Modal Footer */}
                         {!createSuccess && (
-                            <div className="px-6 py-4 bg-gray-50 dark:bg-slate-800/50 flex justify-end gap-3 sticky bottom-0 z-10">
+                            <div className="px-6 py-4 bg-gray-50 flex justify-end gap-3 sticky bottom-0 z-10">
                                 <button
                                     onClick={closeCreateModal}
                                     disabled={creating}
-                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors"
                                 >
                                     Cancel
                                 </button>
@@ -881,16 +881,16 @@ export default function ManageProductsPage() {
             {/* ─── Delete Confirmation Modal ─────────────────────────────────── */}
             {isDeleteModalOpen && productToDelete && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md animate-in zoom-in-95 duration-200 overflow-hidden">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md animate-in zoom-in-95 duration-200 overflow-hidden">
                         <div className="p-6 text-center">
-                            <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                            <div className="w-16 h-16 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
                                 <AlertCircle size={32} />
                             </div>
-                            <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+                            <h2 className="text-xl font-bold text-gray-900 mb-2">
                                 Delete Product?
                             </h2>
-                            <p className="text-gray-500 dark:text-gray-400 mb-6">
-                                Are you sure you want to delete <span className="font-semibold text-gray-900 dark:text-white">"{productToDelete.product_name}"</span>?
+                            <p className="text-gray-500 mb-6">
+                                Are you sure you want to delete <span className="font-semibold text-gray-900">"{productToDelete.product_name}"</span>?
                                 <br />
                                 This action cannot be undone.
                             </p>
@@ -899,7 +899,7 @@ export default function ManageProductsPage() {
                                 <button
                                     onClick={closeDeleteModal}
                                     disabled={isDeleting}
-                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                                    className="px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors"
                                 >
                                     Cancel
                                 </button>

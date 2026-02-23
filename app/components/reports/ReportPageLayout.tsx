@@ -49,7 +49,7 @@ export function ReportPageLayout({
     }
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -61,7 +61,7 @@ export function ReportPageLayout({
                         <nav className="mb-4 flex items-center gap-2 text-sm">
                             <button
                                 onClick={() => router.push('/reports')}
-                                className="text-gray-500 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                                className="text-gray-500 hover:text-primary-600 :text-primary-400 transition-colors"
                             >
                                 Reports
                             </button>
@@ -71,12 +71,12 @@ export function ReportPageLayout({
                                     {item.href ? (
                                         <button
                                             onClick={() => router.push(item.href!)}
-                                            className="text-gray-500 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                                            className="text-gray-500 hover:text-primary-600 :text-primary-400 transition-colors"
                                         >
                                             {item.label}
                                         </button>
                                     ) : (
-                                        <span className="text-gray-700 dark:text-gray-300 font-medium">
+                                        <span className="text-gray-700 font-medium">
                                             {item.label}
                                         </span>
                                     )}
@@ -88,15 +88,15 @@ export function ReportPageLayout({
                     {/* Page Header */}
                     <div className="mb-6">
                         <div className="flex items-center gap-3 mb-2">
-                            <div className="p-2 bg-primary-100 dark:bg-primary-900/30 rounded-lg">
+                            <div className="p-2 bg-primary-100 rounded-lg">
                                 {icon}
                             </div>
                             <div>
-                                <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">
+                                <h1 className="text-2xl md:text-3xl font-bold text-gray-900">
                                     {title}
                                 </h1>
                                 {subtitle && (
-                                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                                    <p className="text-sm text-gray-500">
                                         {subtitle}
                                     </p>
                                 )}
@@ -106,11 +106,11 @@ export function ReportPageLayout({
 
                     {/* Error Display */}
                     {error && (
-                        <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-3">
+                        <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3">
                             <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
                             <div>
-                                <p className="text-red-800 dark:text-red-200 font-medium">Error</p>
-                                <p className="text-red-600 dark:text-red-300 text-sm">{error}</p>
+                                <p className="text-red-800 font-medium">Error</p>
+                                <p className="text-red-600 text-sm">{error}</p>
                             </div>
                         </div>
                     )}
@@ -128,10 +128,10 @@ export function ReportPageLayout({
  */
 export function ReportLoadingState() {
     return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen flex items-center justify-center bg-gray-50">
             <div className="text-center">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                <p className="text-gray-500 dark:text-gray-400">Loading report...</p>
+                <p className="text-gray-500">Loading report...</p>
             </div>
         </div>
     )
@@ -144,13 +144,13 @@ export function ReportAccessDenied({ onBack }: { onBack?: () => void }) {
     const router = useRouter()
 
     return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900 p-4">
-            <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-xl shadow-lg p-8 text-center">
-                <div className="w-16 h-16 bg-yellow-100 dark:bg-yellow-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+            <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+                <div className="w-16 h-16 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-4">
                     <AlertCircle className="text-yellow-600" size={32} />
                 </div>
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">Access Denied</h1>
-                <p className="text-gray-500 dark:text-gray-400 mb-6">
+                <h1 className="text-xl font-bold text-gray-900 mb-2">Access Denied</h1>
+                <p className="text-gray-500 mb-6">
                     You don't have permission to access this report.
                 </p>
                 <button

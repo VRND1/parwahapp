@@ -108,7 +108,7 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
     }
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -118,14 +118,14 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
                     {/* Page Header */}
                     <div className="mb-6">
                         <div className="flex items-center gap-3 mb-2">
-                            <div className="p-2 bg-primary-100 dark:bg-primary-900/30 rounded-lg">
+                            <div className="p-2 bg-primary-100 rounded-lg">
                                 <BarChart3 className="text-primary-600" size={24} />
                             </div>
                             <div>
-                                <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">
+                                <h1 className="text-2xl md:text-3xl font-bold text-gray-900">
                                     Reports
                                 </h1>
-                                <p className="text-sm text-gray-500 dark:text-gray-400">
+                                <p className="text-sm text-gray-500">
                                     Business intelligence and analytics
                                 </p>
                             </div>
@@ -134,7 +134,7 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
 
                     {/* Tab Navigation */}
                     <div className="mb-6">
-                        <nav className="flex gap-1 p-1 bg-gray-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
+                        <nav className="flex gap-1 p-1 bg-gray-100 rounded-xl overflow-x-auto">
                             {visibleTabs.map(tab => {
                                 const Icon = tab.icon
                                 const isActive = activeTab === tab.id
@@ -144,14 +144,14 @@ export function ReportsLayout({ children, user, profile }: ReportsLayoutProps) {
                                         key={tab.id}
                                         onClick={() => router.push(tab.href)}
                                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium whitespace-nowrap transition-all ${isActive
-                                            ? 'bg-white dark:bg-slate-700 text-primary-700 dark:text-primary-400 shadow-sm'
-                                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-700/50'
+                                            ? 'bg-white  text-primary-700  shadow-sm'
+                                            : 'text-gray-600  hover:text-gray-900 :text-white hover:bg-white/50 :bg-slate-700/50'
                                             }`}
                                     >
                                         <Icon size={18} />
                                         {tab.label}
                                         {tab.adminOnly && (
-                                            <span className="ml-1 px-1.5 py-0.5 bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400 text-xs rounded">
+                                            <span className="ml-1 px-1.5 py-0.5 bg-orange-100 text-orange-600 text-xs rounded">
                                                 Admin
                                             </span>
                                         )}

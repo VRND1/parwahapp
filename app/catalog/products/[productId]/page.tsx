@@ -282,7 +282,7 @@ export default function EditProductPage() {
     if (!user) return null
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -293,15 +293,15 @@ export default function EditProductPage() {
                     <div className="flex items-center gap-4 mb-6">
                         <button
                             onClick={() => router.back()}
-                            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                            className="p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors"
                         >
                             <ArrowLeft size={20} />
                         </button>
                         <div>
-                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+                            <h1 className="text-2xl font-bold text-gray-900">
                                 Edit Product
                             </h1>
-                            <p className="text-gray-500 dark:text-gray-400 text-sm">
+                            <p className="text-gray-500 text-sm">
                                 {loading ? 'Loading...' : `${product?.product_name} (${product?.sku})`}
                             </p>
                         </div>
@@ -326,50 +326,50 @@ export default function EditProductPage() {
                             )}
 
                             {/* Basic Info Card */}
-                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-6">
-                                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+                            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                                <h2 className="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2">
                                     <Package size={20} className="text-primary-600" />
                                     Basic Details
                                 </h2>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Product Name</label>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">Product Name</label>
                                         <input
                                             type="text"
                                             value={product.product_name}
                                             disabled // Keep name read-only or editable if desired
-                                            className="w-full px-4 py-2 bg-gray-100 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg text-gray-500"
+                                            className="w-full px-4 py-2 bg-gray-100 border border-gray-300 rounded-lg text-gray-500"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">SKU</label>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">SKU</label>
                                         <input
                                             type="text"
                                             value={product.sku}
                                             disabled
-                                            className="w-full px-4 py-2 bg-gray-100 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg text-gray-500 font-mono"
+                                            className="w-full px-4 py-2 bg-gray-100 border border-gray-300 rounded-lg text-gray-500 font-mono"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">MRP</label>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">MRP</label>
                                         <div className="relative">
                                             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">₹</span>
                                             <input
                                                 type="number"
                                                 value={mrp}
                                                 onChange={(e) => setMrp(e.target.value)}
-                                                className="w-full pl-8 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500"
+                                                className="w-full pl-8 pr-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500"
                                             />
                                         </div>
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">GST % (Category)</label>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">GST % (Category)</label>
                                         <div className="relative">
                                             <input
                                                 type="number"
                                                 value={product.category?.gst_percent || 18}
                                                 disabled
-                                                className="w-full px-4 py-2 bg-gray-100 dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg text-gray-500"
+                                                className="w-full px-4 py-2 bg-gray-100 border border-gray-300 rounded-lg text-gray-500"
                                             />
                                             <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400">%</span>
                                         </div>
@@ -378,28 +378,28 @@ export default function EditProductPage() {
                             </div>
 
                             {/* Pricing Card */}
-                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-6">
-                                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+                            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                                <h2 className="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2">
                                     <DollarSign size={20} className="text-green-600" />
                                     Pricing Configuration
                                 </h2>
 
                                 <div className="mb-6">
-                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Base Price (Universal)</label>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Base Price (Universal)</label>
                                     <div className="relative max-w-sm">
                                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">₹</span>
                                         <input
                                             type="number"
                                             value={basePrice}
                                             onChange={(e) => setBasePrice(e.target.value)}
-                                            className="w-full pl-8 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500"
+                                            className="w-full pl-8 pr-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500"
                                         />
                                     </div>
                                     <p className="text-xs text-gray-500 mt-1">This is the fallback price if no level price is found.</p>
                                 </div>
 
-                                <div className="border-t border-gray-200 dark:border-slate-700 pt-4">
-                                    <h3 className="text-sm font-medium text-gray-900 dark:text-white mb-4">Customer Level Prices</h3>
+                                <div className="border-t border-gray-200 pt-4">
+                                    <h3 className="text-sm font-medium text-gray-900 mb-4">Customer Level Prices</h3>
                                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                                         {['CF', 'SS', 'Distributor', 'Retailer'].map((label) => {
                                             const key = label === 'Distributor' ? 'dbr' : label.toLowerCase()
@@ -412,7 +412,7 @@ export default function EditProductPage() {
                                                             type="number"
                                                             value={levelPrices[key] || ''}
                                                             onChange={(e) => setLevelPrices({ ...levelPrices, [key]: e.target.value })}
-                                                            className="w-full pl-8 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-primary-500"
+                                                            className="w-full pl-8 pr-4 py-2 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500"
                                                             placeholder="0.00"
                                                         />
                                                     </div>
@@ -424,8 +424,8 @@ export default function EditProductPage() {
                             </div>
 
                             {/* UOM Conversions Card */}
-                            <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm p-6">
-                                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+                            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+                                <h2 className="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2">
                                     <Box size={20} className="text-blue-600" />
                                     Pack Sizes & Conversions
                                 </h2>
@@ -435,7 +435,7 @@ export default function EditProductPage() {
                                 ) : (
                                     <div className="space-y-4">
                                         {conversions.map((conv, idx) => (
-                                            <div key={conv.id} className="flex items-center gap-3 bg-gray-50 dark:bg-slate-900 p-3 rounded-lg border border-gray-200 dark:border-slate-700">
+                                            <div key={conv.id} className="flex items-center gap-3 bg-gray-50 p-3 rounded-lg border border-gray-200">
                                                 <div className="flex-1 flex items-center gap-2 text-sm">
                                                     <span className="font-medium">1 {getUomCode(conv.from_uom_id)}</span>
                                                     <span className="text-gray-400">=</span>
@@ -448,7 +448,7 @@ export default function EditProductPage() {
                                                             newConvs[idx].conversion_factor = newVal
                                                             setConversions(newConvs)
                                                         }}
-                                                        className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded text-center"
+                                                        className="w-20 px-2 py-1 bg-white border border-gray-300 rounded text-center"
                                                     />
                                                     <span className="font-medium">{getUomCode(conv.to_uom_id)}</span>
                                                 </div>

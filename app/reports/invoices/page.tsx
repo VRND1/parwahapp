@@ -41,6 +41,7 @@ interface InvoiceRow {
     order_id: string
     customer_id: string
     customer_name: string
+    seller_id: string | null
     customer_level_snapshot: string | null
     price_list_id: string | null
     price_list_name: string | null
@@ -119,25 +120,25 @@ export default function InvoiceRegisterPage() {
     const getStatusBadge = (status: string, type: 'payment' | 'invoice' | 'dispatch') => {
         const configs = {
             payment: {
-                paid: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-                partial: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-                unpaid: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-                pending: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
+                paid: 'bg-green-100 text-green-700  ',
+                partial: 'bg-orange-100 text-orange-700  ',
+                unpaid: 'bg-red-100 text-red-700  ',
+                pending: 'bg-yellow-100 text-yellow-700  '
             },
             invoice: {
-                confirmed: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-                pending: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400',
-                cancelled: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+                confirmed: 'bg-blue-100 text-blue-700  ',
+                pending: 'bg-gray-100 text-gray-600  ',
+                cancelled: 'bg-red-100 text-red-700  '
             },
             dispatch: {
-                dispatched: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-                pending: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
-                not_dispatched: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
+                dispatched: 'bg-green-100 text-green-700  ',
+                pending: 'bg-yellow-100 text-yellow-700  ',
+                not_dispatched: 'bg-gray-100 text-gray-600  '
             }
         }
 
         const colorClass = configs[type][status as keyof typeof configs[typeof type]] ||
-            'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400'
+            'bg-gray-100 text-gray-600  '
 
         return (
             <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${colorClass}`}>
@@ -367,7 +368,7 @@ export default function InvoiceRegisterPage() {
             header: 'Invoice No',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium font-mono">
+                <span className="text-gray-900 font-medium font-mono">
                     {row.invoice_number}
                 </span>
             )
@@ -377,7 +378,7 @@ export default function InvoiceRegisterPage() {
             header: 'Date',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatDate(row.invoice_date)}
                 </span>
             )
@@ -388,9 +389,9 @@ export default function InvoiceRegisterPage() {
             sortable: true,
             render: (row) => (
                 <div>
-                    <span className="text-gray-700 dark:text-gray-300">{row.customer_name}</span>
+                    <span className="text-gray-700">{row.customer_name}</span>
                     {row.customer_level_snapshot && (
-                        <span className="ml-2 px-1.5 py-0.5 text-xs bg-gray-100 dark:bg-gray-700 rounded">
+                        <span className="ml-2 px-1.5 py-0.5 text-xs bg-gray-100 rounded">
                             {row.customer_level_snapshot}
                         </span>
                     )}
@@ -401,7 +402,7 @@ export default function InvoiceRegisterPage() {
             key: 'price_list_name',
             header: 'Price List',
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-400 text-sm">
+                <span className="text-gray-500 text-sm">
                     {row.price_list_name || '-'}
                 </span>
             )
@@ -411,7 +412,7 @@ export default function InvoiceRegisterPage() {
             header: 'Subtotal',
             align: 'right',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatCurrency(row.subtotal_taxable)}
                 </span>
             )
@@ -421,7 +422,7 @@ export default function InvoiceRegisterPage() {
             header: 'Discount',
             align: 'right',
             render: (row) => (
-                <span className={row.discount_amount > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-gray-400 dark:text-gray-500'}>
+                <span className={row.discount_amount > 0 ? 'text-amber-600  font-medium' : 'text-gray-400 '}>
                     {row.discount_amount > 0 ? (
                         <span title={row.discount_type === 'PERCENT' ? `${row.discount_value}%` : 'Fixed'}>
                             {formatCurrency(row.discount_amount)}
@@ -435,7 +436,7 @@ export default function InvoiceRegisterPage() {
             header: 'Taxable',
             align: 'right',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatCurrency(row.taxable_after_discount || row.subtotal_taxable)}
                 </span>
             )
@@ -445,7 +446,7 @@ export default function InvoiceRegisterPage() {
             header: 'GST',
             align: 'right',
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-500">
+                <span className="text-gray-500">
                     {formatCurrency(row.gst_amount)}
                 </span>
             )
@@ -456,7 +457,7 @@ export default function InvoiceRegisterPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="font-bold text-gray-900 dark:text-white">
+                <span className="font-bold text-gray-900">
                     {formatCurrency(row.grand_total)}
                 </span>
             )
@@ -466,7 +467,7 @@ export default function InvoiceRegisterPage() {
             header: 'Paid',
             align: 'right',
             render: (row) => (
-                <span className="text-green-600 dark:text-green-400">
+                <span className="text-green-600">
                     {formatCurrency(row.paid_amount)}
                 </span>
             )
@@ -476,7 +477,7 @@ export default function InvoiceRegisterPage() {
             header: 'Balance',
             align: 'right',
             render: (row) => (
-                <span className={row.balance_due > 0 ? 'text-red-600 dark:text-red-400 font-medium' : 'text-gray-500'}>
+                <span className={row.balance_due > 0 ? 'text-red-600  font-medium' : 'text-gray-500'}>
                     {formatCurrency(row.balance_due)}
                 </span>
             )
@@ -505,7 +506,7 @@ export default function InvoiceRegisterPage() {
                         setDeleteConfirmOrderId(row.order_id)
                         setDeleteError(null)
                     }}
-                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors"
                     title="Delete Invoice (will also delete payments and reset dispatch)"
                 >
                     <Trash2 size={16} />
@@ -536,14 +537,14 @@ export default function InvoiceRegisterPage() {
         >
             {/* Permission Error */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
+                            <p className="text-red-800 font-semibold">
                                 Backend Permission Issue
                             </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                             <p className="text-red-500 text-xs mt-2">
                                 Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_invoice_register TO authenticated;</code>
                             </p>
@@ -554,12 +555,12 @@ export default function InvoiceRegisterPage() {
 
             {/* Generic Error */}
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -567,11 +568,11 @@ export default function InvoiceRegisterPage() {
 
             {/* Success Message */}
             {successMessage && (
-                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+                <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-green-800 dark:text-green-200 font-medium">{successMessage}</p>
+                            <p className="text-green-800 font-medium">{successMessage}</p>
                         </div>
                         <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-400 hover:text-green-600">
                             <X size={18} />
@@ -583,9 +584,9 @@ export default function InvoiceRegisterPage() {
             {/* Delete Confirmation Modal */}
             {deleteConfirmId && (
                 <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-red-50 dark:bg-red-900/20">
-                            <h3 className="text-lg font-semibold text-red-800 dark:text-red-200">Confirm Delete Invoice</h3>
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-red-50">
+                            <h3 className="text-lg font-semibold text-red-800">Confirm Delete Invoice</h3>
                             <button
                                 onClick={() => {
                                     setDeleteConfirmId(null)
@@ -599,11 +600,11 @@ export default function InvoiceRegisterPage() {
                             </button>
                         </div>
                         <div className="p-6">
-                            <p className="text-gray-700 dark:text-gray-300 mb-2">
-                                Are you sure you want to delete invoice <strong className="text-gray-900 dark:text-white">{deleteConfirmInvoice}</strong>?
+                            <p className="text-gray-700 mb-2">
+                                Are you sure you want to delete invoice <strong className="text-gray-900">{deleteConfirmInvoice}</strong>?
                             </p>
-                            <div className="text-sm text-gray-500 dark:text-gray-400 mb-4 space-y-1">
-                                <p className="font-medium text-gray-600 dark:text-gray-300">This will automatically:</p>
+                            <div className="text-sm text-gray-500 mb-4 space-y-1">
+                                <p className="font-medium text-gray-600">This will automatically:</p>
                                 <ul className="list-disc list-inside pl-2 space-y-0.5">
                                     <li>Delete all payments linked to this invoice</li>
                                     <li>Reset the order's dispatch status</li>
@@ -613,8 +614,8 @@ export default function InvoiceRegisterPage() {
                             </div>
 
                             {deleteError && (
-                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-                                    <p className="text-red-600 dark:text-red-400 text-sm">{deleteError}</p>
+                                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                                    <p className="text-red-600 text-sm">{deleteError}</p>
                                 </div>
                             )}
 
@@ -626,7 +627,7 @@ export default function InvoiceRegisterPage() {
                                         setDeleteConfirmOrderId(null)
                                         setDeleteError(null)
                                     }}
-                                    className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 :bg-slate-600 transition-colors"
                                     disabled={deleting}
                                 >
                                     Cancel
@@ -660,7 +661,7 @@ export default function InvoiceRegisterPage() {
                     label="Total Invoices"
                     value={kpis.total_invoices}
                     icon={<FileText size={24} />}
-                    iconBgColor="bg-primary-100 dark:bg-primary-900/30"
+                    iconBgColor="bg-primary-100 "
                     iconColor="text-primary-600"
                     loading={loading}
                 />
@@ -668,7 +669,7 @@ export default function InvoiceRegisterPage() {
                     label="Total Sales"
                     value={formatCurrency(kpis.total_sales)}
                     icon={<DollarSign size={24} />}
-                    iconBgColor="bg-green-100 dark:bg-green-900/30"
+                    iconBgColor="bg-green-100 "
                     iconColor="text-green-600"
                     loading={loading}
                 />
@@ -676,7 +677,7 @@ export default function InvoiceRegisterPage() {
                     label="Total Collected"
                     value={formatCurrency(kpis.total_paid)}
                     icon={<CreditCard size={24} />}
-                    iconBgColor="bg-blue-100 dark:bg-blue-900/30"
+                    iconBgColor="bg-blue-100 "
                     iconColor="text-blue-600"
                     subtitle={`${kpis.paid_count} paid invoices`}
                     loading={loading}
@@ -685,7 +686,7 @@ export default function InvoiceRegisterPage() {
                     label="Outstanding"
                     value={formatCurrency(kpis.total_balance)}
                     icon={<CheckCircle size={24} />}
-                    iconBgColor="bg-orange-100 dark:bg-orange-900/30"
+                    iconBgColor="bg-orange-100 "
                     iconColor="text-orange-600"
                     subtitle={`${kpis.pending_count} pending`}
                     loading={loading}
@@ -693,7 +694,7 @@ export default function InvoiceRegisterPage() {
             </KPIGrid>
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex-1 min-w-[180px] max-w-xs">
                         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -702,31 +703,31 @@ export default function InvoiceRegisterPage() {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search customer, invoice..."
-                            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">From:</label>
+                        <label className="text-sm text-gray-600">From:</label>
                         <input
                             type="date"
                             value={dateFrom}
                             onChange={(e) => setDateFrom(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">To:</label>
+                        <label className="text-sm text-gray-600">To:</label>
                         <input
                             type="date"
                             value={dateTo}
                             onChange={(e) => setDateTo(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <select
                         value={paymentStatus}
                         onChange={(e) => setPaymentStatus(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                        className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                     >
                         <option value="">All Payment Status</option>
                         <option value="paid">Paid</option>
@@ -754,7 +755,7 @@ export default function InvoiceRegisterPage() {
 
             {/* Table */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Invoice Register ({data.length})
                 </h2>
             </div>

@@ -198,7 +198,7 @@ export default function DailySalesReportPage() {
             header: 'Date',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium">
+                <span className="text-gray-900 font-medium">
                     {formatDate(row.sales_date)}
                 </span>
             )
@@ -209,7 +209,7 @@ export default function DailySalesReportPage() {
             align: 'center',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300 font-medium">
+                <span className="text-gray-700 font-medium">
                     {row.invoices_count}
                 </span>
             )
@@ -220,7 +220,7 @@ export default function DailySalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {formatCurrency(row.taxable_total)}
                 </span>
             )
@@ -231,7 +231,7 @@ export default function DailySalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-500 dark:text-gray-500">
+                <span className="text-gray-500">
                     {formatCurrency(row.gst_total)}
                 </span>
             )
@@ -242,7 +242,7 @@ export default function DailySalesReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className="font-bold text-green-600 dark:text-green-400">
+                <span className="font-bold text-green-600">
                     {formatCurrency(row.grand_total)}
                 </span>
             )
@@ -274,14 +274,14 @@ export default function DailySalesReportPage() {
         >
             {/* Permission Error */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">
+                            <p className="text-red-800 font-semibold">
                                 Backend Permission Issue
                             </p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                             <p className="text-red-500 text-xs mt-2">
                                 Views need SELECT grants / RLS policies. Run: <code className="bg-red-100 px-1 rounded">GRANT SELECT ON v_sales_summary_daily TO authenticated;</code>
                             </p>
@@ -292,12 +292,12 @@ export default function DailySalesReportPage() {
 
             {/* Generic Error */}
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -309,7 +309,7 @@ export default function DailySalesReportPage() {
                     label="Total Days"
                     value={kpis.total_days}
                     icon={<Calendar size={24} />}
-                    iconBgColor="bg-blue-100 dark:bg-blue-900/30"
+                    iconBgColor="bg-blue-100 "
                     iconColor="text-blue-600"
                     loading={loading}
                 />
@@ -317,7 +317,7 @@ export default function DailySalesReportPage() {
                     label="Total Invoices"
                     value={kpis.total_invoices}
                     icon={<FileText size={24} />}
-                    iconBgColor="bg-primary-100 dark:bg-primary-900/30"
+                    iconBgColor="bg-primary-100 "
                     iconColor="text-primary-600"
                     loading={loading}
                 />
@@ -325,7 +325,7 @@ export default function DailySalesReportPage() {
                     label="Total Sales"
                     value={formatCurrency(kpis.total_sales)}
                     icon={<DollarSign size={24} />}
-                    iconBgColor="bg-green-100 dark:bg-green-900/30"
+                    iconBgColor="bg-green-100 "
                     iconColor="text-green-600"
                     loading={loading}
                 />
@@ -333,31 +333,31 @@ export default function DailySalesReportPage() {
                     label="Total GST"
                     value={formatCurrency(kpis.total_gst)}
                     icon={<Percent size={24} />}
-                    iconBgColor="bg-orange-100 dark:bg-orange-900/30"
+                    iconBgColor="bg-orange-100 "
                     iconColor="text-orange-600"
                     loading={loading}
                 />
             </KPIGrid>
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">From:</label>
+                        <label className="text-sm text-gray-600">From:</label>
                         <input
                             type="date"
                             value={dateFrom}
                             onChange={(e) => setDateFrom(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">To:</label>
+                        <label className="text-sm text-gray-600">To:</label>
                         <input
                             type="date"
                             value={dateTo}
                             onChange={(e) => setDateTo(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <button
@@ -381,7 +381,7 @@ export default function DailySalesReportPage() {
 
             {/* Table */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Daily Sales ({data.length} days)
                 </h2>
             </div>

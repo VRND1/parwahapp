@@ -283,13 +283,13 @@ export default function UomConversionsPage() {
     // ─── Loading / guard states ───────────────────────────────────────────
     if (!isSupabaseConfigured()) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900 p-4">
-                <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-xl shadow-lg p-8 text-center">
-                    <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+            <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+                <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+                    <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
                         <AlertCircle className="text-red-600" size={32} />
                     </div>
-                    <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">Configuration Required</h1>
-                    <p className="text-gray-500 dark:text-gray-400 mb-6">Supabase is not configured. Please check your .env file.</p>
+                    <h1 className="text-xl font-bold text-gray-900 mb-2">Configuration Required</h1>
+                    <p className="text-gray-500 mb-6">Supabase is not configured. Please check your .env file.</p>
                 </div>
             </div>
         )
@@ -297,10 +297,10 @@ export default function UomConversionsPage() {
 
     if (authLoading || loadingData) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900">
+            <div className="min-h-screen flex items-center justify-center bg-gray-50">
                 <div className="text-center">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                    <p className="text-gray-500 dark:text-gray-400">Loading UOM conversions…</p>
+                    <p className="text-gray-500">Loading UOM conversions…</p>
                 </div>
             </div>
         )
@@ -310,13 +310,13 @@ export default function UomConversionsPage() {
 
     if (!canManageProducts) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-900 p-4">
-                <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-xl shadow-lg p-8 text-center">
-                    <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+            <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+                <div className="max-w-md w-full bg-white rounded-xl shadow-lg p-8 text-center">
+                    <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
                         <ShieldCheck className="text-red-600" size={32} />
                     </div>
-                    <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">Access Denied</h1>
-                    <p className="text-gray-500 dark:text-gray-400 mb-6">
+                    <h1 className="text-xl font-bold text-gray-900 mb-2">Access Denied</h1>
+                    <p className="text-gray-500 mb-6">
                         Only Super Admin and Operations Admin can manage product UOM conversions.
                     </p>
                     <button
@@ -332,7 +332,7 @@ export default function UomConversionsPage() {
 
     // ─── Render ───────────────────────────────────────────────────────────
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900">
+        <div className="min-h-screen bg-gray-50">
             <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
             <div className="sidebar-offset transition-all duration-300">
@@ -343,17 +343,17 @@ export default function UomConversionsPage() {
                     <div className="flex items-center gap-3 mb-6">
                         <button
                             onClick={() => router.back()}
-                            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                            className="p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-700 rounded-lg transition-colors"
                             title="Go Back"
                         >
                             <ArrowLeft size={20} />
                         </button>
                         <div>
-                            <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
+                            <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
                                 <Ruler className="text-primary-600" size={28} />
                                 UOM Conversions
                             </h1>
-                            <p className="text-gray-500 dark:text-gray-400 mt-1">
+                            <p className="text-gray-500 mt-1">
                                 Step 2 of 3 — Define unit-of-measure conversion factors
                             </p>
                         </div>
@@ -361,39 +361,39 @@ export default function UomConversionsPage() {
 
                     {/* Step Indicator */}
                     <div className="mb-6 flex items-center gap-2 text-sm flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 font-medium">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-green-100 text-green-700 font-medium">
                             <CheckCircle size={14} />
                             Product Details
                         </span>
-                        <span className="text-gray-300 dark:text-slate-600">→</span>
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 font-medium">
+                        <span className="text-gray-300">→</span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-100 text-primary-700 font-medium">
                             <span className="w-5 h-5 rounded-full bg-primary-600 text-white flex items-center justify-center text-xs font-bold">2</span>
                             UOM Conversions
                         </span>
-                        <span className="text-gray-300 dark:text-slate-600">→</span>
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-400 dark:text-gray-500 font-medium">
-                            <span className="w-5 h-5 rounded-full bg-gray-300 dark:bg-slate-600 text-white flex items-center justify-center text-xs font-bold">3</span>
+                        <span className="text-gray-300">→</span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 text-gray-400 font-medium">
+                            <span className="w-5 h-5 rounded-full bg-gray-300 text-white flex items-center justify-center text-xs font-bold">3</span>
                             Pricing
                         </span>
                     </div>
 
                     {/* Product Info Card */}
                     {productInfo && (
-                        <div className="mb-6 p-4 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-sm">
+                        <div className="mb-6 p-4 bg-white border border-gray-200 rounded-xl shadow-sm">
                             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
                                 <div className="flex items-center gap-2">
                                     <Package size={16} className="text-gray-400" />
-                                    <span className="text-gray-500 dark:text-gray-400">Product:</span>
-                                    <span className="font-semibold text-gray-900 dark:text-white">{productInfo.product_name}</span>
+                                    <span className="text-gray-500">Product:</span>
+                                    <span className="font-semibold text-gray-900">{productInfo.product_name}</span>
                                 </div>
                                 <div className="flex items-center gap-2">
-                                    <span className="text-gray-500 dark:text-gray-400">SKU:</span>
-                                    <code className="px-2 py-0.5 bg-gray-100 dark:bg-slate-700 rounded text-xs font-mono text-gray-700 dark:text-gray-300">{productInfo.sku}</code>
+                                    <span className="text-gray-500">SKU:</span>
+                                    <code className="px-2 py-0.5 bg-gray-100 rounded text-xs font-mono text-gray-700">{productInfo.sku}</code>
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <Ruler size={16} className="text-gray-400" />
-                                    <span className="text-gray-500 dark:text-gray-400">Base UOM:</span>
-                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 text-xs font-bold">
+                                    <span className="text-gray-500">Base UOM:</span>
+                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-primary-100 text-primary-700 text-xs font-bold">
                                         {baseUomCode}
                                     </span>
                                 </div>
@@ -403,11 +403,11 @@ export default function UomConversionsPage() {
 
                     {/* Status Messages */}
                     {error && (
-                        <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start gap-3 animate-in fade-in duration-200">
+                        <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3 animate-in fade-in duration-200">
                             <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
                             <div className="flex-1">
-                                <p className="text-red-800 dark:text-red-200 font-medium">Error</p>
-                                <p className="text-red-600 dark:text-red-300 text-sm mt-0.5">{error}</p>
+                                <p className="text-red-800 font-medium">Error</p>
+                                <p className="text-red-600 text-sm mt-0.5">{error}</p>
                             </div>
                             <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600 transition-colors">
                                 <X size={18} />
@@ -416,11 +416,11 @@ export default function UomConversionsPage() {
                     )}
 
                     {success && (
-                        <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl flex items-start gap-3 animate-in fade-in duration-200">
+                        <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl flex items-start gap-3 animate-in fade-in duration-200">
                             <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
                             <div className="flex-1">
-                                <p className="text-green-800 dark:text-green-200 font-medium">Success</p>
-                                <p className="text-green-600 dark:text-green-300 text-sm mt-0.5">{success}</p>
+                                <p className="text-green-800 font-medium">Success</p>
+                                <p className="text-green-600 text-sm mt-0.5">{success}</p>
                             </div>
                             <button onClick={() => setSuccess(null)} className="text-green-400 hover:text-green-600 transition-colors">
                                 <X size={18} />
@@ -429,16 +429,16 @@ export default function UomConversionsPage() {
                     )}
 
                     {/* Conversions Table Card */}
-                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
 
                         {/* Card Header */}
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 bg-gradient-to-r from-primary-50 to-blue-50 dark:from-primary-900/20 dark:to-blue-900/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="px-6 py-4 border-b border-gray-100 bg-gradient-to-r from-primary-50 to-blue-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                             <div>
-                                <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                                <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
                                     <RefreshCw size={20} className="text-primary-600" />
                                     Conversion Edges
                                 </h2>
-                                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                                <p className="text-sm text-gray-500 mt-1">
                                     Define how different UOMs relate for this product (e.g. 1 CARTON = 12 PCS)
                                 </p>
                             </div>
@@ -446,7 +446,7 @@ export default function UomConversionsPage() {
                                 type="button"
                                 onClick={addRow}
                                 disabled={saving}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 border border-primary-200 dark:border-primary-800 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-primary-700 bg-primary-50 border border-primary-200 rounded-lg hover:bg-primary-100 :bg-primary-900/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 <Plus size={16} />
                                 Add Row
@@ -457,21 +457,21 @@ export default function UomConversionsPage() {
                         <div className="overflow-x-auto">
                             <table className="w-full min-w-[600px]">
                                 <thead>
-                                    <tr className="border-b border-gray-100 dark:border-slate-700">
-                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">#</th>
-                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">From UOM</th>
-                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">To UOM</th>
-                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Multiplier</th>
-                                        <th className="px-6 py-3 text-center text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider w-20">Action</th>
+                                    <tr className="border-b border-gray-100">
+                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 uppercase tracking-wider">#</th>
+                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 uppercase tracking-wider">From UOM</th>
+                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 uppercase tracking-wider">To UOM</th>
+                                        <th className="px-6 py-3 text-left text-[10px] font-bold text-gray-500 uppercase tracking-wider">Multiplier</th>
+                                        <th className="px-6 py-3 text-center text-[10px] font-bold text-gray-500 uppercase tracking-wider w-20">Action</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-gray-50 dark:divide-slate-700/50">
+                                <tbody className="divide-y divide-gray-50">
                                     {edges.length === 0 && (
                                         <tr>
                                             <td colSpan={5} className="px-6 py-12 text-center">
                                                 <div className="flex flex-col items-center gap-2">
-                                                    <RefreshCw size={32} className="text-gray-300 dark:text-slate-600" />
-                                                    <p className="text-gray-400 dark:text-gray-500 text-sm">No conversion rows yet.</p>
+                                                    <RefreshCw size={32} className="text-gray-300" />
+                                                    <p className="text-gray-400 text-sm">No conversion rows yet.</p>
                                                     <button
                                                         type="button"
                                                         onClick={addRow}
@@ -491,10 +491,10 @@ export default function UomConversionsPage() {
                                         const isBadMult = edge.multiplier !== '' && (isNaN(multNum) || multNum <= 0)
 
                                         return (
-                                            <tr key={idx} className={`transition-colors ${isSameUom ? 'bg-red-50/50 dark:bg-red-900/10' : 'hover:bg-gray-50 dark:hover:bg-slate-700/30'}`}>
+                                            <tr key={idx} className={`transition-colors ${isSameUom ? 'bg-red-50/50 ' : 'hover:bg-gray-50 :bg-slate-700/30'}`}>
                                                 {/* Row number */}
                                                 <td className="px-6 py-3">
-                                                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-100 dark:bg-slate-700 text-xs font-bold text-gray-500 dark:text-gray-400">
+                                                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-100 text-xs font-bold text-gray-500">
                                                         {rowNum}
                                                     </span>
                                                 </td>
@@ -505,7 +505,7 @@ export default function UomConversionsPage() {
                                                         value={edge.from_uom_id}
                                                         onChange={(e) => updateEdge(idx, 'from_uom_id', e.target.value)}
                                                         disabled={saving}
-                                                        className={`w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isSameUom ? 'border-red-300 dark:border-red-700' : 'border-gray-300 dark:border-slate-600'}`}
+                                                        className={`w-full px-3 py-2 border rounded-lg bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isSameUom ? 'border-red-300 ' : 'border-gray-300 '}`}
                                                     >
                                                         <option value="">Select UOM</option>
                                                         {uoms.map(u => (
@@ -520,7 +520,7 @@ export default function UomConversionsPage() {
                                                         value={edge.to_uom_id}
                                                         onChange={(e) => updateEdge(idx, 'to_uom_id', e.target.value)}
                                                         disabled={saving}
-                                                        className={`w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isSameUom ? 'border-red-300 dark:border-red-700' : 'border-gray-300 dark:border-slate-600'}`}
+                                                        className={`w-full px-3 py-2 border rounded-lg bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isSameUom ? 'border-red-300 ' : 'border-gray-300 '}`}
                                                     >
                                                         <option value="">Select UOM</option>
                                                         {uoms.map(u => (
@@ -542,7 +542,7 @@ export default function UomConversionsPage() {
                                                         onChange={(e) => updateEdge(idx, 'multiplier', e.target.value)}
                                                         placeholder="e.g. 12"
                                                         disabled={saving}
-                                                        className={`w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isBadMult ? 'border-red-300 dark:border-red-700' : 'border-gray-300 dark:border-slate-600'}`}
+                                                        className={`w-full px-3 py-2 border rounded-lg bg-white text-gray-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${isBadMult ? 'border-red-300 ' : 'border-gray-300 '}`}
                                                     />
                                                     {isBadMult && (
                                                         <p className="text-[10px] text-red-500 mt-1">Must be &gt; 0</p>
@@ -555,7 +555,7 @@ export default function UomConversionsPage() {
                                                         type="button"
                                                         onClick={() => removeRow(idx)}
                                                         disabled={saving}
-                                                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                                         title="Remove row"
                                                     >
                                                         <Trash2 size={16} />
@@ -569,12 +569,12 @@ export default function UomConversionsPage() {
                         </div>
 
                         {/* Card Footer */}
-                        <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/50 flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex flex-col sm:flex-row items-center justify-between gap-3">
                             <button
                                 type="button"
                                 onClick={addRow}
                                 disabled={saving}
-                                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 :bg-slate-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 <Plus size={16} />
                                 Add Row
@@ -616,16 +616,16 @@ export default function UomConversionsPage() {
                     )}
 
                     {/* Info panel */}
-                    <div className="mt-6 p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl">
+                    <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-xl">
                         <div className="flex items-start gap-3">
-                            <Ruler className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" size={20} />
-                            <div className="text-sm text-blue-700 dark:text-blue-300">
+                            <Ruler className="text-blue-600 shrink-0 mt-0.5" size={20} />
+                            <div className="text-sm text-blue-700">
                                 <p className="font-medium mb-1">About UOM Conversions</p>
-                                <ul className="list-disc pl-4 space-y-1 text-blue-600 dark:text-blue-400">
+                                <ul className="list-disc pl-4 space-y-1 text-blue-600">
                                     <li>Each row defines a directional conversion: <strong>1 × From UOM = Multiplier × To UOM</strong>.</li>
-                                    <li>Example: 1 CARTON = 12 PCS means the multiplier is <code className="text-xs bg-blue-100 dark:bg-blue-800/40 px-1.5 py-0.5 rounded font-mono">12</code>.</li>
+                                    <li>Example: 1 CARTON = 12 PCS means the multiplier is <code className="text-xs bg-blue-100 px-1.5 py-0.5 rounded font-mono">12</code>.</li>
                                     <li>The base UOM (<strong>{baseUomCode}</strong>) is set during product creation and cannot be changed here.</li>
-                                    <li>Data is saved via the <code className="text-xs bg-blue-100 dark:bg-blue-800/40 px-1.5 py-0.5 rounded font-mono">upsert_product_uom_edges_v1</code> RPC — existing edges for this product will be replaced.</li>
+                                    <li>Data is saved via the <code className="text-xs bg-blue-100 px-1.5 py-0.5 rounded font-mono">upsert_product_uom_edges_v1</code> RPC — existing edges for this product will be replaced.</li>
                                 </ul>
                             </div>
                         </div>

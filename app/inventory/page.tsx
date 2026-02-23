@@ -20,7 +20,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
-import { useTheme } from '@/lib/theme-context'
+
 import { supabase } from '@/lib/supabase'
 import {
   fetchProductCategories,
@@ -62,7 +62,7 @@ interface InventoryWithProduct extends InventoryItem {
 
 export default function InventoryPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
-  const { resolvedTheme } = useTheme()
+  
   const router = useRouter()
   const [inventory, setInventory] = useState<InventoryWithProduct[]>([])
   const [loading, setLoading] = useState(true)
@@ -1001,9 +1001,9 @@ export default function InventoryPage() {
                     ) : (
                       <div className="border border-gray-200 rounded-lg overflow-hidden">
                         {/* Quick Add Toolbar - NEW! */}
-                        <div className="bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 px-4 py-3 border-b border-gray-200">
+                        <div className="bg-gradient-to-r from-green-50 to-emerald-50 px-4 py-3 border-b border-gray-200">
                           <div className="flex flex-wrap items-center gap-3">
-                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Quick Add:</span>
+                            <span className="text-sm font-medium text-gray-700">Quick Add:</span>
                             <div className="flex items-center gap-2">
                               <input
                                 type="number"
@@ -1262,14 +1262,14 @@ export default function InventoryPage() {
                         className="w-full px-6 py-4 flex items-center justify-between bg-gray-50 hover:bg-gray-100 transition-colors"
                       >
                         <div className="flex items-center gap-3">
-                          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                          <h3 className="text-lg font-semibold text-gray-900">
                             {category?.name || 'Unknown Category'}
                           </h3>
-                          <span className={`${resolvedTheme === 'dark' ? 'bg-primary-600 text-white' : 'bg-primary-100 text-primary-700'} px-2.5 py-0.5 text-sm font-medium rounded-full`}>
+                          <span className={`${false ? 'bg-primary-600 text-white' : 'bg-primary-100 text-primary-700'} px-2.5 py-0.5 text-sm font-medium rounded-full`}>
                             {items.length} items
                           </span>
                         </div>
-                        {isExpanded ? <ChevronUp size={20} className="dark:text-gray-400" /> : <ChevronDown size={20} className="dark:text-gray-400" />}
+                        {isExpanded ? <ChevronUp size={20} className="" /> : <ChevronDown size={20} className="" />}
                       </button>
 
                       {isExpanded && (
@@ -1373,10 +1373,10 @@ export default function InventoryPage() {
                                     <td className="px-6 py-4 text-center">
                                       <div className="flex flex-col items-center">
                                         <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
-                                          ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                          ? (false ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
                                           : item.quantity < 10
-                                            ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
-                                            : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                            ? (false ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                            : (false ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
                                           }`}>
                                           <span className="font-bold">{displayData.formatted}</span>
                                           <span className="text-xs opacity-80">{displayData.uom}</span>
@@ -1436,10 +1436,10 @@ export default function InventoryPage() {
                               </td>
                               <td className="px-6 py-4 text-center">
                                 <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
-                                  ? (resolvedTheme === 'dark' ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
+                                  ? (false ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
                                   : item.quantity < 10
-                                    ? (resolvedTheme === 'dark' ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
-                                    : (resolvedTheme === 'dark' ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
+                                    ? (false ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
+                                    : (false ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
                                   }`}>
                                   {item.quantity}
                                 </span>

@@ -327,7 +327,7 @@ export default function PaymentsReportPage() {
             render: (row) => (
                 <button
                     onClick={() => setSelectedReceipt(row)}
-                    className="font-mono text-primary-600 dark:text-primary-400 hover:underline font-medium"
+                    className="font-mono text-primary-600 hover:underline font-medium"
                 >
                     {row.receipt_no || '-'}
                 </button>
@@ -338,7 +338,7 @@ export default function PaymentsReportPage() {
             header: 'Date',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white">
+                <span className="text-gray-900">
                     {formatDate(row.payment_date)}
                 </span>
             )
@@ -348,7 +348,7 @@ export default function PaymentsReportPage() {
             header: 'Customer',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-700 dark:text-gray-300 font-medium">
+                <span className="text-gray-700 font-medium">
                     {row.customer_name || 'Unknown'}
                 </span>
             )
@@ -358,7 +358,7 @@ export default function PaymentsReportPage() {
             header: 'Order',
             sortable: true,
             render: (row) => (
-                <span className="text-gray-900 dark:text-white font-medium">
+                <span className="text-gray-900 font-medium">
                     {row.order_number || '-'}
                 </span>
             )
@@ -374,12 +374,12 @@ export default function PaymentsReportPage() {
                     return (
                         <div className="flex flex-wrap gap-1">
                             {invoiceList.slice(0, 2).map((inv, idx) => (
-                                <span key={idx} className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300">
+                                <span key={idx} className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
                                     {inv.trim()}
                                 </span>
                             ))}
                             {invoiceList.length > 2 && (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300" title={invoices}>
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600" title={invoices}>
                                     +{invoiceList.length - 2}
                                 </span>
                             )}
@@ -395,7 +395,7 @@ export default function PaymentsReportPage() {
             align: 'right',
             sortable: true,
             render: (row) => (
-                <span className={`font-bold ${row.status === 'VOID' ? 'text-gray-400 line-through' : 'text-green-600 dark:text-green-400'}`}>
+                <span className={`font-bold ${row.status === 'VOID' ? 'text-gray-400 line-through' : 'text-green-600 '}`}>
                     {formatCurrency(row.amount_received)}
                 </span>
             )
@@ -408,7 +408,7 @@ export default function PaymentsReportPage() {
                 return (
                     <div className="flex items-center gap-2">
                         {icon}
-                        <span className="text-gray-600 dark:text-gray-400 text-sm">{label}</span>
+                        <span className="text-gray-600 text-sm">{label}</span>
                     </div>
                 )
             }
@@ -417,7 +417,7 @@ export default function PaymentsReportPage() {
             key: 'entered_by_name',
             header: 'Entered By',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400 text-sm">
+                <span className="text-gray-600 text-sm">
                     {row.entered_by_name || 'System'}
                 </span>
             )
@@ -427,8 +427,8 @@ export default function PaymentsReportPage() {
             header: 'Status',
             render: (row) => (
                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${row.status === 'POSTED'
-                        ? 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300'
-                        : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                        ? 'bg-green-100 text-green-800  '
+                        : 'bg-red-100 text-red-800  '
                     }`}>
                     {row.status}
                 </span>
@@ -439,7 +439,7 @@ export default function PaymentsReportPage() {
             header: 'Balance After',
             align: 'right',
             render: (row) => (
-                <span className="text-gray-600 dark:text-gray-400">
+                <span className="text-gray-600">
                     {row.balance_after_receipt !== null ? formatCurrency(row.balance_after_receipt) : '-'}
                 </span>
             )
@@ -453,7 +453,7 @@ export default function PaymentsReportPage() {
                 <div className="flex items-center justify-center gap-1">
                     <button
                         onClick={() => setSelectedReceipt(row)}
-                        className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors"
+                        className="p-2 text-gray-400 hover:text-primary-600 hover:bg-primary-50 :bg-primary-900/20 rounded-lg transition-colors"
                         title="View Receipt"
                     >
                         <Eye size={16} />
@@ -466,7 +466,7 @@ export default function PaymentsReportPage() {
                                 setVoidError(null)
                                 setVoidReason('')
                             }}
-                            className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                            className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 :bg-red-900/20 rounded-lg transition-colors"
                             title="Void Receipt"
                         >
                             <Ban size={16} />
@@ -499,24 +499,24 @@ export default function PaymentsReportPage() {
         >
             {/* Error Messages */}
             {isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-semibold">Backend Permission Issue</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-semibold">Backend Permission Issue</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
             )}
 
             {error && !isPermissionError && (
-                <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl">
+                <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
                         <div>
-                            <p className="text-red-800 dark:text-red-200 font-medium">Error loading data</p>
-                            <p className="text-red-600 dark:text-red-300 text-sm mt-1">{error}</p>
+                            <p className="text-red-800 font-medium">Error loading data</p>
+                            <p className="text-red-600 text-sm mt-1">{error}</p>
                         </div>
                     </div>
                 </div>
@@ -524,10 +524,10 @@ export default function PaymentsReportPage() {
 
             {/* Success Message */}
             {successMessage && (
-                <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl">
+                <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-xl">
                     <div className="flex items-start gap-3">
                         <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
-                        <p className="text-green-800 dark:text-green-200 font-medium">{successMessage}</p>
+                        <p className="text-green-800 font-medium">{successMessage}</p>
                         <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-400 hover:text-green-600">
                             <X size={18} />
                         </button>
@@ -538,9 +538,9 @@ export default function PaymentsReportPage() {
             {/* Void Confirmation Modal */}
             {voidConfirmId && (
                 <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-                        <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-red-50 dark:bg-red-900/20">
-                            <h3 className="text-lg font-semibold text-red-800 dark:text-red-200 flex items-center gap-2">
+                    <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-red-50">
+                            <h3 className="text-lg font-semibold text-red-800 flex items-center gap-2">
                                 <Ban size={20} />
                                 Void Receipt
                             </h3>
@@ -556,29 +556,29 @@ export default function PaymentsReportPage() {
                             </button>
                         </div>
                         <div className="p-6">
-                            <p className="text-gray-700 dark:text-gray-300 mb-2">
+                            <p className="text-gray-700 mb-2">
                                 Are you sure you want to void this receipt?
                             </p>
-                            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                            <p className="text-sm text-gray-500 mb-4">
                                 This will reverse all payment allocations and update invoice balances. The receipt will remain in records but marked as VOID.
                             </p>
 
                             <div className="mb-4">
-                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
                                     Reason for Voiding <span className="text-red-500">*</span>
                                 </label>
                                 <textarea
                                     value={voidReason}
                                     onChange={(e) => setVoidReason(e.target.value)}
                                     placeholder="Enter reason for voiding this receipt..."
-                                    className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                                     rows={3}
                                 />
                             </div>
 
                             {voidError && (
-                                <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-                                    <p className="text-red-600 dark:text-red-400 text-sm">{voidError}</p>
+                                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
+                                    <p className="text-red-600 text-sm">{voidError}</p>
                                 </div>
                             )}
 
@@ -589,7 +589,7 @@ export default function PaymentsReportPage() {
                                         setVoidError(null)
                                         setVoidReason('')
                                     }}
-                                    className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-600 transition-colors"
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 :bg-slate-600 transition-colors"
                                     disabled={voiding}
                                 >
                                     Cancel
@@ -620,76 +620,76 @@ export default function PaymentsReportPage() {
             {/* Receipt View Drawer */}
             {selectedReceipt && (
                 <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-50 flex justify-end animate-in fade-in duration-200">
-                    <div className="bg-white dark:bg-slate-800 w-full max-w-lg h-full overflow-y-auto shadow-2xl animate-in slide-in-from-right duration-300">
-                        <div className="sticky top-0 px-6 py-4 border-b border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex justify-between items-center">
-                            <h3 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                    <div className="bg-white w-full max-w-lg h-full overflow-y-auto shadow-2xl animate-in slide-in-from-right duration-300">
+                        <div className="sticky top-0 px-6 py-4 border-b border-gray-200 bg-white flex justify-between items-center">
+                            <h3 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
                                 <Receipt size={20} className="text-primary-600" />
                                 Receipt Details
                             </h3>
                             <button
                                 onClick={() => setSelectedReceipt(null)}
-                                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
+                                className="text-gray-400 hover:text-gray-600 :text-gray-200 transition-colors"
                             >
                                 <X size={24} />
                             </button>
                         </div>
                         <div className="p-6 space-y-6">
                             {/* Receipt Header */}
-                            <div className="text-center pb-4 border-b border-gray-200 dark:border-slate-700">
-                                <p className="text-3xl font-bold text-primary-600 dark:text-primary-400 font-mono">
+                            <div className="text-center pb-4 border-b border-gray-200">
+                                <p className="text-3xl font-bold text-primary-600 font-mono">
                                     {selectedReceipt.receipt_no}
                                 </p>
                                 <p className="text-sm text-gray-500 mt-1">
                                     {formatDate(selectedReceipt.payment_date)}
                                 </p>
                                 <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-bold uppercase mt-2 ${selectedReceipt.status === 'POSTED'
-                                        ? 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300'
-                                        : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                                        ? 'bg-green-100 text-green-800  '
+                                        : 'bg-red-100 text-red-800  '
                                     }`}>
                                     {selectedReceipt.status}
                                 </span>
                             </div>
 
                             {/* Amount */}
-                            <div className="text-center py-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 rounded-xl">
-                                <p className="text-sm text-gray-600 dark:text-gray-400">Amount Received</p>
-                                <p className={`text-3xl font-bold ${selectedReceipt.status === 'VOID' ? 'text-gray-400 line-through' : 'text-green-600 dark:text-green-400'}`}>
+                            <div className="text-center py-4 bg-gradient-to-r from-green-50 to-emerald-50 rounded-xl">
+                                <p className="text-sm text-gray-600">Amount Received</p>
+                                <p className={`text-3xl font-bold ${selectedReceipt.status === 'VOID' ? 'text-gray-400 line-through' : 'text-green-600 '}`}>
                                     {formatCurrency(selectedReceipt.amount_received)}
                                 </p>
                             </div>
 
                             {/* Details Grid */}
                             <div className="grid grid-cols-2 gap-4">
-                                <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Customer</p>
-                                    <p className="text-sm font-semibold text-gray-900 dark:text-white mt-1">{selectedReceipt.customer_name}</p>
+                                <div className="p-3 bg-gray-50 rounded-lg">
+                                    <p className="text-xs text-gray-500 uppercase font-medium">Customer</p>
+                                    <p className="text-sm font-semibold text-gray-900 mt-1">{selectedReceipt.customer_name}</p>
                                 </div>
-                                <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Order</p>
-                                    <p className="text-sm font-semibold text-gray-900 dark:text-white mt-1">{selectedReceipt.order_number || '-'}</p>
+                                <div className="p-3 bg-gray-50 rounded-lg">
+                                    <p className="text-xs text-gray-500 uppercase font-medium">Order</p>
+                                    <p className="text-sm font-semibold text-gray-900 mt-1">{selectedReceipt.order_number || '-'}</p>
                                 </div>
-                                <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Payment Mode</p>
+                                <div className="p-3 bg-gray-50 rounded-lg">
+                                    <p className="text-xs text-gray-500 uppercase font-medium">Payment Mode</p>
                                     <div className="flex items-center gap-2 mt-1">
                                         {getPaymentModeDisplay(selectedReceipt.payment_mode).icon}
-                                        <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                                        <span className="text-sm font-semibold text-gray-900">
                                             {getPaymentModeDisplay(selectedReceipt.payment_mode).label}
                                         </span>
                                     </div>
                                 </div>
-                                <div className="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg">
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Entered By</p>
-                                    <p className="text-sm font-semibold text-gray-900 dark:text-white mt-1">{selectedReceipt.entered_by_name || 'System'}</p>
+                                <div className="p-3 bg-gray-50 rounded-lg">
+                                    <p className="text-xs text-gray-500 uppercase font-medium">Entered By</p>
+                                    <p className="text-sm font-semibold text-gray-900 mt-1">{selectedReceipt.entered_by_name || 'System'}</p>
                                 </div>
                             </div>
 
                             {/* Invoices */}
                             {selectedReceipt.invoice_numbers && (
-                                <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl">
-                                    <p className="text-xs text-blue-600 dark:text-blue-400 uppercase font-medium mb-2">Allocated to Invoices</p>
+                                <div className="p-4 bg-blue-50 rounded-xl">
+                                    <p className="text-xs text-blue-600 uppercase font-medium mb-2">Allocated to Invoices</p>
                                     <div className="flex flex-wrap gap-2">
                                         {selectedReceipt.invoice_numbers.split(', ').map((inv, idx) => (
-                                            <span key={idx} className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-blue-100 text-blue-800 dark:bg-blue-800/40 dark:text-blue-200">
+                                            <span key={idx} className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-blue-100 text-blue-800">
                                                 {inv.trim()}
                                             </span>
                                         ))}
@@ -699,9 +699,9 @@ export default function PaymentsReportPage() {
 
                             {/* Balance After */}
                             {selectedReceipt.balance_after_receipt !== null && (
-                                <div className="p-4 bg-amber-50 dark:bg-amber-900/20 rounded-xl">
-                                    <p className="text-xs text-amber-600 dark:text-amber-400 uppercase font-medium">Balance After Receipt</p>
-                                    <p className="text-xl font-bold text-amber-700 dark:text-amber-300 mt-1">
+                                <div className="p-4 bg-amber-50 rounded-xl">
+                                    <p className="text-xs text-amber-600 uppercase font-medium">Balance After Receipt</p>
+                                    <p className="text-xl font-bold text-amber-700 mt-1">
                                         {formatCurrency(selectedReceipt.balance_after_receipt)}
                                     </p>
                                 </div>
@@ -709,17 +709,17 @@ export default function PaymentsReportPage() {
 
                             {/* Reference & Remarks */}
                             {(selectedReceipt.reference_note || selectedReceipt.remarks) && (
-                                <div className="p-4 bg-gray-50 dark:bg-slate-700/50 rounded-xl space-y-3">
+                                <div className="p-4 bg-gray-50 rounded-xl space-y-3">
                                     {selectedReceipt.reference_note && (
                                         <div>
-                                            <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Reference</p>
-                                            <p className="text-sm text-gray-700 dark:text-gray-300 mt-1">{selectedReceipt.reference_note}</p>
+                                            <p className="text-xs text-gray-500 uppercase font-medium">Reference</p>
+                                            <p className="text-sm text-gray-700 mt-1">{selectedReceipt.reference_note}</p>
                                         </div>
                                     )}
                                     {selectedReceipt.remarks && (
                                         <div>
-                                            <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium">Remarks</p>
-                                            <p className="text-sm text-gray-700 dark:text-gray-300 mt-1">{selectedReceipt.remarks}</p>
+                                            <p className="text-xs text-gray-500 uppercase font-medium">Remarks</p>
+                                            <p className="text-sm text-gray-700 mt-1">{selectedReceipt.remarks}</p>
                                         </div>
                                     )}
                                 </div>
@@ -727,9 +727,9 @@ export default function PaymentsReportPage() {
 
                             {/* Void Info */}
                             {selectedReceipt.status === 'VOID' && selectedReceipt.void_reason && (
-                                <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-xl border border-red-200 dark:border-red-800">
-                                    <p className="text-xs text-red-600 dark:text-red-400 uppercase font-medium">Void Information</p>
-                                    <p className="text-sm text-red-700 dark:text-red-300 mt-2">
+                                <div className="p-4 bg-red-50 rounded-xl border border-red-200">
+                                    <p className="text-xs text-red-600 uppercase font-medium">Void Information</p>
+                                    <p className="text-sm text-red-700 mt-2">
                                         <strong>Reason:</strong> {selectedReceipt.void_reason}
                                     </p>
                                     {selectedReceipt.voided_at && (
@@ -750,7 +750,7 @@ export default function PaymentsReportPage() {
                     label="Total Receipts"
                     value={kpis.total_receipts}
                     icon={<Receipt size={24} />}
-                    iconBgColor="bg-primary-100 dark:bg-primary-900/30"
+                    iconBgColor="bg-primary-100 "
                     iconColor="text-primary-600"
                     subtitle={`${kpis.total_posted} posted, ${kpis.total_voided} voided`}
                     loading={loading}
@@ -759,7 +759,7 @@ export default function PaymentsReportPage() {
                     label="Total Collected"
                     value={formatCurrency(kpis.total_collected)}
                     icon={<DollarSign size={24} />}
-                    iconBgColor="bg-green-100 dark:bg-green-900/30"
+                    iconBgColor="bg-green-100 "
                     iconColor="text-green-600"
                     subtitle="Posted receipts only"
                     loading={loading}
@@ -768,7 +768,7 @@ export default function PaymentsReportPage() {
                     label="Today's Collection"
                     value={formatCurrency(kpis.today_collected)}
                     icon={<Calendar size={24} />}
-                    iconBgColor="bg-blue-100 dark:bg-blue-900/30"
+                    iconBgColor="bg-blue-100 "
                     iconColor="text-blue-600"
                     subtitle={`${kpis.today_count} receipts`}
                     loading={loading}
@@ -777,16 +777,16 @@ export default function PaymentsReportPage() {
 
             {/* Payment Mode Breakdown */}
             {Object.keys(kpis.mode_breakdown).length > 0 && (
-                <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
-                    <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">Collection by Mode</h3>
+                <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
+                    <h3 className="text-sm font-medium text-gray-700 mb-3">Collection by Mode</h3>
                     <div className="flex flex-wrap gap-4">
                         {Object.entries(kpis.mode_breakdown).map(([mode, amount]) => {
                             const { icon, label } = getPaymentModeDisplay(mode)
                             return (
-                                <div key={mode} className="flex items-center gap-2 px-4 py-2 bg-gray-50 dark:bg-slate-700 rounded-lg">
+                                <div key={mode} className="flex items-center gap-2 px-4 py-2 bg-gray-50 rounded-lg">
                                     {icon}
-                                    <span className="text-sm text-gray-600 dark:text-gray-400">{label}:</span>
-                                    <span className="text-sm font-bold text-gray-900 dark:text-white">{formatCurrency(amount)}</span>
+                                    <span className="text-sm text-gray-600">{label}:</span>
+                                    <span className="text-sm font-bold text-gray-900">{formatCurrency(amount)}</span>
                                 </div>
                             )
                         })}
@@ -795,7 +795,7 @@ export default function PaymentsReportPage() {
             )}
 
             {/* Filters */}
-            <div className="mb-6 p-4 bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+            <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200">
                 <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex-1 min-w-[180px] max-w-xs">
                         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -804,31 +804,31 @@ export default function PaymentsReportPage() {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Search receipt, customer, order..."
-                            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">From:</label>
+                        <label className="text-sm text-gray-600">From:</label>
                         <input
                             type="date"
                             value={dateFrom}
                             onChange={(e) => setDateFrom(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="text-sm text-gray-600 dark:text-gray-400">To:</label>
+                        <label className="text-sm text-gray-600">To:</label>
                         <input
                             type="date"
                             value={dateTo}
                             onChange={(e) => setDateTo(e.target.value)}
-                            className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                            className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                         />
                     </div>
                     <select
                         value={paymentMode}
                         onChange={(e) => setPaymentMode(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                        className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                     >
                         <option value="">All Modes</option>
                         <option value="cash">Cash</option>
@@ -840,7 +840,7 @@ export default function PaymentsReportPage() {
                     <select
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white text-sm"
+                        className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-sm"
                     >
                         <option value="">All Status</option>
                         <option value="POSTED">Posted</option>
@@ -867,7 +867,7 @@ export default function PaymentsReportPage() {
 
             {/* Table Header */}
             <div className="mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                <h2 className="text-lg font-semibold text-gray-900">
                     Payment Register ({data.length})
                 </h2>
             </div>

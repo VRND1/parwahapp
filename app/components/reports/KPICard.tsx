@@ -31,33 +31,33 @@ export function KPICard({
     label,
     value,
     icon,
-    iconBgColor = 'bg-primary-100 dark:bg-primary-900/30',
+    iconBgColor = 'bg-primary-100 ',
     iconColor = 'text-primary-600',
     subtitle,
     trend,
     loading = false
 }: KPICardProps) {
     return (
-        <div className="bg-white dark:bg-slate-800 rounded-xl border border-gray-200 dark:border-slate-700 p-5 shadow-sm hover:shadow-md transition-shadow">
+        <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm hover:shadow-md transition-shadow">
             <div className="flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
                     {/* Label */}
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">
+                    <p className="text-sm font-medium text-gray-500 mb-1">
                         {label}
                     </p>
 
                     {/* Value */}
                     {loading ? (
-                        <div className="h-8 w-24 bg-gray-200 dark:bg-slate-700 rounded animate-pulse" />
+                        <div className="h-8 w-24 bg-gray-200 rounded animate-pulse" />
                     ) : (
-                        <p className="text-2xl font-bold text-gray-900 dark:text-white truncate">
+                        <p className="text-2xl font-bold text-gray-900 truncate">
                             {value}
                         </p>
                     )}
 
                     {/* Subtitle */}
                     {subtitle && (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                        <p className="text-xs text-gray-400 mt-1">
                             {subtitle}
                         </p>
                     )}
@@ -68,7 +68,7 @@ export function KPICard({
                             }`}>
                             <span>{trend.isPositive ? '↑' : '↓'}</span>
                             <span>{Math.abs(trend.value)}%</span>
-                            <span className="text-gray-400 dark:text-gray-500 font-normal">vs last period</span>
+                            <span className="text-gray-400 font-normal">vs last period</span>
                         </div>
                     )}
                 </div>
