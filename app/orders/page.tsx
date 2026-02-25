@@ -196,7 +196,7 @@ export default function OrdersPage() {
   const [orderCustomerSearchFilter, setOrderCustomerSearchFilter] = useState('')
 
   // ─── Recycle Bin state ────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<'orders' | 'received_orders' | 'recyclebin'>('orders')
+  const [activeTab, setActiveTab] = useState<'orders' | 'received_orders' | 'accepted_orders' | 'recyclebin'>('orders')
   const [deletedOrders, setDeletedOrders] = useState<any[]>([])         // soft-deleted orders
   const [loadingDeletedOrders, setLoadingDeletedOrders] = useState(false)
   const [deletedOrderSearchFilter, setDeletedOrderSearchFilter] = useState('')
@@ -217,6 +217,9 @@ export default function OrdersPage() {
   const lastProfileRoleRef = useRef<string | undefined>(undefined)
   const openingReverseDispatchRef = useRef<Record<string, boolean>>({}) // order_id -> boolean
   const mountedRef = useRef(true) // Track if component is mounted
+  const tabContainerRef = useRef<HTMLDivElement>(null)
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const [sliderStyle, setSliderStyle] = useState<{ left: number; width: number }>({ left: 0, width: 0 })
 
   // Memoize role checks to prevent unnecessary re-renders
   const canModifyOrders = useMemo(() =>
@@ -237,28 +240,51 @@ export default function OrdersPage() {
   // Superadmin check for delete functionality
   const isSuperadmin = useMemo(() => profile?.role === 'superadmin', [profile?.role])
 
-  // Filter received orders (Incoming from Mobile App)
+  // Helper: check if an order is "received" (created by someone else, targeted at current user)
+  const isReceivedOrder = useCallback((order: any) => {
+    if ((order.status as any) === 'cancelled') return false
+    const isSellerMe = isSuperadmin
+      ? (order.seller_id === null || order.seller_id === undefined)
+      : (order.seller_id === (profile as any)?.customer_id)
+    const createdBySomeoneElse = order.created_by !== profile?.id
+    return isSellerMe && createdBySomeoneElse
+  }, [isSuperadmin, profile])
+
+  // Filter received orders (Incoming from other users — NOT yet accepted)
   const receivedOrders = useMemo(() => {
     return orders.filter(order => {
-      // Include 'draft' because mobile app creates orders with 'draft' status initially
-      const isReceivedStatus = ((order.status as any) === 'pending' || (order.status as any) === 'submitted' || (order.status as any) === 'new' || (order.status as any) === 'draft')
-      const noInvoiceYet = (order as any).invoice_status !== 'invoiced'
-
-      // Target seller resolution: Superadmin gets orders where seller_id is null; others get orders matching their customer_id
-      const isSellerMe = isSuperadmin
-        ? ((order as any).seller_id === null || (order as any).seller_id === undefined)
-        : ((order as any).seller_id === (profile as any)?.customer_id)
-
-      // If the current user created it themselves on the web, it's not "received", it's just their own draft/order
-      const createdBySomeoneElse = (order as any).created_by !== profile?.id
-
-      return isReceivedStatus && noInvoiceYet && isSellerMe && createdBySomeoneElse
+      if (!isReceivedOrder(order)) return false
+      // Only show in Received tab if still in draft/pending/submitted/new (not yet accepted)
+      const isUnaccepted = ['draft', 'pending', 'submitted', 'new'].includes((order.status as any))
+      return isUnaccepted
     })
-  }, [orders, isSuperadmin, profile])
+  }, [orders, isReceivedOrder])
 
-  // Filter orders by customer name search (Excludes Received Orders from main list)
+  // Filter accepted orders (Received orders that have been accepted — stays here through full lifecycle)
+  const acceptedOrders = useMemo(() => {
+    return orders.filter(order => {
+      if (!isReceivedOrder(order)) return false
+      // Show in Accepted tab if status is confirmed or beyond (processing, completed)
+      const isAccepted = ['confirmed', 'processing', 'completed'].includes((order.status as any))
+      return isAccepted
+    })
+  }, [orders, isReceivedOrder])
+
+  // Filter orders by customer name search (Excludes Received & Accepted Orders from main list)
   const filteredOrders = useMemo(() => {
-    const mainOrders = orders.filter(order => !receivedOrders.includes(order))
+    const receivedSet = new Set(receivedOrders.map(o => o.id))
+    const acceptedSet = new Set(acceptedOrders.map(o => o.id))
+    let mainOrders = orders.filter(order => !receivedSet.has(order.id) && !acceptedSet.has(order.id))
+
+    // For superadmin: also exclude orders that belong to another seller's received/accepted tab.
+    if (isSuperadmin) {
+      mainOrders = mainOrders.filter(order => {
+        const hasSellerId = (order as any).seller_id !== null && (order as any).seller_id !== undefined
+        const createdBySomeoneElse = (order as any).created_by !== profile?.id
+        if (hasSellerId && createdBySomeoneElse) return false
+        return true
+      })
+    }
 
     if (!orderCustomerSearchFilter.trim()) {
       return mainOrders
@@ -267,7 +293,7 @@ export default function OrdersPage() {
     return mainOrders.filter(order =>
       (order as any).customer_name?.toLowerCase().includes(searchTerm)
     )
-  }, [orders, receivedOrders, orderCustomerSearchFilter])
+  }, [orders, receivedOrders, acceptedOrders, orderCustomerSearchFilter, isSuperadmin, profile])
 
   // Fetch product catalog (categories, products, inventory)
   const fetchProductCatalog = useCallback(async () => {
@@ -365,12 +391,14 @@ export default function OrdersPage() {
 
 
   // Memoize fetchOrders to prevent recreation on every render
-  const fetchOrders = useCallback(async () => {
+  const fetchOrders = useCallback(async (silent = false) => {
     if (!supabase || !user || fetchingRef.current) return
 
     fetchingRef.current = true
-    setLoading(true)
-    setError(null)
+    if (!silent) {
+      setLoading(true)
+      setError(null)
+    }
 
     try {
       // Ensure catalog is loaded for display
@@ -410,8 +438,10 @@ export default function OrdersPage() {
 
       if (ordersError) {
         console.error('Error fetching orders:', ordersError)
-        setError(`Failed to fetch orders: ${ordersError.message}`)
-        setLoading(false)
+        if (!silent) {
+          setError(`Failed to fetch orders: ${ordersError.message}`)
+        }
+        if (!silent) setLoading(false)
         fetchingRef.current = false
         return
       }
@@ -573,12 +603,12 @@ export default function OrdersPage() {
       }
     } catch (err: any) {
       console.error('Error in fetchOrders:', err)
-      if (mountedRef.current) {
+      if (mountedRef.current && !silent) {
         setError(err.message || 'Failed to fetch orders')
       }
     } finally {
       if (mountedRef.current) {
-        setLoading(false)
+        if (!silent) setLoading(false)
       }
       fetchingRef.current = false
     }
@@ -665,6 +695,35 @@ export default function OrdersPage() {
     }
   }, [user, profile, authLoading, canViewOrders, router])
 
+  // ─── Supabase Realtime: auto-refresh when orders change ─────────────────
+  useEffect(() => {
+    if (!supabase || !user || !canViewOrders) return
+
+    const channel = supabase
+      .channel('orders-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'orders' },
+        () => {
+          console.log('[Realtime] New order detected, refreshing silently...')
+          fetchOrdersRef.current(true)
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'orders' },
+        () => {
+          console.log('[Realtime] Order updated, refreshing silently...')
+          fetchOrdersRef.current(true)
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase?.removeChannel(channel)
+    }
+  }, [supabase, user, canViewOrders])
+
   // Load product catalog on mount (once)
   useEffect(() => {
     if (!catalogLoaded && user) {
@@ -693,6 +752,19 @@ export default function OrdersPage() {
     }
   }, [showCreateForm, canModifyOrders, customersLoaded, fetchCustomers])
 
+  // ─── Tab slider position calculation ────────────────────────────────
+  useEffect(() => {
+    const activeBtn = tabRefs.current[activeTab]
+    const container = tabContainerRef.current
+    if (activeBtn && container) {
+      const containerRect = container.getBoundingClientRect()
+      const btnRect = activeBtn.getBoundingClientRect()
+      setSliderStyle({
+        left: btnRect.left - containerRect.left,
+        width: btnRect.width
+      })
+    }
+  }, [activeTab, filteredOrders.length, acceptedOrders.length, deletedOrders.length])
 
 
   // Fetch priceable products for an order from v_order_priceable_products view
@@ -3163,39 +3235,61 @@ export default function OrdersPage() {
             </div>
           )}
 
-          {/* Tab Switcher: Orders List | Received Orders | Recycle Bin */}
+          {/* Tab Switcher: Orders List | Accepted Orders | Recycle Bin */}
           {isSuperadmin && (
-            <div className="flex items-center gap-1 mb-4 p-1 bg-gray-100 rounded-xl w-fit">
+            <div ref={tabContainerRef} className="relative flex items-center gap-1 mb-4 p-1 bg-gray-100 rounded-xl w-fit">
+              {/* Sliding indicator */}
+              <div
+                className="absolute top-1 bottom-1 bg-white rounded-lg shadow-md transition-all duration-300 ease-in-out"
+                style={{ left: sliderStyle.left, width: sliderStyle.width }}
+              />
               <button
+                ref={(el) => { tabRefs.current['orders'] = el }}
                 onClick={() => setActiveTab('orders')}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'orders'
-                  ? 'bg-white  text-primary-700  shadow-md'
-                  : 'text-gray-500  hover:text-gray-700 :text-gray-300'
+                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'orders'
+                  ? 'text-primary-700'
+                  : 'text-gray-500 hover:text-gray-700'
                   }`}
               >
                 <ShoppingCart size={16} />
                 Orders List
-                <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'orders'
-                  ? 'bg-primary-100  text-primary-700 '
-                  : 'bg-gray-200  text-gray-600 '
+                <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'orders'
+                  ? 'bg-primary-100 text-primary-700'
+                  : 'bg-gray-200 text-gray-600'
                   }`}>{filteredOrders.length}</span>
               </button>
-
-
+              <button
+                ref={(el) => { tabRefs.current['accepted_orders'] = el }}
+                onClick={() => setActiveTab('accepted_orders')}
+                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'accepted_orders'
+                  ? 'text-green-700'
+                  : 'text-gray-500 hover:text-gray-700'
+                  }`}
+              >
+                <CheckCircle size={16} />
+                Accepted Orders
+                {acceptedOrders.length > 0 && (
+                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'accepted_orders'
+                    ? 'bg-green-100 text-green-700'
+                    : 'bg-gray-200 text-gray-600'
+                    }`}>{acceptedOrders.length}</span>
+                )}
+              </button>
 
               <button
+                ref={(el) => { tabRefs.current['recyclebin'] = el }}
                 onClick={() => setActiveTab('recyclebin')}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${activeTab === 'recyclebin'
-                  ? 'bg-white  text-red-600  shadow-md'
-                  : 'text-gray-500  hover:text-gray-700 :text-gray-300'
+                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'recyclebin'
+                  ? 'text-red-600'
+                  : 'text-gray-500 hover:text-gray-700'
                   }`}
               >
                 <Trash2 size={16} />
                 Recycle Bin
                 {deletedOrders.length > 0 && (
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'recyclebin'
-                    ? 'bg-red-100  text-red-700 '
-                    : 'bg-gray-200  text-gray-600 '
+                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'recyclebin'
+                    ? 'bg-red-100 text-red-700'
+                    : 'bg-gray-200 text-gray-600'
                     }`}>{deletedOrders.length}</span>
                 )}
               </button>
@@ -3203,27 +3297,32 @@ export default function OrdersPage() {
           )}
 
           {/* ═══ Tab: Orders List & Received Orders ═══ */}
-          {(activeTab === 'orders' || activeTab === 'received_orders') && (() => {
-            const activeOrders = activeTab === 'received_orders' ? receivedOrders : filteredOrders;
+          {(activeTab === 'orders' || activeTab === 'received_orders' || activeTab === 'accepted_orders') && (() => {
+            const activeOrders = activeTab === 'received_orders'
+              ? receivedOrders
+              : activeTab === 'accepted_orders'
+                ? acceptedOrders
+                : filteredOrders;
             const isReceivedTab = activeTab === 'received_orders';
+            const isAcceptedTab = activeTab === 'accepted_orders';
 
             return (
               <>
                 {/* Orders List Data Table */}
                 <div className="bg-white rounded-2xl shadow-lg border border-gray-200/60 overflow-hidden">
                   {/* Premium Header with Gradient */}
-                  <div className={`px-6 py-5 border-b border-gray-200 bg-gradient-to-r ${isReceivedTab ? 'from-blue-50 via-white to-blue-50 ' : 'from-slate-50 via-white to-slate-50 '}`}>
+                  <div className={`px-6 py-5 border-b border-gray-200 bg-gradient-to-r ${isReceivedTab ? 'from-blue-50 via-white to-blue-50' : isAcceptedTab ? 'from-green-50 via-white to-green-50' : 'from-slate-50 via-white to-slate-50'}`}>
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                       <div className="flex items-center gap-3">
-                        <div className={`p-2.5 bg-gradient-to-br ${isReceivedTab ? 'from-blue-500 to-blue-600 shadow-blue-500/20' : 'from-primary-500 to-primary-600 shadow-primary-500/20'} rounded-xl shadow-lg`}>
-                          {isReceivedTab ? <FilePlus className="text-white" size={20} /> : <ShoppingCart className="text-white" size={20} />}
+                        <div className={`p-2.5 bg-gradient-to-br ${isReceivedTab ? 'from-blue-500 to-blue-600 shadow-blue-500/20' : isAcceptedTab ? 'from-green-500 to-green-600 shadow-green-500/20' : 'from-primary-500 to-primary-600 shadow-primary-500/20'} rounded-xl shadow-lg`}>
+                          {isReceivedTab ? <FilePlus className="text-white" size={20} /> : isAcceptedTab ? <CheckCircle className="text-white" size={20} /> : <ShoppingCart className="text-white" size={20} />}
                         </div>
                         <div>
                           <h2 className="text-lg font-bold text-gray-900">
-                            {isReceivedTab ? 'Received Orders' : 'Orders List'}
+                            {isReceivedTab ? 'Received Orders' : isAcceptedTab ? 'Accepted Orders' : 'Orders List'}
                           </h2>
                           <p className="text-xs text-gray-500">
-                            {isReceivedTab ? 'Manage orders received from customers via app' : 'Manage and track all customer orders'}
+                            {isReceivedTab ? 'Manage orders received from customers via app' : isAcceptedTab ? 'Orders accepted and being processed' : 'Manage and track all customer orders'}
                           </p>
                         </div>
                       </div>
@@ -3241,11 +3340,11 @@ export default function OrdersPage() {
                           </div>
                         )}
 
-                        <div className={`flex items-center gap-2 px-3 py-2 bg-gradient-to-r ${isReceivedTab ? 'from-blue-50 to-indigo-50 ' : 'from-primary-50 to-blue-50 '} rounded-xl border ${isReceivedTab ? 'border-blue-100 ' : 'border-primary-100 '}`}>
-                          <div className={`w-2 h-2 rounded-full animate-pulse ${isReceivedTab ? 'bg-blue-500' : 'bg-primary-500'}`}></div>
-                          <span className={`text-sm font-semibold ${isReceivedTab ? 'text-blue-700 ' : 'text-primary-700 '}`}>{activeOrders.length}</span>
-                          <span className={`text-xs ${isReceivedTab ? 'text-blue-600 ' : 'text-primary-600 '}`}>
-                            {isReceivedTab ? 'New Orders' : 'Records'}
+                        <div className={`flex items-center gap-2 px-3 py-2 bg-gradient-to-r ${isReceivedTab ? 'from-blue-50 to-indigo-50' : isAcceptedTab ? 'from-green-50 to-emerald-50' : 'from-primary-50 to-blue-50'} rounded-xl border ${isReceivedTab ? 'border-blue-100' : isAcceptedTab ? 'border-green-100' : 'border-primary-100'}`}>
+                          <div className={`w-2 h-2 rounded-full animate-pulse ${isReceivedTab ? 'bg-blue-500' : isAcceptedTab ? 'bg-green-500' : 'bg-primary-500'}`}></div>
+                          <span className={`text-sm font-semibold ${isReceivedTab ? 'text-blue-700' : isAcceptedTab ? 'text-green-700' : 'text-primary-700'}`}>{activeOrders.length}</span>
+                          <span className={`text-xs ${isReceivedTab ? 'text-blue-600' : isAcceptedTab ? 'text-green-600' : 'text-primary-600'}`}>
+                            {isReceivedTab ? 'New Orders' : isAcceptedTab ? 'Accepted' : 'Records'}
                           </span>
                         </div>
                       </div>

@@ -363,7 +363,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
                 {onClose && (
                     <button
                         onClick={onClose}
-                        className="lg:hidden p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-800 rounded-lg transition-colors"
+                        className="md:hidden p-2 text-gray-400 hover:text-gray-600 :text-gray-200 hover:bg-gray-100 :bg-slate-800 rounded-lg transition-colors"
                         aria-label="Close sidebar"
                     >
                         <X size={20} />
@@ -488,7 +488,7 @@ export function Sidebar({ userRole, isOpen, onClose }: SidebarProps) {
 
             {/* Mobile/Tablet sidebar - slide-in drawer */}
             <div
-                className={`lg:hidden fixed inset-0 z-50 transition-opacity duration-300 ${isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                className={`md:hidden fixed inset-0 z-50 transition-opacity duration-300 ${isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                     }`}
             >
                 {/* Backdrop overlay */}
