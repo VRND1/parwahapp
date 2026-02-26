@@ -273,7 +273,7 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
   try {
     // Check if the product_uom_conversions table is accessible
     const tableAccessible = await checkUomConversionsTableAccessible()
-    console.log('[UOM Debug] Table accessible:', tableAccessible, 'for SKU:', sku)
+    if (process.env.NODE_ENV !== 'production') console.log('[UOM Debug] Table accessible:', tableAccessible, 'for SKU:', sku)
     if (!tableAccessible) {
       return ['CARTON', 'JAR', 'PCS']  // Fallback
     }
@@ -288,7 +288,7 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
     const baseUomCode = (product as any).base_uom?.code || 'PCS'
     const defaultUoms = Array.from(new Set(['CARTON', baseUomCode]))
 
-    console.log('[UOM Debug] Product lookup:', product, 'Error:', productError)
+    if (process.env.NODE_ENV !== 'production') console.log('[UOM Debug] Product lookup:', product, 'Error:', productError)
     if (productError || !product) {
       return defaultUoms
     }
@@ -299,7 +299,7 @@ export async function fetchAvailableUOMsForProduct(sku: string): Promise<string[
       .select('from_uom_id, to_uom_id')
       .eq('product_id', product.id)
 
-    console.log('[UOM Debug] Conversions:', conversions, 'Error:', error)
+    if (process.env.NODE_ENV !== 'production') console.log('[UOM Debug] Conversions:', conversions, 'Error:', error)
     if (error || !conversions || conversions.length === 0) {
       return defaultUoms
     }

@@ -207,7 +207,7 @@ export async function POST(request: Request) {
   } catch (error: any) {
     console.error('Error in invite-user API:', error)
     return NextResponse.json(
-      { error: error.message || 'Internal server error' },
+      { error: process.env.NODE_ENV === 'development' ? (error.message || 'Internal server error') : 'Internal server error' },
       { status: 500 }
     )
   }

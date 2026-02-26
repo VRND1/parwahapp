@@ -111,7 +111,7 @@ export function FilterBar({
     // Export handler (placeholder)
     const handleExport = () => {
         // TODO: Implement CSV export
-        console.log('Export requested with filters:', filters)
+        if (process.env.NODE_ENV !== 'production') console.log('Export requested with filters:', filters)
         alert('Export functionality coming soon!')
     }
 

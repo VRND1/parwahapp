@@ -98,7 +98,7 @@ export default function MonthlySalesReportPage() {
         try {
             // DEBUG: Log current user
             const { data: userData } = await supabase.auth.getUser()
-            console.log('[Monthly Sales] User ID:', userData?.user?.id)
+            if (process.env.NODE_ENV !== 'production') console.log('[Monthly Sales] User ID:', userData?.user?.id)
 
             // Query view ONLY - NO joins, NO embeds
             let query = supabase
@@ -117,8 +117,8 @@ export default function MonthlySalesReportPage() {
             const { data: rows, error: fetchError } = await query
 
             // DEBUG: Log results
-            console.log('[Monthly Sales] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Monthly Sales] Rows:', rows?.length)
+            if (process.env.NODE_ENV !== 'production') console.log('[Monthly Sales] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
+            if (process.env.NODE_ENV !== 'production') console.log('[Monthly Sales] Rows:', rows?.length)
 
             if (fetchError) {
                 const msg = (fetchError.message || '').toLowerCase()

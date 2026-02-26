@@ -103,7 +103,7 @@ export default function DataQualityPage() {
 
             if (fetchError) {
                 if (fetchError.code === 'PGRST204' || fetchError.message?.includes('does not exist')) {
-                    console.warn('v_data_quality_pricing_coverage view not found')
+                    if (process.env.NODE_ENV !== 'production') console.log('v_data_quality_pricing_coverage view not found')
                     // Generate fallback data from price_lists table
                     const { data: priceLists, error: plError } = await supabase
                         .from('price_lists')

@@ -164,8 +164,8 @@ export default function DispatchReportPage() {
         try {
             // DEBUG: Log current user
             const { data: userData } = await supabase.auth.getUser()
-            console.log('[Dispatch] User ID:', userData?.user?.id)
-            console.log('[Dispatch] Querying view: v_dispatch_register')
+            if (process.env.NODE_ENV !== 'production') console.log('[Dispatch] User ID:', userData?.user?.id)
+            if (process.env.NODE_ENV !== 'production') console.log('[Dispatch] Querying view: v_dispatch_register')
 
             // Query view ONLY - NO joins, NO embeds
             // Order by actual columns: dispatch_updated_at, order_created_at, order_id
@@ -188,10 +188,10 @@ export default function DispatchReportPage() {
             const { data: rows, error: fetchError } = await query.limit(500)
 
             // DEBUG: Log results
-            console.log('[Dispatch] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Dispatch] Rows:', rows?.length)
+            if (process.env.NODE_ENV !== 'production') console.log('[Dispatch] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
+            if (process.env.NODE_ENV !== 'production') console.log('[Dispatch] Rows:', rows?.length)
             if (rows && rows.length > 0) {
-                console.log('[Dispatch] Sample row keys:', Object.keys(rows[0]))
+                if (process.env.NODE_ENV !== 'production') console.log('[Dispatch] Sample row keys:', Object.keys(rows[0]))
             }
 
             if (fetchError) {

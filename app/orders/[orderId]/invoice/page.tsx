@@ -495,7 +495,7 @@ function InvoiceContent() {
         if (!invoicesData || invoicesData.length === 0) {
           // No invoices exist
           if (orderData && (orderData as any).invoice_status === 'invoiced') {
-            console.log('[Invoice Page] Detected orphaned order, fixing invoice_status...')
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Page] Detected orphaned order, fixing invoice_status...')
             await supabase
               .from('orders')
               .update({

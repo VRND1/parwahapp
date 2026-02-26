@@ -104,7 +104,7 @@ export default function ProductSalesReportPage() {
         try {
             // DEBUG: Log current user
             const { data: userData } = await supabase.auth.getUser()
-            console.log('[Product Sales] User ID:', userData?.user?.id)
+            if (process.env.NODE_ENV !== 'production') console.log('[Product Sales] User ID:', userData?.user?.id)
 
             // Query view ONLY - NO joins, NO embeds
             let query = supabase
@@ -125,8 +125,8 @@ export default function ProductSalesReportPage() {
             const { data: rows, error: fetchError } = await query
 
             // DEBUG: Log results
-            console.log('[Product Sales] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Product Sales] Rows:', rows?.length)
+            if (process.env.NODE_ENV !== 'production') console.log('[Product Sales] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
+            if (process.env.NODE_ENV !== 'production') console.log('[Product Sales] Rows:', rows?.length)
 
             if (fetchError) {
                 const msg = (fetchError.message || '').toLowerCase()

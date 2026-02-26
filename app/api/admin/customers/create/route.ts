@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
             }
 
             authUserId = authData.user.id
-            console.log('[create customer] Auth user created:', authUserId)
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] Auth user created:', authUserId)
         }
 
         // --- Resolve state name → UUID ---
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
                     }
                     resolvedStateId = newState.id
                 }
-                console.log('[create customer] State resolved:', cf_state_id, '->', resolvedStateId)
+                if (process.env.NODE_ENV !== 'production') console.log('[create customer] State resolved:', cf_state_id, '->', resolvedStateId)
             }
         }
 
@@ -122,7 +122,7 @@ export async function POST(req: NextRequest) {
         }
 
         const customerId = newCustomer.id
-        console.log('[create customer] Customer created:', customerId)
+        if (process.env.NODE_ENV !== 'production') console.log('[create customer] Customer created:', customerId)
 
         // Step 2: Update profile so customer does NOT appear in Users page
         if (authUserId) {
@@ -153,7 +153,7 @@ export async function POST(req: NextRequest) {
                         full_name: name
                     })
             }
-            console.log('[create customer] Profile updated: role=customer, customer_id=', customerId)
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] Profile updated: role=customer, customer_id=', customerId)
         }
 
         // Step 3: Insert into level-specific table
@@ -175,7 +175,7 @@ export async function POST(req: NextRequest) {
                 console.error('[create customer] CF insert error:', cfErr.message)
                 throw new Error(`Failed to create CF record: ${cfErr.message}`)
             }
-            console.log('[create customer] CF record created')
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] CF record created')
 
         } else if (customer_level === 'ss') {
             // SS: needs a cf_id. Find the CF record for the provided parent_id (customer_id).
@@ -208,7 +208,7 @@ export async function POST(req: NextRequest) {
                 console.error('[create customer] SS insert error:', ssErr.message)
                 throw new Error(`Failed to create Super Stockist record: ${ssErr.message}`)
             }
-            console.log('[create customer] Super Stockist record created')
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] Super Stockist record created')
 
         } else if (customer_level === 'dbr') {
             // DBR: needs a super_stockist_id. Find the SS record for the provided parent_id (customer_id).
@@ -241,11 +241,11 @@ export async function POST(req: NextRequest) {
                 console.error('[create customer] DBR insert error:', dbrErr.message)
                 throw new Error(`Failed to create Distributor record: ${dbrErr.message}`)
             }
-            console.log('[create customer] Distributor record created')
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] Distributor record created')
         }
         // retailer: only customers table (already inserted above)
 
-        console.log('[create customer] Success for level:', customer_level)
+        if (process.env.NODE_ENV !== 'production') console.log('[create customer] Success for level:', customer_level)
         return NextResponse.json({
             data: { customer_id: customerId, customer_level }
         }, { status: 200 })
@@ -255,7 +255,7 @@ export async function POST(req: NextRequest) {
 
         // Clean up orphan auth user on any failure
         if (authUserId && supabaseAdmin) {
-            console.log('[create customer] Cleaning up auth user:', authUserId)
+            if (process.env.NODE_ENV !== 'production') console.log('[create customer] Cleaning up auth user:', authUserId)
             await supabaseAdmin.auth.admin.deleteUser(authUserId).catch(() => { })
         }
 

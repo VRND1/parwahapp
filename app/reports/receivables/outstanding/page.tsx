@@ -139,8 +139,8 @@ export default function OutstandingInvoicesPage() {
         try {
             // DEBUG: Log current user
             const { data: userData } = await supabase.auth.getUser()
-            console.log('[Outstanding] User ID:', userData?.user?.id)
-            console.log('[Outstanding] Querying view: v_outstanding_invoices')
+            if (process.env.NODE_ENV !== 'production') console.log('[Outstanding] User ID:', userData?.user?.id)
+            if (process.env.NODE_ENV !== 'production') console.log('[Outstanding] Querying view: v_outstanding_invoices')
 
             // Query view ONLY - NO joins, NO embeds
             let query = supabase
@@ -157,10 +157,10 @@ export default function OutstandingInvoicesPage() {
             const { data: rows, error: fetchError } = await query.limit(500)
 
             // DEBUG: Log results
-            console.log('[Outstanding] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Outstanding] Rows:', rows?.length)
+            if (process.env.NODE_ENV !== 'production') console.log('[Outstanding] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
+            if (process.env.NODE_ENV !== 'production') console.log('[Outstanding] Rows:', rows?.length)
             if (rows && rows.length > 0) {
-                console.log('[Outstanding] Sample row keys:', Object.keys(rows[0]))
+                if (process.env.NODE_ENV !== 'production') console.log('[Outstanding] Sample row keys:', Object.keys(rows[0]))
             }
 
             if (fetchError) {

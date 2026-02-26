@@ -55,7 +55,7 @@ export const useAuth = () => {
         if (profileError) {
           // Profile not found - might be delayed trigger
           if (profileError.code === 'PGRST116' && attempt < retries) {
-            console.log(`Profile not found, retrying... (${attempt}/${retries})`)
+            if (process.env.NODE_ENV !== 'production') console.log(`Profile not found, retrying... (${attempt}/${retries})`)
             await new Promise(resolve => setTimeout(resolve, 500 * attempt))
             continue
           }

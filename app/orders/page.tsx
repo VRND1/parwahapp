@@ -422,7 +422,7 @@ export default function OrdersPage() {
 
       // If deleted_at column doesn't exist (code 42703), retry without the filter
       if (ordersError && (ordersError.code === '42703' || ordersError.message?.includes('deleted_at'))) {
-        console.warn('[Orders] deleted_at column not found, fetching all orders without soft-delete filter')
+        if (process.env.NODE_ENV !== 'production') console.log('[Orders] deleted_at column not found, fetching all orders without soft-delete filter')
         if (mountedRef.current) setSoftDeleteConfigured(false)
         const fallback = await supabase
           .from('orders')
@@ -565,7 +565,7 @@ export default function OrdersPage() {
             .map(o => o.id)
 
           if (orphanedOrderIds.length > 0) {
-            console.log('[Orders] Detected orphaned orders (invoice_status=invoiced but no invoice):', orphanedOrderIds)
+            if (process.env.NODE_ENV !== 'production') console.log('[Orders] Detected orphaned orders (invoice_status=invoiced but no invoice):', orphanedOrderIds)
 
             // Fix orphaned orders by resetting their invoice_status
             const { error: fixError } = await supabase
@@ -580,7 +580,7 @@ export default function OrdersPage() {
             if (fixError) {
               console.error('[Orders] Error fixing orphaned orders:', fixError.message)
             } else {
-              console.log('[Orders] Fixed orphaned orders successfully')
+              if (process.env.NODE_ENV !== 'production') console.log('[Orders] Fixed orphaned orders successfully')
               // Update local state to reflect the fix
               ordersWithItems.forEach(order => {
                 if (orphanedOrderIds.includes(order.id)) {
@@ -705,7 +705,7 @@ export default function OrdersPage() {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'orders' },
         () => {
-          console.log('[Realtime] New order detected, refreshing silently...')
+          if (process.env.NODE_ENV !== 'production') console.log('[Realtime] New order detected, refreshing silently...')
           fetchOrdersRef.current(true)
         }
       )
@@ -713,7 +713,7 @@ export default function OrdersPage() {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'orders' },
         () => {
-          console.log('[Realtime] Order updated, refreshing silently...')
+          if (process.env.NODE_ENV !== 'production') console.log('[Realtime] Order updated, refreshing silently...')
           fetchOrdersRef.current(true)
         }
       )
@@ -787,7 +787,7 @@ export default function OrdersPage() {
         console.error('Error fetching priceable products:', error)
         // Fallback: if view doesn't exist, use all products
         if (error.code === 'PGRST204' || error.message?.includes('does not exist')) {
-          console.warn('v_order_priceable_products view not found, using fallback')
+          if (process.env.NODE_ENV !== 'production') console.log('v_order_priceable_products view not found, using fallback')
         }
         return
       }
@@ -818,7 +818,7 @@ export default function OrdersPage() {
         console.error('Error setting order margin:', error)
         // If RPC doesn't exist, it's fine - DB default will apply
         if (error.code === 'PGRST202' || error.message?.includes('does not exist')) {
-          console.warn('set_order_universal_margin RPC not found, using DB default')
+          if (process.env.NODE_ENV !== 'production') console.log('set_order_universal_margin RPC not found, using DB default')
           return true // Proceed anyway
         }
         setError(`Failed to set margin: ${error.message}`)
@@ -1011,7 +1011,7 @@ export default function OrdersPage() {
             rpcError.message?.includes('does not exist') ||
             rpcError.message?.includes('Could not find the function') ||
             rpcError.message?.includes('no matches were found in the schema cache')) {
-            console.warn('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
+            if (process.env.NODE_ENV !== 'production') console.log('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
 
             // Fallback to old RPC (requires inventory_item_id, no UOM support)
             let inventoryItemId = inventoryIdBySku[product.sku]
@@ -1169,7 +1169,7 @@ export default function OrdersPage() {
             rpcError.message?.includes('does not exist') ||
             rpcError.message?.includes('Could not find the function') ||
             rpcError.message?.includes('no matches were found in the schema cache')) {
-            console.warn('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
+            if (process.env.NODE_ENV !== 'production') console.log('add_order_item_priced_v2 not found, trying legacy RPC add_order_item_priced')
 
             // Fallback to old RPC (requires inventory_item_id, no UOM support)
             let inventoryItemId = inventoryIdBySku[productSku]
@@ -1210,7 +1210,7 @@ export default function OrdersPage() {
             throw rpcError
           }
         } else {
-          console.log('[RPC add_order_item_priced_v2] Success:', rpcData)
+          if (process.env.NODE_ENV !== 'production') console.log('[RPC add_order_item_priced_v2] Success:', rpcData)
         }
       } catch (err: any) {
         throw err
@@ -1232,7 +1232,7 @@ export default function OrdersPage() {
       const hasInvoice = existingOrder?.invoice_status === 'invoiced'
 
       if (hasInvoice) {
-        console.log('[Invoice Sync] Order has existing invoices - Starting sync...')
+        if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Order has existing invoices - Starting sync...')
         try {
           // Step 1: Get all invoices for this order
           const { data: existingInvoices, error: fetchError } = await supabase
@@ -1244,7 +1244,7 @@ export default function OrdersPage() {
             console.error('[Invoice Sync] Failed to fetch existing invoices:', fetchError)
           } else if (existingInvoices && existingInvoices.length > 0) {
             const invoiceIds = existingInvoices.map(inv => inv.id)
-            console.log('[Invoice Sync] Found invoices to delete:', invoiceIds)
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Found invoices to delete:', invoiceIds)
 
             // Step 2: Delete invoice_items for ALL invoices (child records - FK constraint)
             const { error: itemsDeleteError } = await supabase
@@ -1255,7 +1255,7 @@ export default function OrdersPage() {
             if (itemsDeleteError) {
               console.error('[Invoice Sync] Failed to delete invoice_items:', itemsDeleteError)
             } else {
-              console.log('[Invoice Sync] Deleted invoice_items successfully')
+              if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Deleted invoice_items successfully')
             }
 
             // Step 3: Delete ALL invoice records for this order
@@ -1270,7 +1270,7 @@ export default function OrdersPage() {
                 setSuccess('Item added, but could not update existing invoices. Please delete and regenerate manually.')
               }
             } else {
-              console.log('[Invoice Sync] Deleted all invoices for order successfully')
+              if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Deleted all invoices for order successfully')
 
               // Step 4: Reset order status to 'pending' to allow regeneration
               const { error: resetError } = await supabase
@@ -1281,7 +1281,7 @@ export default function OrdersPage() {
               if (resetError) {
                 console.error('[Invoice Sync] Failed to reset order status:', resetError)
               } else {
-                console.log('[Invoice Sync] Reset order status to pending')
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Reset order status to pending')
               }
 
               // Step 5: Regenerate invoices with all current order items (using category-based generation)
@@ -1297,7 +1297,7 @@ export default function OrdersPage() {
 
               // Fallback to legacy RPC if new one doesn't exist
               if (genError && (genError.code === 'PGRST202' || genError.message?.includes('does not exist'))) {
-                console.log('[Invoice Sync] Falling back to legacy generate_invoice_for_order')
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Falling back to legacy generate_invoice_for_order')
                 const legacyResult = await supabase.rpc('generate_invoice_for_order', {
                   p_order_id: orderId
                 })
@@ -1312,7 +1312,7 @@ export default function OrdersPage() {
                 }
               } else {
                 const invoicesCount = genData?.invoices_count || 1
-                console.log('[Invoice Sync] Invoice(s) regenerated successfully:', genData)
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] Invoice(s) regenerated successfully:', genData)
                 if (mountedRef.current) {
                   if (invoicesCount > 1) {
                     setSuccess(`Order item added and ${invoicesCount} invoices updated (one per category)!`)
@@ -1326,7 +1326,7 @@ export default function OrdersPage() {
               }
             }
           } else {
-            console.log('[Invoice Sync] No existing invoices found, skipping sync')
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Sync] No existing invoices found, skipping sync')
           }
         } catch (syncErr) {
           console.error('[Invoice Sync] Unexpected error:', syncErr)
@@ -1459,7 +1459,7 @@ export default function OrdersPage() {
 
         // Check for discrepancy (> 1% diff)
         if (Math.abs(item.unit_price - expectedUnitPrice) > (expectedUnitPrice * 0.01)) {
-          console.log(`[Price Fix] Correcting price for ${productName}. found: ${item.unit_price}, expected: ${expectedUnitPrice} (Factor: ${safeFactor})`);
+          if (process.env.NODE_ENV !== 'production') console.log(`[Price Fix] Correcting price for ${productName}. found: ${item.unit_price}, expected: ${expectedUnitPrice} (Factor: ${safeFactor})`);
 
           await supabase
             .from('order_items')
@@ -1612,7 +1612,7 @@ export default function OrdersPage() {
       if (fetchErr) {
         // If deleted_at column doesn't exist yet, mark as unconfigured
         if (fetchErr.code === '42703' || fetchErr.message?.includes('deleted_at') || fetchErr.message?.includes('does not exist')) {
-          console.warn('[Recycle Bin] deleted_at column not found, soft-delete not configured')
+          if (process.env.NODE_ENV !== 'production') console.log('[Recycle Bin] deleted_at column not found, soft-delete not configured')
           if (mountedRef.current) {
             setSoftDeleteConfigured(false)
             setDeletedOrders([])
@@ -1748,7 +1748,7 @@ export default function OrdersPage() {
         return
       }
 
-      console.log(`[Recycle Bin] Order ${orderId} permanently deleted by superadmin`)
+      if (process.env.NODE_ENV !== 'production') console.log(`[Recycle Bin] Order ${orderId} permanently deleted by superadmin`)
 
       if (mountedRef.current) {
         setSuccess('Order permanently deleted')
@@ -1794,7 +1794,7 @@ export default function OrdersPage() {
 
       // If deletion_reason column doesn't exist, retry with just deleted_at
       if (softDeleteError && (softDeleteError.code === '42703' || softDeleteError.message?.includes('does not exist'))) {
-        console.warn('[Soft Delete] deletion_reason column not found, saving without reason')
+        if (process.env.NODE_ENV !== 'production') console.log('[Soft Delete] deletion_reason column not found, saving without reason')
         const result2 = await supabase
           .from('orders')
           .update({ deleted_at: now })
@@ -1809,7 +1809,7 @@ export default function OrdersPage() {
       }
 
       // Log the deletion reason
-      console.log(`[Soft Delete] Order ${orderId} moved to recycle bin. Reason: ${reason}`)
+      if (process.env.NODE_ENV !== 'production') console.log(`[Soft Delete] Order ${orderId} moved to recycle bin. Reason: ${reason}`)
 
       if (mountedRef.current) {
         setSuccess('Order moved to Recycle Bin')
@@ -1945,7 +1945,7 @@ export default function OrdersPage() {
 
     try {
       // Let the DB handle pricing, UOM resolution, and total_price + order total_amount
-      console.log('[reprice_order_item_v1] Calling RPC:', {
+      if (process.env.NODE_ENV !== 'production') console.log('[reprice_order_item_v1] Calling RPC:', {
         p_order_item_id: orderItemId,
         p_new_uom_code: selectedUomCode,
         p_new_qty: newQuantity
@@ -1970,7 +1970,7 @@ export default function OrdersPage() {
         return
       }
 
-      console.log('[reprice_order_item_v1] Success:', rpcData)
+      if (process.env.NODE_ENV !== 'production') console.log('[reprice_order_item_v1] Success:', rpcData)
 
       if (mountedRef.current) {
         setSuccess('Order item updated successfully')
@@ -2299,7 +2299,7 @@ export default function OrdersPage() {
 
       // Fallback to legacy RPC if new one doesn't exist
       if (rpcError && (rpcError.code === 'PGRST202' || rpcError.message?.includes('does not exist'))) {
-        console.warn('generate_invoices_by_category not found, using legacy generate_invoice_for_order')
+        if (process.env.NODE_ENV !== 'production') console.log('generate_invoices_by_category not found, using legacy generate_invoice_for_order')
         const legacyResult = await supabase.rpc('generate_invoice_for_order', {
           p_order_id: orderId
         })
@@ -2450,7 +2450,7 @@ export default function OrdersPage() {
           try {
             const conversionFactor = await getChainedConversionToPcs(product.id, orderUomCode)
             quantityInPcs = Math.round(orderQuantity * conversionFactor)
-            console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${quantityInPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
+            if (process.env.NODE_ENV !== 'production') console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${quantityInPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
           } catch (convErr) {
             console.error(`[Dispatch] Error converting UOM for ${item.id}:`, convErr)
             // Fall back to using the raw quantity as a safety measure

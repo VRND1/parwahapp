@@ -96,7 +96,7 @@ export async function DELETE(
     } catch (error: any) {
         console.error('Error deleting customer:', error)
         return NextResponse.json(
-            { error: error.message || 'Failed to delete customer' },
+            { error: process.env.NODE_ENV === 'development' ? (error.message || 'Failed to delete customer') : 'Failed to delete customer' },
             { status: 500 }
         )
     }

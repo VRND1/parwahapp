@@ -169,8 +169,8 @@ export default function InvoiceRegisterPage() {
         try {
             // DEBUG: Log current user
             const { data: userData } = await supabase.auth.getUser()
-            console.log('[Invoice Register] User ID:', userData?.user?.id)
-            console.log('[Invoice Register] Querying view: v_invoice_register')
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Register] User ID:', userData?.user?.id)
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Register] Querying view: v_invoice_register')
 
             // Query view ONLY - NO joins, NO embeds
             let query = supabase
@@ -196,10 +196,10 @@ export default function InvoiceRegisterPage() {
             const { data: rows, error: fetchError } = await query.limit(500)
 
             // DEBUG: Log results
-            console.log('[Invoice Register] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
-            console.log('[Invoice Register] Rows:', rows?.length)
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Register] Error:', fetchError?.message, fetchError?.details, fetchError?.code)
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Register] Rows:', rows?.length)
             if (rows && rows.length > 0) {
-                console.log('[Invoice Register] Sample row keys:', Object.keys(rows[0]))
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Register] Sample row keys:', Object.keys(rows[0]))
             }
 
             if (fetchError) {
@@ -269,7 +269,7 @@ export default function InvoiceRegisterPage() {
         setDeleteError(null)
 
         try {
-            console.log('[Invoice Delete] Starting cascade delete for invoice:', invoiceId, 'order:', orderId)
+            if (process.env.NODE_ENV !== 'production') console.log('[Invoice Delete] Starting cascade delete for invoice:', invoiceId, 'order:', orderId)
 
             // Step 1: Delete all payments linked to this invoice
             const { error: paymentsError } = await supabase
@@ -278,10 +278,10 @@ export default function InvoiceRegisterPage() {
                 .eq('invoice_id', invoiceId)
 
             if (paymentsError) {
-                console.warn('[Invoice Delete] Warning deleting payments:', paymentsError.message)
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Delete] Warning deleting payments:', paymentsError.message)
                 // Continue even if no payments exist or there's a non-critical error
             } else {
-                console.log('[Invoice Delete] Payments deleted successfully')
+                if (process.env.NODE_ENV !== 'production') console.log('[Invoice Delete] Payments deleted successfully')
             }
 
             // Step 2: Clear invoice_id, reset invoice_status and dispatch status on the order
@@ -302,7 +302,7 @@ export default function InvoiceRegisterPage() {
                     setDeleteError(`Failed to unlink invoice from order: ${orderUpdateError.message}`)
                     return
                 } else {
-                    console.log('[Invoice Delete] Order invoice_id, invoice_status, and dispatch_status reset successfully')
+                    if (process.env.NODE_ENV !== 'production') console.log('[Invoice Delete] Order invoice_id, invoice_status, and dispatch_status reset successfully')
                 }
             }
 

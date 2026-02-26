@@ -15,7 +15,7 @@ if (typeof window !== 'undefined') {
       console.error('Failed to initialize Supabase client:', error)
     }
   } else {
-    console.warn('Supabase environment variables are missing')
+    if (process.env.NODE_ENV !== 'production') console.log('Supabase environment variables are missing')
   }
 }
 

@@ -154,7 +154,7 @@ export default function ManageCategoriesPage() {
                         console.error('Subcategories fetch error:', subErr)
                     }
                 } catch (e: any) {
-                    console.log('Skipping subcategories sync, table might not exist yet', e.message)
+                    if (process.env.NODE_ENV !== 'production') console.log('Skipping subcategories sync, table might not exist yet', e.message)
                 }
             }
 
