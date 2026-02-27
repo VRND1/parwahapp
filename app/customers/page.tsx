@@ -32,7 +32,8 @@ import {
   Building2,
   ChevronDown,
   Users,
-  RefreshCw
+  RefreshCw,
+  Eye
 } from 'lucide-react'
 
 
@@ -1116,7 +1117,7 @@ export default function CustomersPage() {
                               {customer.name.charAt(0).toUpperCase()}
                             </div>
                             <div>
-                              <p className="font-semibold text-gray-900">{customer.name}</p>
+                              <p className="font-semibold text-primary-600 hover:text-primary-700 cursor-pointer" onClick={() => router.push(`/customers/${customer.id}`)}>{customer.name}</p>
                               {customer.address && (
                                 <p className="text-xs text-gray-500 truncate max-w-[200px]">{customer.address}</p>
                               )}
@@ -1157,6 +1158,13 @@ export default function CustomersPage() {
                         </td>
                         <td className="px-6 py-4">
                           <div className="flex items-center justify-end gap-2">
+                            <button
+                              onClick={() => router.push(`/customers/${customer.id}`)}
+                              className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                              title="View Details"
+                            >
+                              <Eye size={16} />
+                            </button>
                             <button
                               onClick={() => openEditForm(customer)}
                               className="p-2 text-gray-500 hover:text-primary-600 :text-white hover:bg-primary-50 :bg-primary-600/20 rounded-lg transition-colors"

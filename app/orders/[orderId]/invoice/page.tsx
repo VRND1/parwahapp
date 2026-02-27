@@ -735,28 +735,28 @@ function InvoiceContent() {
   const handlePrint = () => window.print()
 
   return (
-    <div className="min-h-screen bg-gray-100 p-8 print:p-0 print:bg-white">
+    <div className="min-h-screen bg-gray-100 p-4 sm:p-8 print:p-0 print:bg-white overflow-x-hidden">
       {/* Controls */}
-      <div className="max-w-[210mm] mx-auto mb-6 flex justify-end gap-3 print:hidden">
+      <div className="w-full max-w-[210mm] mx-auto mb-6 flex justify-end gap-3 print:hidden">
         <button onClick={() => router.push('/orders')} className="px-4 py-2 bg-white border border-gray-300 rounded shadow-sm text-sm font-medium hover:bg-gray-50">Back</button>
         <button onClick={handlePrint} className="px-4 py-2 bg-blue-600 text-white rounded shadow-sm text-sm font-medium hover:bg-blue-700">Print Invoice</button>
       </div>
 
       {/* Invoice Navigation - Show when multiple invoices exist */}
       {allInvoices.length > 1 && (
-        <div className="max-w-[210mm] mx-auto mb-4 print:hidden">
+        <div className="w-full max-w-[210mm] mx-auto mb-4 print:hidden">
           <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-blue-600" viewBox="0 0 20 20" fill="currentColor">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-blue-600 shrink-0" viewBox="0 0 20 20" fill="currentColor">
                   <path d="M7 3a1 1 0 000 2h6a1 1 0 100-2H7zM4 7a1 1 0 011-1h10a1 1 0 110 2H5a1 1 0 01-1-1zM2 11a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H4a2 2 0 01-2-2v-4z" />
                 </svg>
-                <span className="font-semibold text-blue-800">
+                <span className="font-semibold text-blue-800 text-sm">
                   This order has {allInvoices.length} invoices (by category)
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-blue-600 mr-2">Select invoice:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-blue-600 w-full sm:w-auto">Select invoice:</span>
                 {allInvoices.map((inv: Invoice, idx: number) => (
                   <button
                     key={inv.id}
@@ -776,7 +776,7 @@ function InvoiceContent() {
               </div>
             </div>
             {invoice?.category_name && (
-              <div className="mt-2 text-sm text-blue-700">
+              <div className="mt-3 text-sm text-blue-700">
                 Current: <span className="font-medium">{invoice.category_name}</span> |
                 GST Rate: <span className="font-medium">{invoice.gst_rate || 5}%</span>
               </div>
@@ -786,18 +786,20 @@ function InvoiceContent() {
       )}
 
       {/* Invoice Sheet */}
-      <div className="max-w-[210mm] mx-auto bg-white border border-gray-300 shadow-lg print:shadow-none print:border-none print:w-[210mm] print:h-auto overflow-hidden">
-        <div style={{ border: '1px solid #000', margin: '15mm' }}>
-          <InvoiceHeader invoice={invoice} order={order} />
-          <CustomerSection order={order} />
-          <InvoiceTable items={invoiceItems} productInfoMap={productInfoMap} categoryName={invoice?.category_name} />
-          <InvoiceFooter invoice={invoice} />
+      <div className="w-full overflow-x-auto pb-4 print:pb-0 print:overflow-visible">
+        <div className="w-[210mm] min-w-[210mm] mx-auto bg-white border border-gray-300 shadow-lg print:shadow-none print:border-none print:w-[210mm] overflow-hidden">
+          <div style={{ border: '1px solid #000', margin: '15mm' }}>
+            <InvoiceHeader invoice={invoice} order={order} />
+            <CustomerSection order={order} />
+            <InvoiceTable items={invoiceItems} productInfoMap={productInfoMap} categoryName={invoice?.category_name} />
+            <InvoiceFooter invoice={invoice} />
+          </div>
         </div>
       </div>
 
       {/* Discount Section - Hidden during print */}
-      <div className="max-w-[210mm] mx-auto mt-6 print:hidden">
-        <div className="bg-white border border-gray-300 rounded-lg shadow-sm p-6">
+      <div className="w-full max-w-[210mm] mx-auto mt-6 print:hidden">
+        <div className="bg-white border border-gray-300 rounded-lg shadow-sm p-4 sm:p-6">
           <h3 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
             <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-amber-500" viewBox="0 0 20 20" fill="currentColor">
               <path fillRule="evenodd" d="M5 2a2 2 0 00-2 2v14l3.5-2 3.5 2 3.5-2 3.5 2V4a2 2 0 00-2-2H5zm2.5 3a1.5 1.5 0 100 3 1.5 1.5 0 000-3zm6.207.293a1 1 0 00-1.414 0l-6 6a1 1 0 101.414 1.414l6-6a1 1 0 000-1.414zM12.5 10a1.5 1.5 0 100 3 1.5 1.5 0 000-3z" clipRule="evenodd" />

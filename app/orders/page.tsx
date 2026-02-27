@@ -23,6 +23,7 @@ import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
 
 import { supabase } from '@/lib/supabase'
 import type { Order, OrderItem, OrderWithItems, Payment } from '@/lib/types'
+import type { OrderWithItemsExt, OrderItemRow, PaymentRow, InvoiceRow, ProfileExt, DispatchRow } from './_types'
 import {
   fetchProductCategories,
   fetchProducts,
@@ -70,20 +71,18 @@ import {
   Undo2,
   Loader2
 } from 'lucide-react'
-
-
-
-// GSTIN validation regex - matches DB constraint
-// Format: 2 digits + 5 uppercase letters + 4 digits + 1 uppercase letter + 1 alphanumeric + Z + 1 alphanumeric
-const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/
+import { GSTIN_REGEX, getStatusColor as getStatusColorHelper, calculatePaidAmount, calculateOrderTotal } from './_utils/orderHelpers'
+import { StatusMessages } from './_components/StatusMessages'
+import { OrdersHeader } from './_components/OrdersHeader'
+import { OrdersTabs } from './_components/OrdersTabs'
 
 
 export default function OrdersPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
 
   const router = useRouter()
-  const [orders, setOrders] = useState<OrderWithItems[]>([])
-  const [payments, setPayments] = useState<Record<string, Payment[]>>({}) // order_id -> payments[]
+  const [orders, setOrders] = useState<OrderWithItemsExt[]>([])
+  const [payments, setPayments] = useState<Record<string, PaymentRow[]>>({}) // order_id -> payments[]
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
@@ -168,7 +167,7 @@ export default function OrdersPage() {
 
   // Reverse dispatch modal state
   const [showReverseDispatchModal, setShowReverseDispatchModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
-  const [dispatches, setDispatches] = useState<Record<string, Array<{ id: string; inventory_item_id: string; quantity: number; created_at: string; is_reversed: boolean }>>>({}) // order_id -> dispatches[]
+  const [dispatches, setDispatches] = useState<Record<string, DispatchRow[]>>({}) // order_id -> dispatches[]
   const [reverseDispatchData, setReverseDispatchData] = useState<Record<string, { dispatchId: string; reason: string }>>({}) // order_id -> { dispatchId, reason }
   const [reverseDispatchLoading, setReverseDispatchLoading] = useState<Record<string, boolean>>({}) // order_id -> boolean
 
@@ -184,7 +183,7 @@ export default function OrdersPage() {
 
   // Invoice generation state
   const [generatingInvoice, setGeneratingInvoice] = useState<Record<string, boolean>>({}) // order_id -> boolean
-  const [invoices, setInvoices] = useState<Record<string, any>>({}) // order_id -> invoice info (including _all for array of all invoices)
+  const [invoices, setInvoices] = useState<Record<string, any>>({}) // order_id -> InvoiceRow, order_id + '_all' -> InvoiceRow[]; mixed key semantics prevent proper typing
 
   // Accept order state (seller confirms a received order)
   const [acceptingOrder, setAcceptingOrder] = useState<Record<string, boolean>>({}) // order_id -> boolean
@@ -197,7 +196,7 @@ export default function OrdersPage() {
 
   // ─── Recycle Bin state ────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<'orders' | 'received_orders' | 'accepted_orders' | 'recyclebin'>('orders')
-  const [deletedOrders, setDeletedOrders] = useState<any[]>([])         // soft-deleted orders
+  const [deletedOrders, setDeletedOrders] = useState<OrderWithItemsExt[]>([])         // soft-deleted orders
   const [loadingDeletedOrders, setLoadingDeletedOrders] = useState(false)
   const [deletedOrderSearchFilter, setDeletedOrderSearchFilter] = useState('')
   const [restoringOrder, setRestoringOrder] = useState<Record<string, boolean>>({})     // order_id -> loading
@@ -242,10 +241,10 @@ export default function OrdersPage() {
 
   // Helper: check if an order is "received" (created by someone else, targeted at current user)
   const isReceivedOrder = useCallback((order: any) => {
-    if ((order.status as any) === 'cancelled') return false
+    if (order.status === 'cancelled') return false
     const isSellerMe = isSuperadmin
       ? (order.seller_id === null || order.seller_id === undefined)
-      : (order.seller_id === (profile as any)?.customer_id)
+      : (order.seller_id === (profile as ProfileExt | null)?.customer_id)
     const createdBySomeoneElse = order.created_by !== profile?.id
     return isSellerMe && createdBySomeoneElse
   }, [isSuperadmin, profile])
@@ -255,7 +254,7 @@ export default function OrdersPage() {
     return orders.filter(order => {
       if (!isReceivedOrder(order)) return false
       // Only show in Received tab if still in draft/pending/submitted/new (not yet accepted)
-      const isUnaccepted = ['draft', 'pending', 'submitted', 'new'].includes((order.status as any))
+      const isUnaccepted = ['draft', 'pending', 'submitted', 'new'].includes(order.status)
       return isUnaccepted
     })
   }, [orders, isReceivedOrder])
@@ -265,7 +264,7 @@ export default function OrdersPage() {
     return orders.filter(order => {
       if (!isReceivedOrder(order)) return false
       // Show in Accepted tab if status is confirmed or beyond (processing, completed)
-      const isAccepted = ['confirmed', 'processing', 'completed'].includes((order.status as any))
+      const isAccepted = ['confirmed', 'processing', 'completed'].includes(order.status)
       return isAccepted
     })
   }, [orders, isReceivedOrder])
@@ -279,8 +278,8 @@ export default function OrdersPage() {
     // For superadmin: also exclude orders that belong to another seller's received/accepted tab.
     if (isSuperadmin) {
       mainOrders = mainOrders.filter(order => {
-        const hasSellerId = (order as any).seller_id !== null && (order as any).seller_id !== undefined
-        const createdBySomeoneElse = (order as any).created_by !== profile?.id
+        const hasSellerId = order.seller_id !== null && order.seller_id !== undefined
+        const createdBySomeoneElse = order.created_by !== profile?.id
         if (hasSellerId && createdBySomeoneElse) return false
         return true
       })
@@ -291,7 +290,7 @@ export default function OrdersPage() {
     }
     const searchTerm = orderCustomerSearchFilter.toLowerCase().trim()
     return mainOrders.filter(order =>
-      (order as any).customer_name?.toLowerCase().includes(searchTerm)
+      order.customer_name?.toLowerCase().includes(searchTerm)
     )
   }, [orders, receivedOrders, acceptedOrders, orderCustomerSearchFilter, isSuperadmin, profile])
 
@@ -453,14 +452,14 @@ export default function OrdersPage() {
         uomsData.forEach((uom: any) => { uomsMap[uom.id] = uom.code })
       }
 
-      const ordersWithItems: OrderWithItems[] = []
-      const paymentsMap: Record<string, Payment[]> = {}
+      const ordersWithItems: OrderWithItemsExt[] = []
+      const paymentsMap: Record<string, PaymentRow[]> = {}
 
       // Process orders first
       const orderIds = (ordersData || []).map(o => o.id)
 
       for (const order of ordersData || []) {
-        const itemsData = (order as any).order_items || []
+        const itemsData = order.order_items || []
         // Add UOM code to each item
         const itemsWithUom = itemsData.map((item: any) => ({
           ...item,
@@ -515,7 +514,7 @@ export default function OrdersPage() {
 
       // Fetch invoice info for orders that have invoices
       const invoicedOrders = ordersWithItems.filter(o =>
-        (o as any).invoice_status === 'invoiced'
+        o.invoice_status === 'invoiced'
       )
 
       if (invoicedOrders.length > 0) {
@@ -584,9 +583,9 @@ export default function OrdersPage() {
               // Update local state to reflect the fix
               ordersWithItems.forEach(order => {
                 if (orphanedOrderIds.includes(order.id)) {
-                  (order as any).invoice_status = 'pending';
-                  (order as any).invoice_id = null;
-                  (order as any).dispatch_status = 'not_dispatched'
+                  order.invoice_status = 'pending';
+                  order.invoice_id = null;
+                  order.dispatch_status = 'not_dispatched'
                 }
               })
             }
@@ -646,7 +645,7 @@ export default function OrdersPage() {
       }
 
       // 3. Enrich order_items with UOM code
-      const itemsData = (orderRow as any).order_items || []
+      const itemsData = (orderRow as OrderWithItemsExt).order_items || []
       const itemsWithUom = itemsData.map((item: any) => ({
         ...item,
         order_uom: uomsMap[item.order_uom_id] ? { code: uomsMap[item.order_uom_id] } : null
@@ -1228,7 +1227,7 @@ export default function OrdersPage() {
 
       // AUTO-SYNC INVOICE: If order has invoices, regenerate them to reflect changes
       // This fixes the issue where added items don't show up in the existing invoice
-      const existingOrder = orders.find(o => o.id === orderId) as any
+      const existingOrder = orders.find(o => o.id === orderId)
       const hasInvoice = existingOrder?.invoice_status === 'invoiced'
 
       if (hasInvoice) {
@@ -1922,9 +1921,9 @@ export default function OrdersPage() {
     const order = orders.find(o => o.id === orderId)
     if (order) {
       // Find the item being edited to get its inventory_item_id
-      const editedItem = order.order_items.find((it: any) => it.id === orderItemId) as any
+      const editedItem = order.order_items.find((it) => it.id === orderItemId)
       if (editedItem) {
-        const duplicate = order.order_items.find((it: any) => {
+        const duplicate = order.order_items.find((it) => {
           if (it.id === orderItemId) return false // skip self
           const itUom = typeof it.order_uom === 'object' ? it.order_uom?.code : it.order_uom
           return it.inventory_item_id === editedItem.inventory_item_id
@@ -2405,8 +2404,8 @@ export default function OrdersPage() {
       }
 
       // Dispatch gating: require invoice_status == 'invoiced' AND payment_status IN ('partial', 'paid')
-      const invoiceStatus = (order as any).invoice_status
-      const paymentStatus = (order as any).payment_status
+      const invoiceStatus = order.invoice_status
+      const paymentStatus = order.payment_status
 
       if (invoiceStatus !== 'invoiced') {
         setError('Generate invoice and record payment before dispatch.')
@@ -2429,7 +2428,7 @@ export default function OrdersPage() {
       // IMPORTANT: Convert order quantity (in order UOM) to base unit (PCS) for inventory deduction
       const dispatchRecords: Array<{ order_id: string; inventory_item_id: string; quantity: number }> = []
 
-      for (const item of orderItems as any[]) {
+      for (const item of orderItems) {
         if (!item.inventory_item_id) {
           throw new Error(`Order item ${item.id} is missing inventory_item_id`)
         }
@@ -2573,94 +2572,22 @@ export default function OrdersPage() {
 
         <main className="p-4 md:p-8 w-full max-w-[1920px] mx-auto">
           {/* Page Header */}
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
-            <div>
-              <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
-                <ShoppingCart className="text-primary-600" size={28} />
-                Orders Management
-              </h1>
-              <p className="text-gray-500 mt-1">
-                {canModifyOrders ? 'Create and manage your orders' : 'View order history (read-only)'}
-              </p>
-            </div>
-            <div className="flex gap-3">
-              {canModifyOrders && (
-                <>
-                  {/* Received Orders Button - NEW */}
-                  <button
-                    onClick={() => setActiveTab('received_orders')}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors border ${activeTab === 'received_orders'
-                      ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
-                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                      }`}
-                  >
-                    <div className="relative flex items-center">
-                      <FilePlus size={18} className={activeTab === 'received_orders' ? 'text-white' : 'text-blue-600'} />
-                      {receivedOrders.length > 0 && (
-                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white animate-pulse"></span>
-                      )}
-                    </div>
-                    <span>Received Orders</span>
-                    {receivedOrders.length > 0 && (
-                      <span className={`ml-1 px-1.5 py-0.5 rounded-full text-xs font-bold ${activeTab === 'received_orders'
-                        ? 'bg-blue-500 text-white'
-                        : 'bg-blue-100 text-blue-700'
-                        }`}>
-                        {receivedOrders.length}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    onClick={() => setShowCreateForm(!showCreateForm)}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${showCreateForm
-                      ? 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                      : 'bg-primary-600 text-white hover:bg-primary-700'
-                      }`}
-                  >
-                    {showCreateForm ? (
-                      <>
-                        <X size={18} />
-                        Cancel
-                      </>
-                    ) : (
-                      <>
-                        <Plus size={18} />
-                        Create New Order
-                      </>
-                    )}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
+          <OrdersHeader
+            canModifyOrders={canModifyOrders}
+            showCreateForm={showCreateForm}
+            setShowCreateForm={setShowCreateForm}
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            receivedOrdersCount={receivedOrders.length}
+          />
 
           {/* Status Messages */}
-          {error && (
-            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3">
-              <AlertCircle className="text-red-600 shrink-0 mt-0.5" size={20} />
-              <div>
-                <p className="text-red-800 font-medium">Error</p>
-                <p className="text-red-600 text-sm">{error}</p>
-              </div>
-              <button onClick={() => setError(null)} className="ml-auto text-red-400 hover:text-red-600">
-                <X size={18} />
-              </button>
-            </div>
-          )}
-
-          {success && (
-            <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg flex items-start gap-3">
-              <CheckCircle className="text-green-600 shrink-0 mt-0.5" size={20} />
-              <div>
-                <p className="text-green-800 font-medium">Success</p>
-                <p className="text-green-600 text-sm">{success}</p>
-              </div>
-              <button onClick={() => setSuccess(null)} className="ml-auto text-green-400 hover:text-green-600">
-                <X size={18} />
-              </button>
-            </div>
-          )}
+          <StatusMessages
+            error={error}
+            success={success}
+            onClearError={() => setError(null)}
+            onClearSuccess={() => setSuccess(null)}
+          />
 
 
           {/* Create Order Form */}
@@ -3237,63 +3164,16 @@ export default function OrdersPage() {
 
           {/* Tab Switcher: Orders List | Accepted Orders | Recycle Bin */}
           {isSuperadmin && (
-            <div ref={tabContainerRef} className="relative flex items-center gap-1 mb-4 p-1 bg-gray-100 rounded-xl w-fit">
-              {/* Sliding indicator */}
-              <div
-                className="absolute top-1 bottom-1 bg-white rounded-lg shadow-md transition-all duration-300 ease-in-out"
-                style={{ left: sliderStyle.left, width: sliderStyle.width }}
-              />
-              <button
-                ref={(el) => { tabRefs.current['orders'] = el }}
-                onClick={() => setActiveTab('orders')}
-                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'orders'
-                  ? 'text-primary-700'
-                  : 'text-gray-500 hover:text-gray-700'
-                  }`}
-              >
-                <ShoppingCart size={16} />
-                Orders List
-                <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'orders'
-                  ? 'bg-primary-100 text-primary-700'
-                  : 'bg-gray-200 text-gray-600'
-                  }`}>{filteredOrders.length}</span>
-              </button>
-              <button
-                ref={(el) => { tabRefs.current['accepted_orders'] = el }}
-                onClick={() => setActiveTab('accepted_orders')}
-                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'accepted_orders'
-                  ? 'text-green-700'
-                  : 'text-gray-500 hover:text-gray-700'
-                  }`}
-              >
-                <CheckCircle size={16} />
-                Accepted Orders
-                {acceptedOrders.length > 0 && (
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'accepted_orders'
-                    ? 'bg-green-100 text-green-700'
-                    : 'bg-gray-200 text-gray-600'
-                    }`}>{acceptedOrders.length}</span>
-                )}
-              </button>
-
-              <button
-                ref={(el) => { tabRefs.current['recyclebin'] = el }}
-                onClick={() => setActiveTab('recyclebin')}
-                className={`relative z-10 flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors duration-200 ${activeTab === 'recyclebin'
-                  ? 'text-red-600'
-                  : 'text-gray-500 hover:text-gray-700'
-                  }`}
-              >
-                <Trash2 size={16} />
-                Recycle Bin
-                {deletedOrders.length > 0 && (
-                  <span className={`px-2 py-0.5 rounded-full text-xs font-bold transition-colors duration-200 ${activeTab === 'recyclebin'
-                    ? 'bg-red-100 text-red-700'
-                    : 'bg-gray-200 text-gray-600'
-                    }`}>{deletedOrders.length}</span>
-                )}
-              </button>
-            </div>
+            <OrdersTabs
+              activeTab={activeTab}
+              setActiveTab={setActiveTab}
+              filteredOrdersCount={filteredOrders.length}
+              acceptedOrdersCount={acceptedOrders.length}
+              deletedOrdersCount={deletedOrders.length}
+              tabContainerRef={tabContainerRef}
+              tabRefs={tabRefs}
+              sliderStyle={sliderStyle}
+            />
           )}
 
           {/* ═══ Tab: Orders List & Received Orders ═══ */}
@@ -3371,13 +3251,13 @@ export default function OrdersPage() {
                           const isExpanded = expandedOrders[order.id]
                           const paidAmount = ((payments[order.id] || [])
                             .filter(p => {
-                              const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                              const status = p.status?.toUpperCase?.() || p.status
                               return status === 'POSTED' || status === 'completed' || !status
                             })
-                            .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
+                            .reduce((sum, p) => sum + (p.amount_received ?? p.amount ?? 0), 0))
 
                           const invoiceInfo = invoices[order.id]
-                          const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
+                          const allOrderInvoices = (invoices[`${order.id}_all`] as InvoiceRow[] | undefined) || []
                           // Always use DB total_amount; never compute totals in JS
                           const orderSubtotal = order.total_amount ?? 0
                           const orderTotal = allOrderInvoices.length > 0
@@ -3408,8 +3288,8 @@ export default function OrdersPage() {
                               <div className="flex justify-between items-start mb-3">
                                 <div>
                                   <div className="flex items-center gap-2">
-                                    <h3 className="font-bold text-gray-900">{(order as any).order_number || order.id.slice(0, 8)}</h3>
-                                    {(order as any).dispatch_status === 'dispatched' && (
+                                    <h3 className="font-bold text-gray-900">{order.order_number || order.id.slice(0, 8)}</h3>
+                                    {order.dispatch_status === 'dispatched' && (
                                       <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse"></span>
                                     )}
                                   </div>
@@ -3424,12 +3304,12 @@ export default function OrdersPage() {
                               <div className="flex justify-between items-center mb-4 p-3 bg-gray-50 rounded-lg">
                                 <div className="flex items-center gap-3">
                                   <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
-                                    {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
+                                    {(order.customer_name || 'G').charAt(0).toUpperCase()}
                                   </div>
                                   <div>
-                                    <p className="font-semibold text-gray-900 text-sm line-clamp-1">{(order as any).customer_name || 'Guest'}</p>
-                                    <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
-                                      {(order as any).payment_status || 'UNPAID'}
+                                    <p className="font-semibold text-gray-900 text-sm line-clamp-1">{order.customer_name || 'Guest'}</p>
+                                    <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${getStatusColor(order.payment_status || 'unpaid')}`}>
+                                      {order.payment_status || 'UNPAID'}
                                     </span>
                                   </div>
                                 </div>
@@ -3479,7 +3359,7 @@ export default function OrdersPage() {
                                   {/* 1. Quick Management Actions */}
                                   <div className="flex flex-wrap gap-2 mb-4">
                                     {/* View Invoices */}
-                                    {(order as any).invoice_status === 'invoiced' && invoices[order.id] && (
+                                    {order.invoice_status === 'invoiced' && invoices[order.id] && (
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation()
@@ -3494,7 +3374,7 @@ export default function OrdersPage() {
                                     {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (
                                       <>
                                         {/* Accept Order */}
-                                        {((order as any).status === 'draft' || (order as any).status === 'pending' || (order as any).status === 'submitted' || (order as any).status === 'new') && (
+                                        {(order.status === 'draft' || order.status === 'pending' || order.status === 'submitted' || order.status === 'new') && (
                                           <button
                                             onClick={() => handleAcceptOrder(order.id)}
                                             disabled={acceptingOrder[order.id]}
@@ -3512,11 +3392,11 @@ export default function OrdersPage() {
                                           className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-medium"
                                         >
                                           {generatingInvoice[order.id] ? <div className="w-3 h-3 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin" /> : <FilePlus size={14} />}
-                                          {(order as any).invoice_status === 'invoiced' ? 'Regenerate Invoice' : 'Generate Invoice'}
+                                          {order.invoice_status === 'invoiced' ? 'Regenerate Invoice' : 'Generate Invoice'}
                                         </button>
 
                                         {/* Dispatch */}
-                                        {(order as any).invoice_status === 'invoiced' && ((order as any).payment_status === 'partial' || (order as any).payment_status === 'paid') && (order as any).dispatch_status !== 'dispatched' && (
+                                        {order.invoice_status === 'invoiced' && (order.payment_status === 'partial' || order.payment_status === 'paid') && order.dispatch_status !== 'dispatched' && (
                                           <button
                                             onClick={() => handleDispatchOrder(order.id)}
                                             className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-medium"
@@ -3526,7 +3406,7 @@ export default function OrdersPage() {
                                         )}
 
                                         {/* Cancel Order */}
-                                        {(order as any).dispatch_status === 'not_dispatched' && (
+                                        {order.dispatch_status === 'not_dispatched' && (
                                           <button
                                             onClick={() => {
                                               setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
@@ -3693,7 +3573,7 @@ export default function OrdersPage() {
                                                 <p className="text-[11px] text-gray-500 font-mono mt-0.5">{productSku}</p>
                                               </div>
                                               {/* Actions */}
-                                              {!isEditing && canModifyOrders && (order as any).invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
+                                              {!isEditing && canModifyOrders && order.invoice_status !== 'invoiced' && order.status !== 'cancelled' && (
                                                 <div className="flex items-center gap-1 flex-shrink-0">
                                                   <button
                                                     onClick={() => {
@@ -3793,7 +3673,7 @@ export default function OrdersPage() {
                                       )
                                     })}
                                   </div>
-                                  {(order as any).dispatch_status === 'dispatched' && (
+                                  {order.dispatch_status === 'dispatched' && (
                                     <div className="mt-3 p-2 bg-purple-50 rounded-lg border border-purple-100 flex items-center gap-2">
                                       <span className="text-xs font-semibold text-purple-700">Order Dispatched</span>
                                     </div>
@@ -3826,14 +3706,14 @@ export default function OrdersPage() {
                             // Support both 'amount' (old) and 'amount_received' (new ERP) fields
                             const paidAmount = ((payments[order.id] || [])
                               .filter(p => {
-                                const status = (p as any).status?.toUpperCase?.() || (p as any).status
+                                const status = p.status?.toUpperCase?.() || p.status
                                 return status === 'POSTED' || status === 'completed' || !status
                               })
-                              .reduce((sum, p) => sum + ((p as any).amount_received ?? p.amount ?? 0), 0))
+                              .reduce((sum, p) => sum + (p.amount_received ?? p.amount ?? 0), 0))
 
                             // Use invoice total_amount if available (includes discounts), otherwise use order total
                             const invoiceInfo = invoices[order.id]
-                            const allOrderInvoices = invoices[`${order.id}_all`] as any[] || []
+                            const allOrderInvoices = (invoices[`${order.id}_all`] as InvoiceRow[] | undefined) || []
                             // Always use DB total_amount; never compute totals in JS
                             const orderSubtotal = order.total_amount ?? 0
                             // If multiple invoices exist, sum all their total_amounts; otherwise use single invoice or order subtotal
@@ -3872,20 +3752,20 @@ export default function OrdersPage() {
                                   </td>
                                   <td className="px-3 py-4">
                                     <div className="flex flex-col">
-                                      <span className="font-semibold text-gray-900 text-sm">{(order as any).order_number || order.id.slice(0, 8)}</span>
+                                      <span className="font-semibold text-gray-900 text-sm">{order.order_number || order.id.slice(0, 8)}</span>
                                       <span className="text-xs text-gray-500 mt-0.5">{new Date(order.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                                     </div>
                                   </td>
                                   <td className="px-3 py-4">
                                     <div className="flex items-center gap-2">
                                       <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 flex items-center justify-center text-white font-bold text-xs shadow-sm flex-shrink-0">
-                                        {((order as any).customer_name || 'G').charAt(0).toUpperCase()}
+                                        {(order.customer_name || 'G').charAt(0).toUpperCase()}
                                       </div>
                                       <div className="flex flex-col min-w-0">
-                                        <span className="font-medium text-gray-900 text-sm truncate">{(order as any).customer_name || 'Guest'}</span>
+                                        <span className="font-medium text-gray-900 text-sm truncate">{order.customer_name || 'Guest'}</span>
                                         <span className="text-xs text-gray-500 truncate">
-                                          {(order as any).customer_level_snapshot && <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 font-medium mr-1 text-[10px]">{(order as any).customer_level_snapshot}</span>}
-                                          {(order as any).customer_phone || ''}
+                                          {order.customer_level_snapshot && <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 font-medium mr-1 text-[10px]">{order.customer_level_snapshot}</span>}
+                                          {order.customer_phone || ''}
                                         </span>
                                       </div>
                                     </div>
@@ -3898,8 +3778,8 @@ export default function OrdersPage() {
                                     </div>
                                   </td>
                                   <td className="px-3 py-4 text-center">
-                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor((order as any).payment_status || 'unpaid')}`}>
-                                      {(order as any).payment_status || 'UNPAID'}
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-bold border ${getStatusColor(order.payment_status || 'unpaid')}`}>
+                                      {order.payment_status || 'UNPAID'}
                                     </span>
                                   </td>
                                   <td className="px-3 py-4 text-right">
@@ -3907,7 +3787,7 @@ export default function OrdersPage() {
                                       {/* Always show grand total - use invoice total_amount if available, otherwise order subtotal */}
                                       <span className="font-bold text-gray-900 text-lg">{'\u20B9'}{orderTotal.toFixed(2)}</span>
                                       {/* Show discount indicator if discount was applied */}
-                                      {invoiceInfo?.total_amount !== undefined && (invoiceInfo as any).discount_amount > 0 && (
+                                      {invoiceInfo?.total_amount !== undefined && invoiceInfo?.discount_amount > 0 && (
                                         <span className="text-xs text-green-600 font-medium">
                                           (Discount Applied)
                                         </span>
@@ -3916,7 +3796,7 @@ export default function OrdersPage() {
                                   </td>
                                   <td className="px-3 py-4 text-right">
                                     <div className="flex justify-end items-center gap-2">
-                                      {(order as any).invoice_status === 'invoiced' ? (
+                                      {order.invoice_status === 'invoiced' ? (
                                         <button
                                           onClick={(e) => {
                                             e.stopPropagation()
@@ -3963,8 +3843,8 @@ export default function OrdersPage() {
                                             <div className="h-6 w-px bg-gray-200"></div>
                                             {/* Status & Invoice Info */}
                                             <div className="flex gap-4 text-sm">
-                                              {(order as any).invoice_status === 'invoiced' && (() => {
-                                                const allInvoices = invoices[`${order.id}_all`] as any[] || (invoices[order.id] ? [invoices[order.id]] : [])
+                                              {order.invoice_status === 'invoiced' && (() => {
+                                                const allInvoices = (invoices[`${order.id}_all`] as InvoiceRow[] | undefined) || (invoices[order.id] ? [invoices[order.id]] : [])
                                                 return allInvoices.length > 0 ? (
                                                   <div className="flex flex-wrap items-center gap-2">
                                                     {allInvoices.map((inv: any, idx: number) => (
@@ -3996,7 +3876,7 @@ export default function OrdersPage() {
                                           </div>
                                           <div className="flex gap-2">
                                             {/* Accept Order Action */}
-                                            {canModifyOrders && ((order as any).status === 'draft' || (order as any).status === 'pending' || (order as any).status === 'submitted' || (order as any).status === 'new') && (
+                                            {canModifyOrders && (order.status === 'draft' || order.status === 'pending' || order.status === 'submitted' || order.status === 'new') && (
                                               <button
                                                 className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-colors disabled:opacity-50"
                                                 onClick={() => handleAcceptOrder(order.id)}
@@ -4009,9 +3889,9 @@ export default function OrdersPage() {
                                             )}
 
                                             {/* Dispatch Action */}
-                                            {canModifyOrders && (order as any).dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
-                                              const invoiceStatus = (order as any).invoice_status
-                                              const paymentStatus = (order as any).payment_status
+                                            {canModifyOrders && order.dispatch_status !== 'dispatched' && order.status !== 'completed' && order.status !== 'cancelled' && (() => {
+                                              const invoiceStatus = order.invoice_status
+                                              const paymentStatus = order.payment_status
                                               const canDispatch = invoiceStatus === 'invoiced' && (paymentStatus === 'partial' || paymentStatus === 'paid')
 
                                               return (
@@ -4031,7 +3911,7 @@ export default function OrdersPage() {
                                             })()}
 
                                             {/* Reverse Dispatch */}
-                                            {canModifyOrders && (order as any).dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
+                                            {canModifyOrders && order.dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
                                               <button
                                                 onClick={() => handleOpenReverseDispatchModal(order.id)}
                                                 className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
@@ -4041,7 +3921,7 @@ export default function OrdersPage() {
                                             )}
 
                                             {/* Cancel Action */}
-                                            {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && (order as any).dispatch_status === 'not_dispatched' && (
+                                            {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && order.dispatch_status === 'not_dispatched' && (
                                               <button
                                                 onClick={() => {
                                                   setShowCancelOrderModal(prev => ({ ...prev, [order.id]: true }))
@@ -4349,7 +4229,7 @@ export default function OrdersPage() {
                                                     <th className="px-5 py-3.5 text-right font-bold">Unit Price</th>
                                                     <th className="px-5 py-3.5 text-right font-bold">Total</th>
                                                     {/* Actions column - only show before invoice */}
-                                                    {(order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled' && (
+                                                    {order.invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled' && (
                                                       <th className="px-4 py-3.5 text-center font-bold">Actions</th>
                                                     )}
                                                   </tr>
@@ -4364,7 +4244,7 @@ export default function OrdersPage() {
                                                     const isEditing = editingOrderItem === item.id
                                                     const isDeleting = deletingOrderItem === item.id
                                                     const isLoading = orderItemLoading[item.id]
-                                                    const canEditItem = (order as any).invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled'
+                                                    const canEditItem = order.invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled'
 
                                                     // Determine available UOMs based on product category
                                                     const productData = inventoryItem?.sku ? products.find(p => p.sku === inventoryItem.sku) : null
@@ -4604,8 +4484,8 @@ export default function OrdersPage() {
                                               <div className="space-y-2.5">
                                                 {payments[order.id]?.length > 0 ? (
                                                   payments[order.id].map(payment => {
-                                                    const paymentAmount = (payment as any).amount_received ?? payment.amount ?? 0
-                                                    const paymentStatus = (payment as any).status?.toUpperCase?.() || (payment as any).status
+                                                    const paymentAmount = payment.amount_received ?? payment.amount ?? 0
+                                                    const paymentStatus = payment.status?.toUpperCase?.() || payment.status
                                                     const isVoid = paymentStatus === 'VOID'
                                                     return (
                                                       <div key={payment.id} className={`flex justify-between items-center p-3.5 rounded-xl border transition-colors ${isVoid
@@ -4615,8 +4495,8 @@ export default function OrdersPage() {
                                                         <div className="flex gap-3 items-center">
                                                           <div className={`w-2.5 h-2.5 rounded-full shadow-sm ${isVoid ? 'bg-gray-400' : 'bg-gradient-to-br from-green-400 to-green-600'}`}></div>
                                                           <div className="flex flex-col">
-                                                            <span className="font-semibold text-gray-800 capitalize text-sm">{(payment as any).payment_mode || (payment as any).payment_method || 'N/A'}</span>
-                                                            <span className="text-gray-500 text-xs">{new Date((payment as any).payment_date || payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                                            <span className="font-semibold text-gray-800 capitalize text-sm">{payment.payment_mode || payment.payment_method || 'N/A'}</span>
+                                                            <span className="text-gray-500 text-xs">{new Date(payment.payment_date || payment.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                                                           </div>
                                                         </div>
                                                         <div className={`font-bold text-base ${isVoid ? 'text-gray-400 ' : 'text-green-700 '}`}>
@@ -4752,7 +4632,7 @@ export default function OrdersPage() {
 
                           <div className="mb-4 text-sm text-gray-600 flex flex-col gap-1">
                             <div><strong>Order ID:</strong> {order.id.substring(0, 8)}...</div>
-                            <div><strong>Customer:</strong> {(order as any).customer_name || 'N/A'}</div>
+                            <div><strong>Customer:</strong> {order.customer_name || 'N/A'}</div>
                             <div><strong>Items:</strong> {order.order_items?.length || 0}</div>
                           </div>
 

@@ -23,18 +23,18 @@ export async function POST(req: NextRequest) {
         const isHierarchyLevel = ['cf', 'ss', 'dbr'].includes(customer_level)
 
         // --- Validation ---
-        
+
         // 1. Check login credentials if provided or if it's a hierarchy level (which mandated it before)
         // For now, we'll mandate it for everyone if the user wants "apps for customers"
         // But to be safe and flexible: IF email/pass provided, validate them. 
         // IF it was a hierarchy level, we previously mandated it. 
         // The user request implies we WANT auth for everyone.
-        
+
         // Let's just validate email/pass if they are non-empty Strings OR if we strictly require them.
         // Given the requirement "credentials should be store", we should likely ensure email/pass are present.
-        
+
         if (!email?.trim() || !password) {
-             return NextResponse.json(
+            return NextResponse.json(
                 { error: 'Login email and password are required for all customers' },
                 { status: 400 }
             )
