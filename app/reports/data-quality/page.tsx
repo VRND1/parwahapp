@@ -19,6 +19,7 @@ import { supabase } from '@/lib/supabase'
 import { ReportsLayout } from '../../components/reports/ReportsLayout'
 import { KPICard, KPIGrid } from '../../components/reports/KPICard'
 import { DataTable, Column } from '../../components/reports/DataTable'
+import { ModernLoader } from '../../components/ModernLoader'
 import type { DataQualityRow } from '@/lib/report-types'
 import {
     AlertCircle,
@@ -257,14 +258,7 @@ export default function DataQualityPage() {
 
     // Loading / Auth checks
     if (!isSupabaseConfigured() || authLoading) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                    <p className="text-gray-500">Loading...</p>
-                </div>
-            </div>
-        )
+        return <ModernLoader />
     }
 
     // Redirect non-admins
@@ -305,18 +299,18 @@ export default function DataQualityPage() {
 
             {/* Overall Status Banner */}
             <div className={`mb-6 p-6 rounded-xl border ${qualityScore?.score === 100
-                    ? 'bg-green-50  border-green-200 '
-                    : qualityScore?.score && qualityScore.score >= 80
-                        ? 'bg-yellow-50  border-yellow-200 '
-                        : 'bg-red-50  border-red-200 '
+                ? 'bg-green-50  border-green-200 '
+                : qualityScore?.score && qualityScore.score >= 80
+                    ? 'bg-yellow-50  border-yellow-200 '
+                    : 'bg-red-50  border-red-200 '
                 }`}>
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-4">
                         <div className={`w-16 h-16 rounded-full flex items-center justify-center ${qualityScore?.score === 100
-                                ? 'bg-green-100 '
-                                : qualityScore?.score && qualityScore.score >= 80
-                                    ? 'bg-yellow-100 '
-                                    : 'bg-red-100 '
+                            ? 'bg-green-100 '
+                            : qualityScore?.score && qualityScore.score >= 80
+                                ? 'bg-yellow-100 '
+                                : 'bg-red-100 '
                             }`}>
                             <StatusIcon size={32} className={overallStatus.color} />
                         </div>

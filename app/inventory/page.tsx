@@ -20,6 +20,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
+import { ModernLoader } from '../components/ModernLoader'
 
 import { supabase } from '@/lib/supabase'
 import {
@@ -62,7 +63,7 @@ interface InventoryWithProduct extends InventoryItem {
 
 export default function InventoryPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
-  
+
   const router = useRouter()
   const [inventory, setInventory] = useState<InventoryWithProduct[]>([])
   const [loading, setLoading] = useState(true)
@@ -155,7 +156,10 @@ export default function InventoryPage() {
 
   // Toggle category expansion
   const toggleCategory = (categoryId: string) => {
-    setExpandedCategories(prev => ({ ...prev, [categoryId]: !prev[categoryId] }))
+    setExpandedCategories(prev => ({
+      ...prev,
+      [categoryId]: prev[categoryId] !== false ? false : true
+    }))
   }
 
   // Fetch conversions for a product (with error handling and loading state)
@@ -254,7 +258,27 @@ export default function InventoryPage() {
       const currentProducts = productsRef.current
       const currentCategories = categoriesRef.current
 
-      const inventoryWithProducts: InventoryWithProduct[] = (data || []).map((item: any) => {
+      // Aggregate duplicate items by SKU (or name) to prevent UI glitches
+      const aggregatedItems = new Map<string, any>()
+
+        ; (data || []).forEach((item: any) => {
+          const key = item.sku || item.product_name
+          if (aggregatedItems.has(key)) {
+            const existing = aggregatedItems.get(key)
+            existing.quantity += item.quantity
+
+            // Keep the latest timestamp
+            const existingDate = new Date(existing.updated_at || existing.created_at || 0)
+            const newDate = new Date(item.updated_at || item.created_at || 0)
+            if (newDate > existingDate) {
+              existing.updated_at = item.updated_at || item.created_at
+            }
+          } else {
+            aggregatedItems.set(key, { ...item })
+          }
+        })
+
+      const inventoryWithProducts: InventoryWithProduct[] = Array.from(aggregatedItems.values()).map((item: any) => {
         const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
         const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
 
@@ -714,7 +738,25 @@ export default function InventoryPage() {
           const currentProducts = productsRef.current
           const currentCategories = categoriesRef.current
 
-          const inventoryWithProducts: InventoryWithProduct[] = freshInventoryData.map((item: any) => {
+          const aggregatedItems = new Map<string, any>()
+
+          freshInventoryData.forEach((item: any) => {
+            const key = item.sku || item.product_name
+            if (aggregatedItems.has(key)) {
+              const existing = aggregatedItems.get(key)
+              existing.quantity += item.quantity
+
+              const existingDate = new Date(existing.updated_at || existing.created_at || 0)
+              const newDate = new Date(item.updated_at || item.created_at || 0)
+              if (newDate > existingDate) {
+                existing.updated_at = item.updated_at || item.created_at
+              }
+            } else {
+              aggregatedItems.set(key, { ...item })
+            }
+          })
+
+          const inventoryWithProducts: InventoryWithProduct[] = Array.from(aggregatedItems.values()).map((item: any) => {
             const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
             const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
             return { ...item, product, category }
@@ -754,14 +796,7 @@ export default function InventoryPage() {
   }
 
   if (authLoading || loading || !catalogLoaded) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-          <p className="text-gray-500">Loading inventory...</p>
-        </div>
-      </div>
-    )
+    return <ModernLoader label="Loading inventory..." />
   }
 
   if (authError) {
@@ -1292,110 +1327,148 @@ export default function InventoryPage() {
                             </select>
                           </div>
 
-                          <table className="w-full min-w-[800px] table-fixed">
-                            <thead className="bg-gray-50 border-t border-gray-200">
-                              <tr>
-                                <th className="w-[18%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SKU</th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Product Name</th>
-                                <th className="w-[15%] px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                  Quantity <span className="text-blue-600">({currentUom})</span>
-                                </th>
-                                <th className="w-[15%] px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Last Updated</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-200">
-                              {items.map((item) => {
-                                const conversions = item.product ? uomConversions[item.product.id] : null
-                                const displayData = formatQuantityForDisplay(item.quantity, item.product?.id, currentUom)
+                          {(() => {
+                            const hasSubcategories = category?.product_subcategories && category.product_subcategories.length > 0
 
-                                return (
-                                  <tr key={item.id} className="hover:bg-gray-50">
-                                    <td className="px-6 py-4 text-sm font-mono text-gray-600 truncate">
-                                      {item.sku || '-'}
-                                    </td>
-                                    <td className="px-6 py-4">
-                                      <div className="text-sm font-medium text-gray-900 truncate">
-                                        {item.product?.product_name || item.product_name}
+                            const renderTable = (tableItems: InventoryWithProduct[], subcategoryName?: string, subcategoryId?: string) => {
+                              if (tableItems.length === 0) return null
+                              const isSubcatExpanded = subcategoryId ? expandedCategories[subcategoryId] !== false : true
+
+                              return (
+                                <div key={subcategoryName || 'all'} className={subcategoryName ? "border-t border-gray-200" : ""}>
+                                  {subcategoryName && (
+                                    <button
+                                      onClick={() => subcategoryId && toggleCategory(subcategoryId)}
+                                      className="w-full px-6 py-3 bg-indigo-50/50 hover:bg-indigo-50 flex items-center justify-between border-b border-gray-100 transition-colors"
+                                    >
+                                      <div className="flex items-center gap-2">
+                                        <h4 className="text-sm font-bold text-indigo-900">{subcategoryName}</h4>
+                                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold shadow-sm border border-indigo-200">{tableItems.length} items</span>
                                       </div>
-                                      {conversions && (
-                                        <div className="text-xs text-gray-500 mt-1 space-x-2">
-                                          {/* Try to show standard relationships if they exist */}
-                                          {conversions['CARTON'] && conversions['JAR'] && (
-                                            <span>
-                                              {(() => {
-                                                const name = item.product?.product_name?.toLowerCase() || ''
-
-                                                // 24 Jars
-                                                if (name.includes('enrich') && name.includes('pouch')) return 24
-
-                                                // 20 Jars
-                                                if (name.includes('mint ball candy') || name.includes('mix fruit ball candy')) return 20
-
-                                                // 30 Jars
-                                                if (name.includes('jelly_100') || (name.includes('jelly') && name.includes('100'))) return 30
-
-                                                // 12 Jars
-                                                if ((name.includes('lollipop') || name.includes('lolipop')) && name.includes('pillow') && name.includes('pouch')) return 12
-
-                                                // 9 Jars
-                                                if (name.includes('jelly 300') || (name.includes('jelly') && name.includes('300'))) return 9
-
-                                                // 8 Jars
-                                                if (name.includes('jelly') && (name.includes('lolipop') || name.includes('lollipop'))) return 8
-
-                                                // 6 Jars
-                                                if ((name.includes('lollipop') || name.includes('lolipop')) && (name.includes('_10') || name.includes(' 10'))) return 6
-
-                                                // Default calculated
-                                                return Math.round(conversions['CARTON'] / conversions['JAR'])
-                                              })()} JAR/CARTON
-                                            </span>
-                                          )}
-                                          {conversions['CARTON'] && conversions['BOX'] && !conversions['JAR'] && (
-                                            <span>{Math.round(conversions['CARTON'] / conversions['BOX'])} BOX/CARTON</span>
-                                          )}
-                                          {conversions['BOX'] && conversions['SHEET'] && (
-                                            <span>{Math.round(conversions['BOX'] / conversions['SHEET'])} SHEET/BOX</span>
-                                          )}
-                                          {conversions['SHEET'] && (
-                                            <span>{conversions['SHEET']} PCS/SHEET</span>
-                                          )}
-                                          {conversions['JAR'] && !conversions['CARTON'] && (
-                                            <span>{conversions['JAR']} PCS/JAR</span>
-                                          )}
-                                          {/* Default fallback for CARTON if no intermediate UOM */}
-                                          {conversions['CARTON'] && !conversions['JAR'] && !conversions['BOX'] && (
-                                            <span>{conversions['CARTON']} PCS/CARTON</span>
-                                          )}
-                                        </div>
+                                      {subcategoryId && (
+                                        isSubcatExpanded ? <ChevronUp size={16} className="text-indigo-700" /> : <ChevronDown size={16} className="text-indigo-700" />
                                       )}
-                                    </td>
-                                    <td className="px-6 py-4 text-center">
-                                      <div className="flex flex-col items-center">
-                                        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold ${item.quantity === 0
-                                          ? (false ? 'bg-red-600 text-white' : 'bg-red-100 text-red-800')
-                                          : item.quantity < 10
-                                            ? (false ? 'bg-yellow-600 text-white' : 'bg-yellow-100 text-yellow-800')
-                                            : (false ? 'bg-green-600 text-white' : 'bg-green-100 text-green-800')
-                                          }`}>
-                                          <span className="font-bold">{displayData.formatted}</span>
-                                          <span className="text-xs opacity-80">{displayData.uom}</span>
-                                        </span>
-                                        {currentUom !== 'PCS' && (
-                                          <span className="text-[10px] text-gray-400 mt-0.5">
-                                            ({item.quantity} PCS)
-                                          </span>
-                                        )}
-                                      </div>
-                                    </td>
-                                    <td className="px-6 py-4 text-sm text-gray-500">
-                                      {new Date((item as any).updated_at || (item as any).created_at || Date.now()).toLocaleDateString()}
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
+                                    </button>
+                                  )}
+                                  {isSubcatExpanded && (
+                                    <table className="w-full min-w-[800px] table-fixed">
+                                      <thead className="bg-gray-50 border-b border-gray-200">
+                                        <tr>
+                                          <th className="w-[18%] px-6 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">SKU</th>
+                                          <th className="px-6 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Product Name</th>
+                                          <th className="w-[15%] px-6 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider">
+                                            Quantity <span className="text-blue-600">({currentUom})</span>
+                                          </th>
+                                          <th className="w-[15%] px-6 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Last Updated</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-gray-100">
+                                        {tableItems.map((item) => {
+                                          const conversions = item.product ? uomConversions[item.product.id] : null
+                                          const displayData = formatQuantityForDisplay(item.quantity, item.product?.id, currentUom)
+
+                                          return (
+                                            <tr key={item.id} className="hover:bg-blue-50/50 transition-colors duration-200 group">
+                                              <td className="px-6 py-4 text-sm font-mono text-slate-500 group-hover:text-indigo-600 transition-colors truncate">
+                                                {item.sku || '-'}
+                                              </td>
+                                              <td className="px-6 py-4">
+                                                <div className="text-sm font-semibold text-gray-900 truncate">
+                                                  {item.product?.product_name || item.product_name}
+                                                </div>
+                                                {conversions && (
+                                                  <div className="text-xs text-slate-500/80 font-medium mt-1 space-x-2">
+                                                    {conversions['CARTON'] && conversions['JAR'] && (
+                                                      <span>
+                                                        {(() => {
+                                                          const name = item.product?.product_name?.toLowerCase() || ''
+                                                          if (name.includes('enrich') && name.includes('pouch')) return 24
+                                                          if (name.includes('mint ball candy') || name.includes('mix fruit ball candy')) return 20
+                                                          if (name.includes('jelly_100') || (name.includes('jelly') && name.includes('100'))) return 30
+                                                          if ((name.includes('lollipop') || name.includes('lolipop')) && name.includes('pillow') && name.includes('pouch')) return 12
+                                                          if (name.includes('jelly 300') || (name.includes('jelly') && name.includes('300'))) return 9
+                                                          if (name.includes('jelly') && (name.includes('lolipop') || name.includes('lollipop'))) return 8
+                                                          if ((name.includes('lollipop') || name.includes('lolipop')) && (name.includes('_10') || name.includes(' 10'))) return 6
+                                                          return Math.round(conversions['CARTON'] / conversions['JAR'])
+                                                        })()} JAR/CARTON
+                                                      </span>
+                                                    )}
+                                                    {conversions['CARTON'] && conversions['BOX'] && !conversions['JAR'] && (
+                                                      <span>{Math.round(conversions['CARTON'] / conversions['BOX'])} BOX/CARTON</span>
+                                                    )}
+                                                    {conversions['BOX'] && conversions['SHEET'] && (
+                                                      <span>{Math.round(conversions['BOX'] / conversions['SHEET'])} SHEET/BOX</span>
+                                                    )}
+                                                    {conversions['SHEET'] && (
+                                                      <span>{conversions['SHEET']} PCS/SHEET</span>
+                                                    )}
+                                                    {conversions['JAR'] && !conversions['CARTON'] && (
+                                                      <span>{conversions['JAR']} PCS/JAR</span>
+                                                    )}
+                                                    {conversions['CARTON'] && !conversions['JAR'] && !conversions['BOX'] && (
+                                                      <span>{conversions['CARTON']} PCS/CARTON</span>
+                                                    )}
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="px-6 py-4 text-center">
+                                                <div className="flex flex-col items-center">
+                                                  <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold shadow-sm border ${item.quantity === 0
+                                                    ? (false ? 'bg-red-600 text-white' : 'bg-red-50 text-red-700 border-red-200')
+                                                    : item.quantity < 10
+                                                      ? (false ? 'bg-yellow-600 text-white' : 'bg-yellow-50 text-yellow-700 border-yellow-200')
+                                                      : (false ? 'bg-green-600 text-white' : 'bg-emerald-50 text-emerald-700 border-emerald-200')
+                                                    }`}>
+                                                    <span className="font-bold">{displayData.formatted}</span>
+                                                    <span className="text-[11px] font-bold opacity-80 uppercase tracking-wide">{displayData.uom}</span>
+                                                  </span>
+                                                  {currentUom !== 'PCS' && (
+                                                    <span className="text-[10px] text-gray-500 font-medium mt-1">
+                                                      ({item.quantity} PCS)
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </td>
+                                              <td className="px-6 py-4 text-sm font-medium text-gray-500 group-hover:text-gray-700 transition-colors">
+                                                {new Date((item as any).updated_at || (item as any).created_at || Date.now()).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
+                                              </td>
+                                            </tr>
+                                          )
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  )}
+                                </div>
+                              )
+                            }
+
+                            if (!hasSubcategories) {
+                              return renderTable(items)
+                            }
+
+                            const subcatGroups: Record<string, InventoryWithProduct[]> = {}
+                            const withoutSubcat: InventoryWithProduct[] = []
+
+                            items.forEach(item => {
+                              const subId = item.product?.subcategory_id
+                              if (subId) {
+                                if (!subcatGroups[subId]) subcatGroups[subId] = []
+                                subcatGroups[subId].push(item)
+                              } else {
+                                withoutSubcat.push(item)
+                              }
+                            })
+
+                            return (
+                              <div className="flex flex-col">
+                                {category.product_subcategories!.map(subcat => {
+                                  const subcatItems = subcatGroups[subcat.id] || []
+                                  return renderTable(subcatItems, subcat.name, subcat.id)
+                                })}
+                                {withoutSubcat.length > 0 && renderTable(withoutSubcat, "Other Products")}
+                              </div>
+                            )
+                          })()}
                         </div>
                       )}
                     </div>

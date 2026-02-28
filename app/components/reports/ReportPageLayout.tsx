@@ -14,6 +14,7 @@ import { ReactNode, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Sidebar } from '../dashboard/Sidebar'
 import { Header } from '../dashboard/Header'
+import { ModernLoader } from '../ModernLoader'
 import { signOut } from '@/lib/auth'
 import { AlertCircle, ChevronRight, type LucideIcon } from 'lucide-react'
 
@@ -127,14 +128,7 @@ export function ReportPageLayout({
  * Loading state component for report pages
  */
 export function ReportLoadingState() {
-    return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50">
-            <div className="text-center">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                <p className="text-gray-500">Loading report...</p>
-            </div>
-        </div>
-    )
+    return <ModernLoader label="Loading report..." />
 }
 
 /**

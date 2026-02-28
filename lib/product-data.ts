@@ -515,18 +515,20 @@ export async function getOrCreateInventoryItemBySku(
 
   try {
     // First, try to find existing inventory item by SKU
-    const { data: existing, error: findError } = await supabase
+    // Use limit(1) instead of maybeSingle() to handle edge cases where duplicate SKUs might exist in DB
+    const { data: existingRows, error: findError } = await supabase
       .from('inventory_items')
       .select('id, product_id')
       .eq('sku', sku)
-      .maybeSingle()
+      .limit(1)
 
-    if (findError && findError.code !== 'PGRST116') {
+    if (findError) {
       console.error('Error finding inventory item:', findError)
       return null
     }
 
-    if (existing) {
+    if (existingRows && existingRows.length > 0) {
+      const existing = existingRows[0]
       // If inventory item exists but doesn't have product_id, update it
       if (!existing.product_id) {
         const { error: updateError } = await supabase

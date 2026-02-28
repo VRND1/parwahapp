@@ -20,6 +20,7 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, isSupabaseConfigured, signOut } from '@/lib/auth'
+import { ModernLoader } from '../components/ModernLoader'
 
 import { supabase } from '@/lib/supabase'
 import type { Order, OrderItem, OrderWithItems, Payment } from '@/lib/types'
@@ -2546,14 +2547,7 @@ export default function OrdersPage() {
   }
 
   if (authLoading || loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-          <p className="text-gray-500">Loading orders...</p>
-        </div>
-      </div>
-    )
+    return <ModernLoader label="Loading orders..." />
   }
 
   if (authError) {
