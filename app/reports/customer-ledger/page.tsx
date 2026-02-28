@@ -18,6 +18,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useAuth, isSupabaseConfigured } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { ReportsLayout } from '../../components/reports/ReportsLayout'
+import { ModernLoader } from '../../components/ModernLoader'
 import type { CustomerLedgerRow, ReportFilters } from '@/lib/report-types'
 import {
     BookOpen,
@@ -1075,14 +1076,7 @@ function CustomerLedgerContent() {
 
     // Loading state
     if (!isSupabaseConfigured() || authLoading) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-                    <p className="text-gray-500">Loading...</p>
-                </div>
-            </div>
-        )
+        return <ModernLoader />
     }
 
     if (!user || !canAccessReports) {

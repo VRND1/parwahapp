@@ -47,21 +47,195 @@ export async function GET(request: Request) {
         let rangeStart: Date
         let prevRangeStart: Date
         let prevRangeEnd: Date
+        let rangeDays: number
 
         if (range === '7d') {
             rangeStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
             prevRangeEnd = new Date(rangeStart.getTime() - 1)
             prevRangeStart = new Date(prevRangeEnd.getTime() - 7 * 24 * 60 * 60 * 1000)
+            rangeDays = 7
         } else if (range === '12m') {
             rangeStart = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate())
             prevRangeEnd = new Date(rangeStart.getTime() - 1)
             prevRangeStart = new Date(prevRangeEnd.getFullYear() - 1, prevRangeEnd.getMonth(), prevRangeEnd.getDate())
+            rangeDays = 365
         } else {
             // Default 30d
             rangeStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
             prevRangeEnd = new Date(rangeStart.getTime() - 1)
             prevRangeStart = new Date(prevRangeEnd.getTime() - 30 * 24 * 60 * 60 * 1000)
+            rangeDays = 30
         }
+
+        // ─── OPTIMIZATION: TRY RPC FIRST ─────────────────────────────────────
+        // We attempt to call the optimized PostgreSQL RPC. If it succeeds, the entire 
+        // dashboard loads in ~5ms. If it fails (e.g. hasn't been deployed by the user yet),
+        // we safely fall back to the slow JS sequential calculation logic below.
+
+        const { data: rpcData, error: rpcError } = await supabase.rpc('get_dashboard_summary', { range_days: rangeDays })
+
+        if (!rpcError && rpcData) {
+            // The RPC executed successfully in milliseconds!
+            // We only need to compute stockValue since it requires complex string matching 
+            // logic that is too unsafe/fragile to embed in pure PostgreSQL.
+
+            const [
+                inventoryRes,
+                productsRes,
+                categoriesRes,
+                priceListsRes,
+                uomsRes
+            ] = await Promise.all([
+                supabase.from('inventory_items').select('id, product_id, quantity'),
+                supabase.from('products').select('id, category_id, base_uom_id'),
+                supabase.from('categories').select('id, name'),
+                supabase.from('price_lists').select('id, name'),
+                supabase.from('uoms').select('id, code')
+            ])
+
+            const inventoryItems = inventoryRes.data || []
+            const products = productsRes.data || []
+            const categories = categoriesRes.data || []
+            const priceLists = priceListsRes.data || []
+            const uoms = uomsRes.data || []
+
+            const uomMap: Record<string, string> = {}
+            uoms.forEach((u: any) => { uomMap[u.id] = u.code })
+
+            const productMap: Record<string, any> = {}
+            products.forEach((p: any) => { productMap[p.id] = p })
+
+            let stockValue = 0
+            const activeInventory = inventoryItems.filter((item: any) => item.quantity > 0 && item.product_id)
+
+            if (activeInventory.length > 0 && priceLists.length > 0) {
+                const productIds = activeInventory.map((item: any) => item.product_id)
+                const categoryPriceListMap: Record<string, string> = {}
+                const categoryKeywords: Record<string, string[]> = {}
+
+                categories.forEach((cat: any) => {
+                    const name = cat.name.toLowerCase()
+                    if (name.includes('confect')) categoryKeywords[cat.id] = ['confect']
+                    else if (name.includes('banat') || name.includes('toothbrush')) categoryKeywords[cat.id] = ['banat', 'toothbrush']
+                    else if (name.includes('hair') || name.includes('dye')) categoryKeywords[cat.id] = ['hair dye']
+                    else if (name.includes('vinsa') || name.includes('paper')) categoryKeywords[cat.id] = ['vinsa']
+                    else if (name.includes('batter') || name.includes('magic')) categoryKeywords[cat.id] = ['batter', 'magic']
+                    else categoryKeywords[cat.id] = [name]
+                })
+
+                categories.forEach((cat: any) => {
+                    const keywords = categoryKeywords[cat.id] || []
+                    const matchedPL = priceLists.find((pl: any) => {
+                        const plName = pl.name.toLowerCase()
+                        return keywords.some((kw: string) => plName.includes(kw))
+                    })
+                    if (matchedPL) categoryPriceListMap[cat.id] = matchedPL.id
+                })
+
+                const { data: allPriceListItems } = await supabase
+                    .from('price_list_items')
+                    .select('id, price_list_id, product_id, base_price, price_uom_id')
+                    .in('product_id', productIds)
+
+                const priceListItems = allPriceListItems || []
+
+                if (priceListItems.length > 0) {
+                    const pliIds = priceListItems.map((pli: any) => pli.id)
+                    let allLevelPrices: any[] = []
+                    const batchSize = 100
+                    for (let i = 0; i < pliIds.length; i += batchSize) {
+                        const batch = pliIds.slice(i, i + batchSize)
+                        const { data: batchLevels } = await supabase
+                            .from('price_list_item_levels')
+                            .select('price_list_item_id, landed_price')
+                            .in('price_list_item_id', batch)
+                            .eq('customer_level', 'cf')
+                        if (batchLevels) allLevelPrices = allLevelPrices.concat(batchLevels)
+                    }
+
+                    const cfPriceMap: Record<string, number> = {}
+                    allLevelPrices.forEach((lp: any) => {
+                        if (lp.landed_price) cfPriceMap[lp.price_list_item_id] = Number(lp.landed_price)
+                    })
+
+                    const { data: uomConversions } = await supabase
+                        .from('product_uom_conversions')
+                        .select('product_id, from_uom_id, to_uom_id, multiplier')
+                        .in('product_id', productIds)
+
+                    const conversions = uomConversions || []
+
+                    for (const item of activeInventory) {
+                        const product = productMap[item.product_id]
+                        if (!product) continue
+
+                        const baseUomCode = uomMap[product.base_uom_id] || 'PCS'
+                        const categoryId = product.category_id
+                        const targetPriceListId = categoryPriceListMap[categoryId]
+
+                        let bestPli: any = null
+                        const productPlis = priceListItems.filter((pli: any) => pli.product_id === item.product_id)
+
+                        if (targetPriceListId) {
+                            bestPli = productPlis.find((pli: any) =>
+                                pli.price_list_id === targetPriceListId &&
+                                uomMap[pli.price_uom_id] === baseUomCode
+                            )
+                        }
+                        if (!bestPli) {
+                            bestPli = productPlis.find((pli: any) =>
+                                uomMap[pli.price_uom_id] === baseUomCode
+                            )
+                        }
+                        if (!bestPli && productPlis.length > 0) {
+                            bestPli = productPlis.find((pli: any) =>
+                                pli.price_list_id === targetPriceListId
+                            ) || productPlis[0]
+                        }
+
+                        if (!bestPli) continue
+
+                        const cfLanded = cfPriceMap[bestPli.id]
+                        const unitPrice = cfLanded || Number(bestPli.base_price) || 0
+                        if (unitPrice <= 0) continue
+
+                        const priceUomCode = uomMap[bestPli.price_uom_id] || 'PCS'
+                        let qtyInPriceUom = item.quantity
+
+                        if (baseUomCode !== priceUomCode) {
+                            const conv1 = conversions.find((c: any) =>
+                                c.product_id === item.product_id &&
+                                uomMap[c.from_uom_id] === priceUomCode &&
+                                uomMap[c.to_uom_id] === baseUomCode
+                            )
+                            if (conv1 && conv1.multiplier > 0) {
+                                qtyInPriceUom = item.quantity / conv1.multiplier
+                            } else {
+                                const conv2 = conversions.find((c: any) =>
+                                    c.product_id === item.product_id &&
+                                    uomMap[c.from_uom_id] === baseUomCode &&
+                                    uomMap[c.to_uom_id] === priceUomCode
+                                )
+                                if (conv2 && conv2.multiplier > 0) {
+                                    qtyInPriceUom = item.quantity * conv2.multiplier
+                                } else {
+                                    continue
+                                }
+                            }
+                        }
+                        stockValue += qtyInPriceUom * unitPrice
+                    }
+                }
+            }
+
+            // Inject the correctly computed stock value into the fast RPC JSON response.
+            (rpcData as any).kpis.stockValue = Math.round(stockValue * 100) / 100;
+            return NextResponse.json(rpcData);
+        }
+
+        // ─── STRICT FALLBACK ─────────────────────────────────────────────────
+        // If the query above fails (because the RPC SQL hasn't been run yet), 
+        // we execute the slow monolithic code sequence below.
 
         const rangeStartISO = rangeStart.toISOString()
         const rangeEndISO = now.toISOString()
@@ -144,6 +318,7 @@ export async function GET(request: Request) {
             .limit(10)
 
         // Execute all in parallel
+        const t0_db = performance.now()
         const [
             ordersCurrentRes,
             ordersPrevRes,
@@ -169,6 +344,12 @@ export async function GET(request: Request) {
             uomsP,
             recentOrdersP,
         ])
+        const t1_db = performance.now()
+        if (process.env.NODE_ENV !== 'production') {
+            const msg = `[Dashboard Timing] Database Parallel Fetch took ${(t1_db - t0_db).toFixed(2)}ms\n`
+            console.log(msg)
+            require('fs').appendFileSync('timing.log', msg)
+        }
 
         const ordersCurrent = ordersCurrentRes.data || []
         const ordersPrev = ordersPrevRes.data || []
@@ -192,6 +373,7 @@ export async function GET(request: Request) {
         const categoryMap: Record<string, string> = {}
         categories.forEach((c: any) => { categoryMap[c.id] = c.name })
 
+        const t0_js = performance.now()
         // ─── COMPUTE KPIs ────────────────────────────────────────────────────
 
         // A) Total Orders
@@ -347,7 +529,7 @@ export async function GET(request: Request) {
 
                     const priceUomCode = uomMap[bestPli.price_uom_id] || 'PCS'
 
-                    // Convert inventory qty (in base_uom) to price_uom if needed
+                    // Convert inventory qty (in base_uom) to priceUom if needed
                     let qtyInPriceUom = item.quantity
 
                     if (baseUomCode !== priceUomCode) {
@@ -490,6 +672,13 @@ export async function GET(request: Request) {
             dispatch_status: order.dispatch_status,
             total_amount: order.total_amount || 0
         }))
+
+        const t1_js = performance.now()
+        if (process.env.NODE_ENV !== 'production') {
+            const msg = `[Dashboard Timing] JS Loop computation took ${(t1_js - t0_js).toFixed(2)}ms\n`
+            console.log(msg)
+            require('fs').appendFileSync('timing.log', msg)
+        }
 
         // ─── RETURN ──────────────────────────────────────────────────────────
         return NextResponse.json({

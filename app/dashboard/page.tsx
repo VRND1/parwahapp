@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth, signOut, isSupabaseConfigured } from '@/lib/auth'
+import { ModernLoader } from '../components/ModernLoader'
 
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '../components/dashboard/Sidebar'
@@ -158,7 +159,7 @@ function CustomOrdersTooltip({ active, payload, label }: any) {
   )
 }
 
-function SalesPerformanceChart({ data, metric }: { data: SalesPoint[]; metric: 'revenue' | 'orders';  }) {
+function SalesPerformanceChart({ data, metric }: { data: SalesPoint[]; metric: 'revenue' | 'orders'; }) {
   // Check if data is empty or all zeros
   const hasActivity = useMemo(() => {
     if (!data || data.length === 0) return false
@@ -285,7 +286,7 @@ function SalesPerformanceChart({ data, metric }: { data: SalesPoint[]; metric: '
 
 export default function DashboardPage() {
   const { user, profile, loading: authLoading, error: authError } = useAuth()
-  
+
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
@@ -370,18 +371,8 @@ export default function DashboardPage() {
   }
 
   // ─── Loading state ───────────────────────────────────────────────────
-  if (!mounted || authLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="relative w-16 h-16 mx-auto mb-4">
-            <div className="absolute inset-0 rounded-full border-4 border-primary-200"></div>
-            <div className="absolute inset-0 rounded-full border-4 border-primary-600 border-t-transparent animate-spin"></div>
-          </div>
-          <p className="text-gray-500 text-sm font-medium">Loading dashboard...</p>
-        </div>
-      </div>
-    )
+  if (!mounted || authLoading || dataLoading) {
+    return <ModernLoader label="Loading dashboard..." />
   }
 
   // Error states

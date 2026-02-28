@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase, isSupabaseConfigured } from '@/lib/supabase'
 import { useAuth, signOut, Profile } from '@/lib/auth'
+import { ModernLoader } from '../components/ModernLoader'
 import { Sidebar } from '../components/dashboard/Sidebar'
 import { Header } from '../components/dashboard/Header'
 import {
@@ -407,14 +408,7 @@ export default function UsersPage() {
   }
 
   if (authLoading || loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600 mx-auto mb-4"></div>
-          <p className="text-gray-500">Loading users...</p>
-        </div>
-      </div>
-    )
+    return <ModernLoader label="Loading users..." />
   }
 
   if (!user) {

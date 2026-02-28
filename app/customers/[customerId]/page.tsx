@@ -18,6 +18,7 @@ import { supabase } from '@/lib/supabase'
 import { getProductConversions, fetchProducts, fetchProductCategories, type Product, type ProductCategory } from '@/lib/product-data'
 import { Sidebar } from '../../components/dashboard/Sidebar'
 import { Header } from '../../components/dashboard/Header'
+import { ModernLoader } from '../../components/ModernLoader'
 import {
     UserCircle,
     Package,
@@ -491,17 +492,7 @@ export default function CustomerDetailPage() {
     }
 
     if (authLoading || loading) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50">
-                <div className="text-center">
-                    <div className="relative w-16 h-16 mx-auto mb-4">
-                        <div className="absolute inset-0 rounded-full border-4 border-primary-200"></div>
-                        <div className="absolute inset-0 rounded-full border-4 border-primary-600 border-t-transparent animate-spin"></div>
-                    </div>
-                    <p className="text-gray-500 text-sm font-medium">Loading customer details...</p>
-                </div>
-            </div>
-        )
+        return <ModernLoader label="Loading customer details..." />
     }
 
     if (!user || !isSuperadmin) {

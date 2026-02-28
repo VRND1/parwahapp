@@ -3,6 +3,7 @@
 import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { signIn } from '@/lib/auth'
+import { ModernLoader } from '../components/ModernLoader'
 
 // ─── Shared SVG Definitions and Gradients ──────────────────────────────────────────
 const SvgDefs = () => (
@@ -340,6 +341,7 @@ export default function LoginPage() {
           <div className="pwf-blob pwf-blob-doc"><BlobDocument /></div>
           <div className="pwf-blob pwf-blob-pie"><BlobPieChart /></div>
           <div className="pwf-blob pwf-blob-flow"><BlobWorkflow /></div>
+          {loading && <ModernLoader label="Authenticating..." />}
 
           <div className="pwf-glass">
             <div className="pwf-logo-row">
