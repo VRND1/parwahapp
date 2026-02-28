@@ -1,5 +1,6 @@
 
-\restrict 1JaL3eV0nGwNta75qqL55HdlyVmnIm4dKYqmgqg6tyCBFQceSuGEEnII2G1BvBj
+
+\restrict ffW4kDUVZcgqaRcI4QoxGUSVp2JXBpiAPCLN0XjnzlVRGcrzT3ddIrRdfESez2S
 
 
 SET statement_timeout = 0;
@@ -15,42 +16,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 
+CREATE SCHEMA IF NOT EXISTS "public";
+
+
+ALTER SCHEMA "public" OWNER TO "pg_database_owner";
+
+
 COMMENT ON SCHEMA "public" IS 'standard public schema';
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_graphql" WITH SCHEMA "graphql";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "supabase_vault" WITH SCHEMA "vault";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA "extensions";
-
-
-
 
 
 
@@ -172,6 +144,7 @@ DECLARE
   v_product RECORD;
   v_inventory_item_id UUID;
   v_uom_id UUID;
+  v_base_uom_id UUID; 
   
   v_price_list_id UUID;
   v_pli_id UUID;
@@ -206,57 +179,112 @@ BEGIN
     RETURNING id INTO v_inventory_item_id;
   END IF;
 
-  -- 4. Get Order UOM
+  -- 4. Get UOM IDs
   SELECT id INTO v_uom_id FROM uoms WHERE UPPER(code) = UPPER(p_order_uom_code);
-  IF v_uom_id IS NULL THEN
-    SELECT id INTO v_uom_id FROM uoms WHERE UPPER(code) = 'CARTON';
-  END IF;
+  IF v_uom_id IS NULL THEN SELECT id INTO v_uom_id FROM uoms WHERE UPPER(code) = 'CARTON' LIMIT 1; END IF;
+  SELECT id INTO v_base_uom_id FROM uoms WHERE UPPER(code) = 'PCS' LIMIT 1;
 
-  -- 5. PRICING LOGIC (UOM Recursive + Level)
+  -- 5. PRICING LOGIC
   v_price_list_id := v_order.price_list_id;
   IF v_price_list_id IS NULL THEN
      SELECT id INTO v_price_list_id FROM price_lists WHERE name LIKE '%8%' LIMIT 1;
   END IF;
 
+  -- Get Price List Item (Prefer exact match, else fallback)
   SELECT id, price_uom_id, base_price INTO v_pli_id, v_price_uom_id, v_base_price
   FROM price_list_items WHERE price_list_id = v_price_list_id AND product_id = v_product.id LIMIT 1;
 
+  -- Determine Base Unit Price
   IF v_pli_id IS NOT NULL THEN
+    -- Level Price
     IF v_order.customer_level IS NOT NULL THEN
       SELECT landed_price INTO v_unit_price FROM price_list_item_levels
       WHERE price_list_item_id = v_pli_id AND LOWER(customer_level) = LOWER(v_order.customer_level) LIMIT 1;
     END IF;
+    -- Fallback to Base Price
     IF v_unit_price IS NULL OR v_unit_price = 0 THEN v_unit_price := v_base_price; END IF;
   END IF;
 
+  -- MRP Fallback
   IF (v_unit_price IS NULL OR v_unit_price = 0) AND v_product.mrp IS NOT NULL THEN
      v_unit_price := ROUND(v_product.mrp * 0.92, 2);
   END IF;
   IF v_unit_price IS NULL THEN v_unit_price := 0; END IF;
 
-  -- Recursive Conversion (Walk the Chain)
-  IF v_uom_id IS NOT NULL AND v_price_uom_id IS NOT NULL AND v_uom_id <> v_price_uom_id THEN
+  -- 6. STRICT RECURSIVE CONVERSION LOGIC
+  -- Walk the path from Order UOM -> Price UOM
+  
+  -- If IDs match, or both are in the 'CASE'/'PCS' family, factor is 1
+  IF v_uom_id = v_price_uom_id 
+     OR ((SELECT UPPER(code) FROM uoms WHERE id = v_uom_id) IN ('PCS', 'CASE') 
+         AND (SELECT UPPER(code) FROM uoms WHERE id = v_price_uom_id) IN ('PCS', 'CASE')) THEN
+      v_conversion_factor := 1;
+  ELSIF v_uom_id IS NOT NULL AND v_price_uom_id IS NOT NULL THEN
     WITH RECURSIVE conversion_path AS (
-        SELECT to_uom_id, COALESCE(conversion_factor, multiplier) as factor
+        -- Base Case
+        SELECT to_uom_id, COALESCE(conversion_factor, multiplier) as factor, 1 as depth
         FROM product_uom_conversions WHERE product_id = v_product.id AND from_uom_id = v_uom_id
+        
         UNION ALL
-        SELECT puc.to_uom_id, cp.factor * COALESCE(puc.conversion_factor, puc.multiplier)
-        FROM product_uom_conversions puc JOIN conversion_path cp ON puc.from_uom_id = cp.to_uom_id
+        
+        -- Recursive Step
+        SELECT puc.to_uom_id, cp.factor * COALESCE(puc.conversion_factor, puc.multiplier), cp.depth + 1
+        FROM product_uom_conversions puc 
+        JOIN conversion_path cp ON puc.from_uom_id = cp.to_uom_id
         WHERE puc.product_id = v_product.id
+        AND cp.depth < 5 -- Prevent infinite loops
     )
-    SELECT factor INTO v_conversion_factor FROM conversion_path WHERE to_uom_id = v_price_uom_id LIMIT 1;
+    SELECT factor INTO v_conversion_factor 
+    FROM conversion_path 
+    WHERE to_uom_id = v_price_uom_id 
+       -- ADDED: Treat CASE and PCS as equivalent targets
+       OR (
+           (SELECT UPPER(code) FROM uoms WHERE id = v_price_uom_id) IN ('PCS', 'CASE')
+           AND 
+           (SELECT UPPER(code) FROM uoms WHERE id = to_uom_id) IN ('PCS', 'CASE')
+       )
+    ORDER BY factor DESC -- Prefer larger factors
+    LIMIT 1;
     
-    IF v_conversion_factor IS NOT NULL AND v_conversion_factor > 1 THEN
-       v_unit_price := v_unit_price * v_conversion_factor;
-    END IF;
+    -- If no path found, assume factor 1
+    IF v_conversion_factor IS NULL THEN v_conversion_factor := 1; END IF;
   END IF;
 
-  -- 6. Pack Size
-  SELECT COALESCE(conversion_factor, multiplier, 1)::INTEGER INTO v_pack_size
-  FROM product_uom_conversions WHERE product_id = v_product.id AND from_uom_id = v_uom_id LIMIT 1;
-  IF v_pack_size IS NULL OR v_pack_size = 0 THEN v_pack_size := 1; END IF;
+  -- Apply Factor
+  IF v_conversion_factor IS NOT NULL AND v_conversion_factor > 0 THEN
+       v_unit_price := v_unit_price * v_conversion_factor;
+  END IF;
 
-  -- 7. Insert Order Item
+  -- 7. Calculate Pack Size (Order UOM -> Base Unit PCS)
+  -- This is purely for the jar_per_carton_snapshot field
+  IF v_uom_id = v_base_uom_id 
+     OR ((SELECT UPPER(code) FROM uoms WHERE id = v_uom_id) IN ('PCS', 'CASE') 
+         AND (SELECT UPPER(code) FROM uoms WHERE id = v_base_uom_id) IN ('PCS', 'CASE')) THEN
+      v_pack_size := 1;
+  ELSE
+    WITH RECURSIVE pack_path AS (
+        SELECT to_uom_id, COALESCE(conversion_factor, multiplier) as factor, 1 as depth
+        FROM product_uom_conversions WHERE product_id = v_product.id AND from_uom_id = v_uom_id
+        UNION ALL
+        SELECT puc.to_uom_id, pp.factor * COALESCE(puc.conversion_factor, puc.multiplier), pp.depth + 1
+        FROM product_uom_conversions puc JOIN pack_path pp ON puc.from_uom_id = pp.to_uom_id
+        WHERE puc.product_id = v_product.id AND pp.depth < 5
+    )
+    SELECT factor::INTEGER INTO v_pack_size 
+    FROM pack_path 
+    WHERE to_uom_id = v_base_uom_id 
+       -- ADDED: Treat CASE and PCS equivalently
+       OR (
+           (SELECT UPPER(code) FROM uoms WHERE id = v_base_uom_id) IN ('PCS', 'CASE')
+           AND 
+           (SELECT UPPER(code) FROM uoms WHERE id = to_uom_id) IN ('PCS', 'CASE')
+       )
+    ORDER BY factor DESC LIMIT 1;
+    
+    IF v_pack_size IS NULL OR v_pack_size = 0 THEN v_pack_size := 1; END IF;
+  END IF;
+
+  -- 8. Insert Order Item
   v_order_item_id := gen_random_uuid();
   
   INSERT INTO order_items (
@@ -267,24 +295,20 @@ BEGIN
     p_order_qty::INTEGER, v_unit_price, v_uom_id, v_pack_size, NOW()
   );
 
-  -- 8. UPDATE ORDER TOTAL (RECALCULATE FROM SUM)
-  -- This fixes the double-counting bug. Even if a trigger runs, this resets it to the correct sum.
+  -- 9. Update Total
   UPDATE orders
-  SET total_amount = (
-      SELECT COALESCE(SUM(unit_price * quantity), 0)
-      FROM order_items
-      WHERE order_id = p_order_id
-  ),
-  updated_at = NOW()
+  SET total_amount = (SELECT COALESCE(SUM(unit_price * quantity), 0) FROM order_items WHERE order_id = p_order_id),
+      updated_at = NOW()
   WHERE id = p_order_id;
 
   RETURN json_build_object(
     'success', true,
     'order_item_id', v_order_item_id,
-    'product_name', v_product.product_name,
     'unit_price', v_unit_price,
     'pack_size', v_pack_size,
-    'message', 'Total recalculated successfully'
+    'debug_uom', v_uom_id,
+    'debug_price_uom', v_price_uom_id,
+    'debug_factor', v_conversion_factor
   );
 END;
 $$;
@@ -423,6 +447,40 @@ $$;
 ALTER FUNCTION "public"."add_payment"("p_order_id" "uuid", "p_invoice_id" "uuid", "p_amount" numeric, "p_payment_mode" "text", "p_reference_no" "text", "p_notes" "text", "p_created_by" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."auto_advance_order_status_on_dispatch"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+BEGIN
+    IF NEW.dispatch_status = 'dispatched' 
+       AND OLD.dispatch_status IS DISTINCT FROM 'dispatched'
+       AND NEW.status != 'cancelled' THEN
+        NEW.status := 'completed';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."auto_advance_order_status_on_dispatch"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."auto_advance_order_status_on_invoice"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+BEGIN
+    IF NEW.invoice_status = 'invoiced' 
+       AND OLD.invoice_status IS DISTINCT FROM 'invoiced'
+       AND NEW.status != 'cancelled' THEN
+        NEW.status := 'processing';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."auto_advance_order_status_on_invoice"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO 'public'
@@ -503,101 +561,317 @@ $$;
 ALTER FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."generate_invoice_for_order"("p_order_id" "uuid") RETURNS "uuid"
+CREATE OR REPLACE FUNCTION "public"."create_customer_with_role_v1"("p_customer_level" "text", "p_name" "text", "p_phone" "text" DEFAULT NULL::"text", "p_email" "text" DEFAULT NULL::"text", "p_address" "text" DEFAULT NULL::"text", "p_gstin" "text" DEFAULT NULL::"text", "p_default_price_list_id" "uuid" DEFAULT NULL::"uuid", "p_auth_user_id" "uuid" DEFAULT NULL::"uuid", "p_cf_state_id" "uuid" DEFAULT NULL::"uuid", "p_ss_cf_id" "uuid" DEFAULT NULL::"uuid", "p_dbr_super_stockist_id" "uuid" DEFAULT NULL::"uuid") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     AS $$
 declare
-  v_invoice_id uuid;
-  v_invoice_number text;
-  v_items_count int;
+  v_customer_id uuid;
+  v_role_id uuid;
 begin
-  -- 1) Check if invoice already exists for this order
-  select id into v_invoice_id
-  from public.invoices
-  where order_id = p_order_id;
+  -- Create master customer
+  insert into public.customers (
+    name, phone, email, address, gstin, customer_level, default_price_list_id, auth_user_id
+  )
+  values (
+    p_name, p_phone, p_email, p_address, p_gstin, p_customer_level, p_default_price_list_id, p_auth_user_id
+  )
+  returning id into v_customer_id;
 
-  if v_invoice_id is not null then
-    select count(*) into v_items_count
-    from public.invoice_items
-    where invoice_id = v_invoice_id;
-
-    -- 🔧 PATCH: if items exist, just recalc totals (discount + GST)
-    if v_items_count > 0 then
-      perform public.recalc_invoice_totals(v_invoice_id);
-
-      update public.orders
-      set invoice_id = v_invoice_id,
-          invoice_status = 'invoiced'
-      where id = p_order_id;
-
-      return v_invoice_id;
+  -- Create role row based on level
+  if p_customer_level = 'cf' then
+    if p_cf_state_id is null then
+      raise exception 'cf requires p_cf_state_id';
     end if;
+
+    insert into public.cfs (
+      customer_id, state_id, name, phone, email, address, status
+    )
+    values (
+      v_customer_id, p_cf_state_id, p_name, p_phone, p_email, p_address, 'active'
+    )
+    returning id into v_role_id;
+
+    return jsonb_build_object(
+      'customer_id', v_customer_id,
+      'entity_type', 'cfs',
+      'entity_id', v_role_id
+    );
+
+  elsif p_customer_level = 'ss' then
+    if p_ss_cf_id is null then
+      raise exception 'ss requires p_ss_cf_id';
+    end if;
+
+    insert into public.super_stockists (
+      customer_id, cf_id, name, phone, email, address, status
+    )
+    values (
+      v_customer_id, p_ss_cf_id, p_name, p_phone, p_email, p_address, 'active'
+    )
+    returning id into v_role_id;
+
+    return jsonb_build_object(
+      'customer_id', v_customer_id,
+      'entity_type', 'super_stockists',
+      'entity_id', v_role_id
+    );
+
+  elsif p_customer_level = 'dbr' then
+    if p_dbr_super_stockist_id is null then
+      raise exception 'dbr requires p_dbr_super_stockist_id';
+    end if;
+
+    insert into public.distributors (
+      customer_id, super_stockist_id, name, phone, email, address, status
+    )
+    values (
+      v_customer_id, p_dbr_super_stockist_id, p_name, p_phone, p_email, p_address, 'active'
+    )
+    returning id into v_role_id;
+
+    return jsonb_build_object(
+      'customer_id', v_customer_id,
+      'entity_type', 'distributors',
+      'entity_id', v_role_id
+    );
+
+  elsif p_customer_level = 'retailer' then
+    -- For now, retailer lives only in customers
+    return jsonb_build_object(
+      'customer_id', v_customer_id,
+      'entity_type', null,
+      'entity_id', null
+    );
+
   else
-    -- 2) Create invoice header
-    v_invoice_number := public.next_invoice_number();
-
-    insert into public.invoices (invoice_number, order_id)
-    values (v_invoice_number, p_order_id)
-    returning id into v_invoice_id;
+    raise exception 'Unsupported customer_level: %', p_customer_level;
   end if;
+end;
+$$;
 
-  -- 3) Generate invoice items (only when missing)
-  insert into public.invoice_items (
-    invoice_id,
-    order_item_id,
+
+ALTER FUNCTION "public"."create_customer_with_role_v1"("p_customer_level" "text", "p_name" "text", "p_phone" "text", "p_email" "text", "p_address" "text", "p_gstin" "text", "p_default_price_list_id" "uuid", "p_auth_user_id" "uuid", "p_cf_state_id" "uuid", "p_ss_cf_id" "uuid", "p_dbr_super_stockist_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."create_product_with_setup_v1"("p_category_id" "uuid", "p_sku" "text", "p_product_name" "text", "p_gst_percent" numeric, "p_base_uom_id" "uuid", "p_hsn_sac" "text", "p_is_active" boolean DEFAULT true) RETURNS "uuid"
+    LANGUAGE "plpgsql"
+    AS $$
+declare
+  v_product_id uuid;
+begin
+
+  -- Insert product
+  insert into public.products (
+    category_id,
     sku,
     product_name,
-    hsn_sac,
-    mrp,
-    cartons,
-    jar_per_carton,
-    pcs_per_jar,
-    qty_pcs,
-    jar_price,
-    carton_price,
-    line_subtotal,
     gst_percent,
-    gst_line_amount,
-    line_total
+    base_uom_id,
+    hsn_sac,
+    is_active
   )
-  select
-    v_invoice_id,
-    oi.id,
-    ii.sku,
-    ii.product_name,
-    p.hsn_sac,
-    p.mrp,
-    oi.quantity::numeric as cartons,
-    oi.jar_per_carton_snapshot,
-    oi.pcs_per_jar_snapshot,
-    (oi.quantity::numeric * coalesce(oi.jar_per_carton_snapshot,0) * coalesce(oi.pcs_per_jar_snapshot,0)) as qty_pcs,
-    case
-      when oi.jar_per_carton_snapshot is not null and oi.jar_per_carton_snapshot > 0
-      then round(oi.unit_price / oi.jar_per_carton_snapshot, 2)
-      else null
-    end as jar_price,
-    oi.unit_price as carton_price,
-    round(oi.unit_price * oi.quantity::numeric, 2) as line_subtotal,
-    coalesce(p.gst_percent,0)::numeric as gst_percent,
-    round((oi.unit_price * oi.quantity::numeric) * (coalesce(p.gst_percent,0)::numeric/100), 2) as gst_line_amount,
-    round((oi.unit_price * oi.quantity::numeric) +
-          ((oi.unit_price * oi.quantity::numeric) * (coalesce(p.gst_percent,0)::numeric/100)), 2) as line_total
-  from public.order_items oi
-  join public.inventory_items ii on ii.id = oi.inventory_item_id
-  left join public.products p on p.sku = ii.sku
-  where oi.order_id = p_order_id;
+  values (
+    p_category_id,
+    p_sku,
+    p_product_name,
+    p_gst_percent,
+    p_base_uom_id,
+    p_hsn_sac,
+    coalesce(p_is_active, true)
+  )
+  returning id into v_product_id;
 
-  -- 4) Always recalc totals (handles discount + GST)
-  perform public.recalc_invoice_totals(v_invoice_id);
+  -- Insert inventory row (quantity defaults to 0)
+  insert into public.inventory_items (
+    product_name,
+    sku,
+    product_id
+  )
+  values (
+    p_product_name,
+    p_sku,
+    v_product_id
+  );
 
-  -- 5) Mark order invoiced + link invoice
-  update public.orders
-  set invoice_id = v_invoice_id,
-      invoice_status = 'invoiced'
-  where id = p_order_id;
+  return v_product_id;
 
-  return v_invoice_id;
+exception
+  when unique_violation then
+    raise exception 'SKU already exists';
 end;
+$$;
+
+
+ALTER FUNCTION "public"."create_product_with_setup_v1"("p_category_id" "uuid", "p_sku" "text", "p_product_name" "text", "p_gst_percent" numeric, "p_base_uom_id" "uuid", "p_hsn_sac" "text", "p_is_active" boolean) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."delete_invoice_cascade"("p_invoice_id" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+    v_order_id UUID;
+    v_seller_id UUID;
+    v_caller_role TEXT;
+    v_caller_is_admin BOOLEAN;
+    v_caller_customer_id UUID;
+BEGIN
+    -- 1. Ensure the user is actually authenticated
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    -- 2. Find the invoice to delete, and grab its seller_id and order_id
+    SELECT order_id, seller_id 
+    INTO v_order_id, v_seller_id 
+    FROM invoices 
+    WHERE id = p_invoice_id;
+
+    -- If invoice doesn't exist, just return successfully (idempotent)
+    IF v_order_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    -- 3. Check permissions
+    -- Let's figure out if caller is an admin
+    SELECT role INTO v_caller_role 
+    FROM profiles 
+    WHERE id = auth.uid();
+    
+    v_caller_is_admin := (v_caller_role != 'customer' AND v_caller_role IS NOT NULL);
+
+    -- Let's figure out if caller is the seller
+    SELECT id INTO v_caller_customer_id
+    FROM customers
+    WHERE auth_user_id = auth.uid()
+    LIMIT 1;
+
+    -- If not an admin AND not the seller, block the action
+    IF NOT v_caller_is_admin AND (v_seller_id IS NULL OR v_seller_id != v_caller_customer_id) THEN
+        RAISE EXCEPTION 'Not authorized to delete this invoice';
+    END IF;
+
+    -- 4. Execute cascading deletes
+    -- Delete all payments tied directly to this invoice
+    DELETE FROM payments WHERE invoice_id = p_invoice_id;
+    
+    -- Delete all invoice items attached to this invoice
+    DELETE FROM invoice_items WHERE invoice_id = p_invoice_id;
+    
+    -- 5. Delete the actual invoice
+    DELETE FROM invoices WHERE id = p_invoice_id;
+    
+    -- 6. Revert the order status to "pending"
+    IF v_order_id IS NOT NULL THEN
+        UPDATE orders 
+        SET invoice_status = 'pending' 
+        WHERE id = v_order_id;
+    END IF;
+
+END;
+$$;
+
+
+ALTER FUNCTION "public"."delete_invoice_cascade"("p_invoice_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."execute_order_dispatch"("p_order_id" "uuid", "p_dispatched_by" "uuid") RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+  v_item RECORD;
+  v_found_items BOOLEAN := false;
+  v_quantity_in_pcs INTEGER;
+  v_uom_code TEXT;
+BEGIN
+  -- Check if order exists
+  IF NOT EXISTS (SELECT 1 FROM public.orders WHERE id = p_order_id) THEN
+    RAISE EXCEPTION 'Order not found';
+  END IF;
+
+  -- Check if order is already dispatched
+  IF EXISTS (
+    SELECT 1 FROM public.orders 
+    WHERE id = p_order_id AND dispatch_status = 'dispatched'
+  ) THEN
+    RAISE EXCEPTION 'Order is already dispatched';
+  END IF;
+
+  -- Loop through order items and create dispatches
+  FOR v_item IN (
+    SELECT 
+      oi.id,
+      oi.quantity,
+      oi.jar_per_carton_snapshot,
+      oi.inventory_item_id,
+      oi.order_uom_id,
+      ii.product_id,
+      u.code AS uom_code
+    FROM public.order_items oi
+    JOIN public.inventory_items ii ON ii.id = oi.inventory_item_id
+    LEFT JOIN public.uoms u ON u.id = oi.order_uom_id
+    WHERE oi.order_id = p_order_id
+  ) LOOP
+    v_found_items := true;
+    v_uom_code := UPPER(COALESCE(v_item.uom_code, 'PCS'));
+
+    -- Convert quantity to PCS using the snapshot pack size
+    IF v_uom_code = 'PCS' OR v_uom_code = 'CASE' THEN
+      v_quantity_in_pcs := v_item.quantity;
+    ELSIF v_item.jar_per_carton_snapshot IS NOT NULL AND v_item.jar_per_carton_snapshot > 1 THEN
+      v_quantity_in_pcs := v_item.quantity * v_item.jar_per_carton_snapshot;
+    ELSE
+      -- Fallback: try product_uom_conversions table
+      SELECT COALESCE(puc.conversion_factor, 1)::INTEGER INTO v_quantity_in_pcs
+      FROM public.product_uom_conversions puc
+      JOIN public.uoms tu ON puc.to_uom_id = tu.id
+      WHERE puc.product_id = v_item.product_id
+        AND puc.from_uom_id = v_item.order_uom_id
+        AND UPPER(tu.code) IN ('PCS', 'CASE')
+      LIMIT 1;
+
+      IF v_quantity_in_pcs IS NOT NULL AND v_quantity_in_pcs > 1 THEN
+        v_quantity_in_pcs := v_item.quantity * v_quantity_in_pcs;
+      ELSE
+        IF v_uom_code != 'PCS' AND v_uom_code != 'CASE' THEN
+          RAISE EXCEPTION 'Cannot determine PCS conversion for item % (UOM: %). Please check product_uom_conversions or jar_per_carton_snapshot.', 
+            v_item.id, v_uom_code;
+        END IF;
+        v_quantity_in_pcs := v_item.quantity;
+      END IF;
+    END IF;
+
+    RAISE NOTICE 'Dispatching item %: % % = % PCS (pack_size=%)', 
+      v_item.id, v_item.quantity, v_uom_code, v_quantity_in_pcs, 
+      COALESCE(v_item.jar_per_carton_snapshot, 0);
+
+    INSERT INTO public.order_dispatches (order_id, product_id, quantity, inventory_item_id, dispatched_by, is_reversed)
+    VALUES (p_order_id, v_item.product_id, v_quantity_in_pcs, v_item.inventory_item_id, p_dispatched_by, false);
+  END LOOP;
+
+  IF NOT v_found_items THEN
+    RAISE EXCEPTION 'Could not find items to dispatch for this order.';
+  END IF;
+
+  RETURN TRUE;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."execute_order_dispatch"("p_order_id" "uuid", "p_dispatched_by" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."generate_invoice_for_order"("p_order_id" "uuid") RETURNS json
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+   -- Simplified fallback just in case, mapping customer and seller
+   v_seller UUID;
+   v_customer UUID;
+BEGIN
+   SELECT seller_id, customer_id INTO v_seller, v_customer FROM orders WHERE id = p_order_id;
+   -- Just pass to the primary function as fallback protection
+   RETURN generate_invoices_by_category(p_order_id);
+END;
 $$;
 
 
@@ -623,7 +897,7 @@ DECLARE
   v_product_id UUID;
 BEGIN
   -- 1. Validate order exists
-  SELECT o.id, o.customer_name, o.customer_id, o.price_list_id, o.invoice_status,
+  SELECT o.id, o.customer_name, o.customer_id, o.seller_id, o.price_list_id, o.invoice_status,
          o.order_number
   INTO v_order
   FROM orders o
@@ -661,13 +935,13 @@ BEGIN
     v_invoice_id := gen_random_uuid();
     v_subtotal := 0;
 
-    -- 5. Create the invoice record
+    -- 5. Create the invoice record (now includes customer and seller IDs mapping over from orders)
     INSERT INTO invoices (
       id, invoice_number, order_id, category_name, gst_rate,
-      subtotal, gst_amount, total_amount, status, created_at
+      subtotal, gst_amount, total_amount, status, created_at, customer_id, seller_id
     ) VALUES (
       v_invoice_id, v_invoice_number, p_order_id, v_category.category_name, v_gst_rate,
-      0.00::NUMERIC, 0.00::NUMERIC, 0.00::NUMERIC, 'pending', NOW()
+      0.00::NUMERIC, 0.00::NUMERIC, 0.00::NUMERIC, 'pending', NOW(), v_order.customer_id, v_order.seller_id
     );
 
     -- 6. Insert invoice items for this category
@@ -693,14 +967,12 @@ BEGIN
     LOOP
       -- Get the correct pack size from product_uom_conversions
       v_product_id := v_item.product_id;
-      
       IF v_product_id IS NOT NULL THEN
         v_pack_size := get_pack_size_for_uom(v_product_id, COALESCE(v_item.uom_code, 'CARTON'));
       ELSE
         v_pack_size := COALESCE(v_item.jar_per_carton_from_order, 12);
       END IF;
-      
-      -- Calculate line values with NULL protection
+
       DECLARE
         v_line_subtotal NUMERIC(12,2) := COALESCE(v_item.item_total_price, 0);
         v_line_gst NUMERIC(12,2) := ROUND(COALESCE(v_item.item_total_price, 0) * COALESCE(v_gst_rate, 5.00) / 100, 2);
@@ -717,10 +989,10 @@ BEGIN
           v_item.order_item_id,
           COALESCE(v_item.sku, 'UNKNOWN'),
           COALESCE(v_item.product_name, 'Unknown Product'),
-          '',  -- hsn_sac (fetched separately in frontend)
-          0,   -- mrp (fetched separately in frontend)
+          '',
+          0,
           v_item.item_qty,
-          v_pack_size,  -- Use the correctly fetched pack size
+          v_pack_size,
           1,
           v_item.item_qty * v_pack_size,
           COALESCE(v_item.item_unit_price / NULLIF(v_pack_size, 0), 0),
@@ -748,7 +1020,6 @@ BEGIN
         total_amount = COALESCE(v_total_amount, 0)
     WHERE id = v_invoice_id;
 
-    -- Track created invoices
     v_invoices_created := v_invoices_created + 1;
     v_result_invoices := v_result_invoices || jsonb_build_object(
       'invoice_id', v_invoice_id,
@@ -781,18 +1052,25 @@ $$;
 ALTER FUNCTION "public"."generate_invoices_by_category"("p_order_id" "uuid") OWNER TO "postgres";
 
 
-COMMENT ON FUNCTION "public"."generate_invoices_by_category"("p_order_id" "uuid") IS 'Generates separate invoices per product category with correct pack sizes. 18% GST for batteries/hair dye, 5% for others.';
-
-
-
 CREATE OR REPLACE FUNCTION "public"."generate_order_number"() RETURNS "text"
     LANGUAGE "plpgsql"
     AS $$
 DECLARE
-  seq INT;
+  max_num INT;
 BEGIN
-  seq := nextval('order_number_seq');
-  RETURN 'ORD-' || LPAD(seq::TEXT, 6, '0');
+  -- Extract the highest existing order number from the orders table
+  SELECT COALESCE(
+    MAX(
+      NULLIF(regexp_replace(order_number, '[^0-9]', '', 'g'), '')::INT
+    ),
+    0
+  )
+  INTO max_num
+  FROM public.orders
+  WHERE order_number IS NOT NULL
+    AND order_number LIKE 'ORD-%';
+
+  RETURN 'ORD-' || LPAD((max_num + 1)::TEXT, 6, '0');
 END;
 $$;
 
@@ -846,21 +1124,219 @@ $$;
 ALTER FUNCTION "public"."get_customer_outstanding"("p_customer_id" "uuid") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") RETURNS numeric
-    LANGUAGE "plpgsql" IMMUTABLE
+CREATE OR REPLACE FUNCTION "public"."get_dashboard_summary"("range_days" integer DEFAULT 30) RETURNS json
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+  now_time timestamp with time zone := now();
+  range_start timestamp with time zone;
+  prev_range_start timestamp with time zone;
+  prev_range_end timestamp with time zone;
+  
+  -- KPIs
+  v_total_orders integer;
+  v_prev_orders integer;
+  v_orders_change_pct numeric;
+  
+  v_total_revenue numeric;
+  v_prev_revenue numeric;
+  v_revenue_change_pct numeric;
+  
+  v_pending_orders integer;
+  
+  -- Result JSON fragments
+  v_kpis json;
+  v_sales_series json;
+  v_top_products json;
+  v_recent_orders json;
+BEGIN
+  -- 1. Calculate Date Ranges
+  IF range_days = 7 THEN
+    range_start := now_time - interval '7 days';
+    prev_range_end := range_start - interval '1 millisecond';
+    prev_range_start := prev_range_end - interval '7 days';
+  ELSIF range_days = 365 THEN
+    range_start := date_trunc('year', now_time);
+    prev_range_end := range_start - interval '1 millisecond';
+    prev_range_start := date_trunc('year', prev_range_end);
+  ELSE
+    -- Default 30d
+    range_start := now_time - interval '30 days';
+    prev_range_end := range_start - interval '1 millisecond';
+    prev_range_start := prev_range_end - interval '30 days';
+  END IF;
+
+  -- 2. Aggregate Orders Count
+  SELECT count(*) INTO v_total_orders
+  FROM public.orders
+  WHERE created_at >= range_start AND created_at <= now_time
+    AND status != 'cancelled';
+
+  SELECT count(*) INTO v_prev_orders
+  FROM public.orders
+  WHERE created_at >= prev_range_start AND created_at <= prev_range_end
+    AND status != 'cancelled';
+
+  IF v_prev_orders > 0 THEN
+    v_orders_change_pct := round(((v_total_orders - v_prev_orders)::numeric / v_prev_orders) * 100);
+  ELSE
+    IF v_total_orders > 0 THEN v_orders_change_pct := 100; ELSE v_orders_change_pct := 0; END IF;
+  END IF;
+
+  -- 3. Aggregate Revenue (Sum of invoices)
+  SELECT COALESCE(sum(total_amount), 0) INTO v_total_revenue
+  FROM public.invoices
+  WHERE created_at >= range_start AND created_at <= now_time;
+
+  SELECT COALESCE(sum(total_amount), 0) INTO v_prev_revenue
+  FROM public.invoices
+  WHERE created_at >= prev_range_start AND created_at <= prev_range_end;
+
+  IF v_prev_revenue > 0 THEN
+    v_revenue_change_pct := round(((v_total_revenue - v_prev_revenue) / v_prev_revenue) * 100);
+  ELSE
+    IF v_total_revenue > 0 THEN v_revenue_change_pct := 100; ELSE v_revenue_change_pct := 0; END IF;
+  END IF;
+
+  -- 4. Pending Orders (All time)
+  SELECT count(*) INTO v_pending_orders
+  FROM public.orders
+  WHERE status != 'cancelled' AND status != 'completed' AND dispatch_status != 'dispatched';
+
+  -- 5. KPI JSON
+  v_kpis := json_build_object(
+    'totalOrders', v_total_orders,
+    'ordersChangePct', v_orders_change_pct,
+    'totalRevenue', round(v_total_revenue, 2),
+    'revenueChangePct', v_revenue_change_pct,
+    'pendingOrders', v_pending_orders,
+    'stockValue', 0 -- Handled dynamically in JS
+  );
+
+  -- 6. Sales Series
+  IF range_days = 365 THEN
+    SELECT json_agg(t) INTO v_sales_series FROM (
+      SELECT 
+        to_char(month_start, 'Mon YY') as "period",
+        COALESCE(sum(i.total_amount), 0) as "revenue",
+        count(DISTINCT o.id) as "orders"
+      FROM generate_series(
+        date_trunc('month', now_time) - interval '11 months', 
+        date_trunc('month', now_time), 
+        interval '1 month'
+      ) as gs(month_start)
+      LEFT JOIN public.invoices i ON i.created_at >= month_start AND i.created_at < (month_start + interval '1 month')
+      LEFT JOIN public.orders o ON o.created_at >= month_start AND o.created_at < (month_start + interval '1 month') AND o.status != 'cancelled'
+      GROUP BY month_start
+      ORDER BY month_start ASC
+    ) t;
+  ELSE
+    WITH days_series AS (
+      SELECT generate_series(
+        date_trunc('day', range_start), 
+        date_trunc('day', now_time), 
+        interval '1 day'
+      ) AS day_date
+    )
+    SELECT json_agg(t) INTO v_sales_series FROM (
+      SELECT 
+        to_char(ds.day_date, 'Mon DD') as "period",
+        COALESCE(sum(i.total_amount), 0) as "revenue",
+        count(DISTINCT o.id) as "orders"
+      FROM days_series ds
+      LEFT JOIN public.invoices i ON i.created_at >= ds.day_date AND i.created_at < (ds.day_date + interval '1 day')
+      LEFT JOIN public.orders o ON o.created_at >= ds.day_date AND o.created_at < (ds.day_date + interval '1 day') AND o.status != 'cancelled'
+      GROUP BY ds.day_date
+      ORDER BY ds.day_date ASC
+    ) t;
+  END IF;
+
+  -- 7. Top 5 Products by Revenue
+  SELECT json_agg(t) INTO v_top_products FROM (
+    SELECT 
+      COALESCE(ii.sku, ii.product_name) as "product_id",
+      ii.sku as "sku",
+      MIN(ii.product_name) as "product_name",
+      SUM(ii.cartons) as "qty_sold",
+      SUM(ii.line_subtotal) as "revenue"
+    FROM public.invoices i
+    JOIN public.invoice_items ii ON ii.invoice_id = i.id
+    WHERE i.created_at >= range_start AND i.created_at <= now_time
+    GROUP BY COALESCE(ii.sku, ii.product_name), ii.sku
+    ORDER BY SUM(ii.line_subtotal) DESC NULLS LAST
+    LIMIT 5
+  ) t;
+
+  -- 8. Recent Orders (limit 10)
+  SELECT json_agg(t) INTO v_recent_orders FROM (
+    SELECT 
+      COALESCE(order_number, left(id::text, 8)) as "order_number",
+      COALESCE(customer_name, 'Guest') as "customer_name",
+      created_at as "created_at",
+      status as "status",
+      dispatch_status as "dispatch_status",
+      COALESCE(total_amount, 0) as "total_amount"
+    FROM public.orders
+    ORDER BY created_at DESC
+    LIMIT 10
+  ) t;
+
+  -- Return final assembled JSON
+  RETURN json_build_object(
+    'kpis', v_kpis,
+    'salesSeries', COALESCE(v_sales_series, '[]'::json),
+    'topProducts', COALESCE(v_top_products, '[]'::json),
+    'recentOrders', COALESCE(v_recent_orders, '[]'::json)
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "public"."get_dashboard_summary"("range_days" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_extended_order_items"("p_order_id" "uuid") RETURNS TABLE("id" "uuid", "order_id" "uuid", "quantity" integer, "unit_price" numeric, "total_price" numeric, "order_uom_id" "uuid", "product_name" "text", "sku" "text", "gst_percent" numeric, "uom_code" "text")
+    LANGUAGE "plpgsql" SECURITY DEFINER
     AS $$
 BEGIN
-  -- 18% GST for Batteries and Hair Dye
-  IF p_category_name IS NOT NULL AND (
-     LOWER(p_category_name) LIKE '%batter%' OR 
-     LOWER(p_category_name) LIKE '%hair%' OR 
-     LOWER(p_category_name) LIKE '%dye%'
-  ) THEN
-    RETURN 18.00;
-  END IF;
-  
-  -- 5% GST for everything else (Confectionery, Toothbrush, etc.)
-  RETURN 5.00;
+    RETURN QUERY
+    SELECT 
+        oi.id,
+        oi.order_id,
+        oi.quantity,
+        oi.unit_price,
+        oi.total_price,
+        oi.order_uom_id,
+        ii.product_name,
+        ii.sku,
+        COALESCE(pc.gst_percent, 0) AS gst_percent,
+        u.code AS uom_code
+    FROM public.order_items oi
+    LEFT JOIN public.inventory_items ii ON oi.inventory_item_id = ii.id
+    LEFT JOIN public.products p ON ii.product_id = p.id
+    LEFT JOIN public.product_categories pc ON p.category_id = pc.id
+    LEFT JOIN public.uoms u ON oi.order_uom_id = u.id
+    WHERE oi.order_id = p_order_id
+    ORDER BY oi.created_at ASC;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."get_extended_order_items"("p_order_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") RETURNS numeric
+    LANGUAGE "plpgsql"
+    AS $$
+DECLARE
+    v_rate NUMERIC;
+BEGIN
+    SELECT gst_percent INTO v_rate 
+    FROM product_categories 
+    WHERE name = p_category_name 
+    LIMIT 1;
+    
+    RETURN COALESCE(v_rate, 18.00); 
 END;
 $$;
 
@@ -869,103 +1345,64 @@ ALTER FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") OW
 
 
 CREATE OR REPLACE FUNCTION "public"."get_pack_size_for_uom"("p_product_id" "uuid", "p_uom_code" "text") RETURNS integer
-    LANGUAGE "plpgsql" STABLE
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
     AS $$
 DECLARE
-  v_from_uom_id UUID;
-  v_to_uom_id UUID;
-  v_conversion_factor NUMERIC;
-  v_category_name TEXT;
+  v_uom_code TEXT;
+  v_result INTEGER;
 BEGIN
-  -- Get from_uom_id (the current UOM)
-  SELECT id INTO v_from_uom_id 
-  FROM uoms 
-  WHERE UPPER(code) = UPPER(p_uom_code);
-  
-  IF v_from_uom_id IS NULL THEN
-    RETURN 12; -- Default fallback
+  v_uom_code := UPPER(TRIM(p_uom_code));
+
+  -- If already PCS/CASE, pack size is 1
+  IF v_uom_code IN ('PCS', 'CASE') THEN
+    RETURN 1;
   END IF;
-  
-  -- Get the product's category to determine the UOM hierarchy
-  SELECT pc.name INTO v_category_name
-  FROM products p
-  LEFT JOIN product_categories pc ON p.category_id = pc.id
-  WHERE p.id = p_product_id;
-  
-  -- Determine the "to" UOM based on category and current UOM
-  -- Batteries: CARTON -> BOX -> SHEET -> PCS
-  -- Hair Dye: CARTON -> BOX -> PCS
-  -- Confectionery: CARTON -> JAR -> PCS
-  -- Toothbrush: CARTON -> BOX -> PCS
-  
-  IF v_category_name IS NOT NULL AND LOWER(v_category_name) LIKE '%batter%' THEN
-    -- Batteries hierarchy
-    SELECT id INTO v_to_uom_id FROM uoms WHERE UPPER(code) = CASE UPPER(p_uom_code)
-      WHEN 'CARTON' THEN 'BOX'
-      WHEN 'BOX' THEN 'SHEET'
-      WHEN 'SHEET' THEN 'PCS'
-      ELSE 'PCS'
-    END;
-  ELSIF v_category_name IS NOT NULL AND (LOWER(v_category_name) LIKE '%hair%' OR LOWER(v_category_name) LIKE '%dye%') THEN
-    -- Hair Dye hierarchy
-    SELECT id INTO v_to_uom_id FROM uoms WHERE UPPER(code) = CASE UPPER(p_uom_code)
-      WHEN 'CARTON' THEN 'BOX'
-      WHEN 'BOX' THEN 'PCS'
-      ELSE 'PCS'
-    END;
-  ELSIF v_category_name IS NOT NULL AND (LOWER(v_category_name) LIKE '%toothbrush%' OR LOWER(v_category_name) LIKE '%banat%' OR LOWER(v_category_name) LIKE '%oral%') THEN
-    -- Toothbrush hierarchy
-    SELECT id INTO v_to_uom_id FROM uoms WHERE UPPER(code) = CASE UPPER(p_uom_code)
-      WHEN 'CARTON' THEN 'BOX'
-      WHEN 'BOX' THEN 'PCS'
-      ELSE 'PCS'
-    END;
-  ELSE
-    -- Confectionery (default) hierarchy
-    SELECT id INTO v_to_uom_id FROM uoms WHERE UPPER(code) = CASE UPPER(p_uom_code)
-      WHEN 'CARTON' THEN 'JAR'
-      WHEN 'JAR' THEN 'PCS'
-      ELSE 'PCS'
-    END;
+
+  -- PRIORITY 1: Direct conversion to PCS (e.g., CARTON → PCS = 72)
+  SELECT puc.conversion_factor::INTEGER INTO v_result
+  FROM public.product_uom_conversions puc
+  JOIN public.uoms fu ON puc.from_uom_id = fu.id
+  JOIN public.uoms tu ON puc.to_uom_id = tu.id
+  WHERE puc.product_id = p_product_id
+    AND UPPER(fu.code) = v_uom_code
+    AND UPPER(tu.code) IN ('PCS', 'CASE')
+  LIMIT 1;
+
+  IF v_result IS NOT NULL AND v_result > 0 THEN
+    RETURN v_result;
   END IF;
-  
-  IF v_to_uom_id IS NULL THEN
-    RETURN 12; -- Default fallback
+
+  -- PRIORITY 2: 2-step chain (e.g., CARTON → BOX → PCS = 6 × 12 = 72)
+  SELECT (c1.conversion_factor * c2.conversion_factor)::INTEGER INTO v_result
+  FROM public.product_uom_conversions c1
+  JOIN public.uoms fu1 ON c1.from_uom_id = fu1.id
+  JOIN public.product_uom_conversions c2 
+    ON c1.to_uom_id = c2.from_uom_id AND c1.product_id = c2.product_id
+  JOIN public.uoms tu2 ON c2.to_uom_id = tu2.id
+  WHERE c1.product_id = p_product_id
+    AND UPPER(fu1.code) = v_uom_code
+    AND UPPER(tu2.code) IN ('PCS', 'CASE')
+  LIMIT 1;
+
+  IF v_result IS NOT NULL AND v_result > 0 THEN
+    RETURN v_result;
   END IF;
-  
-  -- Try to get conversion factor from product_uom_conversions
-  SELECT conversion_factor INTO v_conversion_factor
-  FROM product_uom_conversions
-  WHERE product_id = p_product_id
-    AND from_uom_id = v_from_uom_id
-    AND to_uom_id = v_to_uom_id;
-  
-  -- If not found, try reverse
-  IF v_conversion_factor IS NULL THEN
-    SELECT 1.0 / NULLIF(conversion_factor, 0) INTO v_conversion_factor
-    FROM product_uom_conversions
-    WHERE product_id = p_product_id
-      AND from_uom_id = v_to_uom_id
-      AND to_uom_id = v_from_uom_id;
+
+  -- PRIORITY 3: Any conversion from this UOM (fallback)
+  SELECT puc.conversion_factor::INTEGER INTO v_result
+  FROM public.product_uom_conversions puc
+  JOIN public.uoms fu ON puc.from_uom_id = fu.id
+  WHERE puc.product_id = p_product_id
+    AND UPPER(fu.code) = v_uom_code
+  ORDER BY puc.conversion_factor DESC
+  LIMIT 1;
+
+  IF v_result IS NOT NULL AND v_result > 0 THEN
+    RETURN v_result;
   END IF;
-  
-  -- If still null, return default based on category
-  IF v_conversion_factor IS NULL OR v_conversion_factor <= 0 THEN
-    -- Use sensible defaults based on category
-    IF v_category_name IS NOT NULL AND LOWER(v_category_name) LIKE '%batter%' THEN
-      RETURN 10; -- Default for batteries
-    ELSIF v_category_name IS NOT NULL AND (LOWER(v_category_name) LIKE '%hair%' OR LOWER(v_category_name) LIKE '%dye%') THEN
-      IF UPPER(p_uom_code) = 'CARTON' THEN
-        RETURN 40; -- 40 boxes per carton
-      ELSE
-        RETURN 12; -- 12 pcs per box
-      END IF;
-    ELSE
-      RETURN 12; -- Default for confectionery
-    END IF;
-  END IF;
-  
-  RETURN ROUND(v_conversion_factor)::INTEGER;
+
+  -- Default: 1
+  RETURN 1;
 END;
 $$;
 
@@ -981,13 +1418,140 @@ CREATE OR REPLACE FUNCTION "public"."handle_inventory_on_dispatch"() RETURNS "tr
     LANGUAGE "plpgsql"
     AS $$
 DECLARE
-  v_order_total_qty integer;
-  v_new_dispatched_qty integer;
-BEGIN
-  UPDATE public.inventory_items
-  SET quantity = quantity - NEW.quantity
-  WHERE id = NEW.inventory_item_id;
+  v_order_total_qty     INTEGER;
+  v_new_dispatched_qty  INTEGER;
 
+  -- Customer info
+  v_customer_id         UUID;
+  v_customer_level      TEXT;
+  v_parent_id           UUID;
+
+  -- Product info (from inventory_items)
+  v_sku                 TEXT;
+  v_product_name        TEXT;
+  v_product_id          UUID;
+
+  -- Stock deduction tracking
+  v_remaining           INTEGER;
+  v_deduct              INTEGER;
+  inv_row               RECORD;
+
+  -- Customer inventory upsert result
+  v_cust_inv_id         UUID;
+BEGIN
+
+  -- ─── Get product info from the dispatched inventory item ───
+  SELECT ii.sku, ii.product_name, ii.product_id
+  INTO v_sku, v_product_name, v_product_id
+  FROM public.inventory_items ii
+  WHERE ii.id = NEW.inventory_item_id;
+
+  -- If product_id is not set on inventory_items, look it up from products
+  IF v_product_id IS NULL AND v_sku IS NOT NULL THEN
+    SELECT p.id INTO v_product_id
+    FROM public.products p
+    WHERE p.sku = v_sku;
+  END IF;
+
+  -- ─── Get customer and level info ───
+  SELECT o.customer_id
+  INTO v_customer_id
+  FROM public.orders o
+  WHERE o.id = NEW.order_id;
+
+  IF v_customer_id IS NOT NULL THEN
+    SELECT c.customer_level, c.parent_id
+    INTO v_customer_level, v_parent_id
+    FROM public.customers c
+    WHERE c.id = v_customer_id;
+  END IF;
+
+
+  -- ─── Step 1: Handle multi-level stock source ───
+  IF v_parent_id IS NOT NULL AND v_product_id IS NOT NULL
+     AND v_customer_level IN ('ss', 'dbr') THEN
+
+    -- SS/DBR: subtract from PARENT's customer_inventory (NOT from HQ)
+    UPDATE public.customer_inventory
+    SET quantity = quantity - NEW.quantity,
+        updated_at = now()
+    WHERE customer_id = v_parent_id AND product_id = v_product_id;
+
+    -- Log: outward from parent customer_inventory
+    INSERT INTO public.inventory_transactions (
+      id, item_id, transaction_type, quantity,
+      reference_order_id, created_by, created_at
+    ) VALUES (
+      gen_random_uuid(),
+      NEW.inventory_item_id,
+      'outward'::public.inventory_transaction_type,
+      NEW.quantity,
+      NEW.order_id,
+      COALESCE(NEW.dispatched_by, '00000000-0000-0000-0000-000000000000'::uuid),
+      now()
+    );
+
+  ELSE
+    -- CF or no parent: subtract from superadmin inventory_items
+    -- Deduct across multiple rows with the same SKU if needed
+    v_remaining := NEW.quantity;
+
+    FOR inv_row IN
+      SELECT id, quantity
+      FROM public.inventory_items
+      WHERE sku = v_sku AND quantity > 0
+      ORDER BY
+        CASE WHEN id = NEW.inventory_item_id THEN 0 ELSE 1 END, -- Prefer the dispatched row
+        quantity DESC  -- Then largest stock first
+    LOOP
+      EXIT WHEN v_remaining <= 0;
+
+      v_deduct := LEAST(inv_row.quantity, v_remaining);
+
+      UPDATE public.inventory_items
+      SET quantity = quantity - v_deduct,
+          updated_at = now()
+      WHERE id = inv_row.id;
+
+      v_remaining := v_remaining - v_deduct;
+    END LOOP;
+
+    -- Log: outward from superadmin inventory
+    INSERT INTO public.inventory_transactions (
+      id, item_id, transaction_type, quantity,
+      reference_order_id, created_by, created_at
+    ) VALUES (
+      gen_random_uuid(),
+      NEW.inventory_item_id,
+      'outward'::public.inventory_transaction_type,
+      NEW.quantity,
+      NEW.order_id,
+      COALESCE(NEW.dispatched_by, '00000000-0000-0000-0000-000000000000'::uuid),
+      now()
+    );
+  END IF;
+
+
+  -- ─── Step 2: Add to customer's own inventory (UPSERT) ───
+  IF v_customer_id IS NOT NULL AND v_product_id IS NOT NULL THEN
+    INSERT INTO public.customer_inventory (
+      customer_id, product_id, sku, product_name, quantity
+    ) VALUES (
+      v_customer_id,
+      v_product_id,
+      COALESCE(v_sku, 'UNKNOWN'),
+      COALESCE(v_product_name, 'Unknown Product'),
+      NEW.quantity
+    )
+    ON CONFLICT (customer_id, product_id)
+    DO UPDATE SET
+      quantity = customer_inventory.quantity + EXCLUDED.quantity,
+      updated_at = now()
+    RETURNING id INTO v_cust_inv_id;
+  END IF;
+
+
+  -- ─── Step 3: Update order dispatched_quantity and dispatch_status ───
   SELECT COALESCE(SUM(quantity), 0)
   INTO v_order_total_qty
   FROM public.order_items
@@ -1017,6 +1581,48 @@ $$;
 
 
 ALTER FUNCTION "public"."handle_inventory_on_dispatch"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."handle_inventory_on_dispatch"() IS 'Trigger: On dispatch, transfers stock from source (superadmin or parent customer) to destination customer.
+C&F gets stock from superadmin inventory_items.
+SS gets stock from parent C&F customer_inventory.
+DBR gets stock from parent SS customer_inventory.
+Also logs to inventory_transactions.';
+
+
+
+CREATE OR REPLACE FUNCTION "public"."handle_inventory_on_dispatch_reversal"() RETURNS "trigger"
+    LANGUAGE "plpgsql"
+    AS $$
+DECLARE
+  v_customer_id uuid;
+  v_product_id uuid;
+BEGIN
+  -- Only proceed if the dispatch is being reversed now
+  IF NEW.is_reversed = true AND OLD.is_reversed = false THEN
+
+    -- 1. Restore the Sender's Inventory (e.g. Superadmin)
+    UPDATE public.inventory_items
+    SET quantity = quantity + NEW.quantity
+    WHERE id = NEW.inventory_item_id
+    RETURNING product_id INTO v_product_id;
+
+    -- 2. Deduct from Customer's Inventory (since it's reversed)
+    SELECT customer_id INTO v_customer_id FROM public.orders WHERE id = NEW.order_id;
+    IF v_customer_id IS NOT NULL AND v_product_id IS NOT NULL THEN
+      UPDATE public.inventory_items
+      SET quantity = quantity - NEW.quantity,
+          updated_at = now()
+      WHERE owner_id = v_customer_id AND product_id = v_product_id;
+    END IF;
+
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."handle_inventory_on_dispatch_reversal"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."handle_new_user"() RETURNS "trigger"
@@ -1521,19 +2127,203 @@ $$;
 ALTER FUNCTION "public"."record_payment_with_receipt"("p_order_id" "uuid", "p_amount" numeric, "p_payment_mode" "text", "p_reference_note" "text", "p_remarks" "text", "p_payment_date" "date") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."reprice_order_item_v1"("p_order_item_id" "uuid", "p_new_uom_code" "text", "p_new_qty" numeric) RETURNS json
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+  v_order_item RECORD;
+  v_order_id UUID;
+  v_product_sku TEXT;
+  v_order RECORD;
+  v_product RECORD;
+  v_uom_id UUID;
+  v_base_uom_id UUID;
+  v_unit_price NUMERIC(12,2) := 0;
+  v_pack_size INTEGER := 1;
+  v_price_source_pack_size INTEGER := 1;
+  v_package_ratio NUMERIC := 1;
+  v_price_list_id UUID;
+  v_pli_id UUID;
+  v_price_source_uom_id UUID;
+BEGIN
+  SELECT * INTO v_order_item FROM order_items WHERE id = p_order_item_id;
+  IF v_order_item.id IS NULL THEN RAISE EXCEPTION 'Order item % not found', p_order_item_id; END IF;
+  v_order_id := v_order_item.order_id;
+  
+  SELECT sku INTO v_product_sku FROM inventory_items WHERE id = v_order_item.inventory_item_id;
+  SELECT o.*, c.customer_level INTO v_order FROM orders o LEFT JOIN customers c ON o.customer_id = c.id WHERE o.id = v_order_id;
+  SELECT * INTO v_product FROM products WHERE sku = v_product_sku;
+  
+  SELECT id INTO v_uom_id FROM uoms WHERE UPPER(code) = UPPER(p_new_uom_code);
+  IF v_uom_id IS NULL THEN SELECT id INTO v_uom_id FROM uoms WHERE UPPER(code) = 'CARTON' LIMIT 1; END IF;
+  SELECT id INTO v_base_uom_id FROM uoms WHERE UPPER(code) = 'PCS' LIMIT 1;
+
+  SELECT COALESCE(conversion_factor, multiplier, 1)::INTEGER INTO v_pack_size
+  FROM product_uom_conversions WHERE product_id = v_product.id AND from_uom_id = v_uom_id AND to_uom_id = v_base_uom_id LIMIT 1;
+  IF v_pack_size IS NULL THEN
+      SELECT (c1.conversion_factor * c2.conversion_factor)::INTEGER INTO v_pack_size
+      FROM product_uom_conversions c1 JOIN product_uom_conversions c2 ON c1.to_uom_id = c2.from_uom_id
+      WHERE c1.product_id = v_product.id AND c1.from_uom_id = v_uom_id AND c2.to_uom_id = v_base_uom_id LIMIT 1;
+  END IF;
+  IF v_pack_size IS NULL OR v_pack_size = 0 THEN v_pack_size := 1; END IF;
+
+  v_price_list_id := v_order.price_list_id;
+  IF v_price_list_id IS NULL THEN SELECT id INTO v_price_list_id FROM price_lists WHERE name LIKE '%8%' LIMIT 1; END IF;
+
+  -- Standard Lookup
+  SELECT id, price_uom_id INTO v_pli_id, v_price_source_uom_id
+  FROM price_list_items WHERE price_list_id = v_price_list_id AND product_id = v_product.id AND price_uom_id = v_uom_id LIMIT 1;
+
+  -- FIXED AMBIGUOUS 'id'
+  IF v_pli_id IS NULL THEN
+    SELECT pli.id, pli.price_uom_id INTO v_pli_id, v_price_source_uom_id
+    FROM price_list_items pli JOIN uoms u ON pli.price_uom_id = u.id
+    WHERE pli.price_list_id = v_price_list_id AND pli.product_id = v_product.id AND UPPER(u.code) IN ('PCS', 'SET', 'UNIT', 'NOS') LIMIT 1;
+  END IF;
+
+  -- FIXED AMBIGUOUS 'id'
+  IF v_pli_id IS NULL THEN
+    SELECT pli.id, pli.price_uom_id INTO v_pli_id, v_price_source_uom_id
+    FROM price_list_items pli
+    WHERE pli.price_list_id = v_price_list_id AND pli.product_id = v_product.id ORDER BY pli.created_at DESC LIMIT 1;
+  END IF;
+
+  IF v_pli_id IS NOT NULL THEN
+    IF v_order.customer_level IS NOT NULL THEN
+        SELECT landed_price INTO v_unit_price FROM price_list_item_levels WHERE price_list_item_id = v_pli_id AND LOWER(customer_level) = LOWER(v_order.customer_level) LIMIT 1;
+    END IF;
+    IF v_unit_price IS NULL OR v_unit_price = 0 THEN
+        SELECT base_price INTO v_unit_price FROM price_list_items WHERE id = v_pli_id;
+    END IF;
+  END IF;
+
+  -- ===========================================================================
+  -- GLOBAL FALLBACK (New)
+  -- ===========================================================================
+  IF v_unit_price IS NULL OR v_unit_price = 0 THEN
+      SELECT plil.landed_price, pli.price_uom_id INTO v_unit_price, v_price_source_uom_id
+      FROM price_list_items pli
+      JOIN price_list_item_levels plil ON pli.id = plil.price_list_item_id
+      WHERE pli.product_id = v_product.id
+        AND LOWER(plil.customer_level) = LOWER(v_order.customer_level)
+      ORDER BY pli.created_at DESC LIMIT 1;
+      
+      IF v_unit_price IS NULL THEN
+           SELECT pli.base_price, pli.price_uom_id INTO v_unit_price, v_price_source_uom_id
+           FROM price_list_items pli
+           WHERE pli.product_id = v_product.id AND pli.base_price > 0
+           ORDER BY pli.created_at DESC LIMIT 1;
+      END IF;
+  END IF;
+
+  IF v_price_source_uom_id IS NULL THEN v_price_source_uom_id := v_base_uom_id; END IF;
+
+  IF v_price_source_uom_id = v_uom_id THEN
+      v_price_source_pack_size := v_pack_size;
+  ELSE
+      SELECT COALESCE(conversion_factor, multiplier, 1)::INTEGER INTO v_price_source_pack_size
+      FROM product_uom_conversions WHERE product_id = v_product.id AND from_uom_id = v_price_source_uom_id AND to_uom_id = v_base_uom_id LIMIT 1;
+  END IF;
+  IF v_price_source_pack_size IS NULL OR v_price_source_pack_size = 0 THEN v_price_source_pack_size := 1; END IF;
+  
+  IF v_unit_price IS NOT NULL AND v_unit_price > 0 THEN
+      v_package_ratio := v_pack_size::NUMERIC / v_price_source_pack_size::NUMERIC;
+      v_unit_price := v_unit_price * v_package_ratio;
+  ELSE
+      v_unit_price := 0;
+  END IF;
+  
+  UPDATE order_items SET quantity = p_new_qty, unit_price = v_unit_price, order_uom_id = v_uom_id, jar_per_carton_snapshot = v_pack_size WHERE id = p_order_item_id;
+  UPDATE orders SET total_amount = (SELECT COALESCE(SUM(unit_price * quantity), 0) FROM order_items WHERE order_id = v_order_id), updated_at = NOW() WHERE id = v_order_id;
+  
+  RETURN json_build_object('success', true, 'unit_price', v_unit_price);
+END;
+$$;
+
+
+ALTER FUNCTION "public"."reprice_order_item_v1"("p_order_item_id" "uuid", "p_new_uom_code" "text", "p_new_qty" numeric) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."reverse_dispatch"("p_order_id" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+DECLARE
+  v_dispatch RECORD;
+  v_sku TEXT;
+  v_product_id UUID;
+  v_parent_id UUID;
+  v_customer_level TEXT;
+  v_order RECORD;
+  v_user_id UUID;
+BEGIN
+  v_user_id := auth.uid();
+  SELECT * INTO v_order FROM public.orders WHERE id = p_order_id;
+  
+  IF v_order IS NULL THEN RAISE EXCEPTION 'Order not found'; END IF;
+  IF v_order.customer_id IS NOT NULL THEN
+    SELECT customer_level, parent_id INTO v_customer_level, v_parent_id
+    FROM public.customers WHERE id = v_order.customer_id;
+  END IF;
+
+  FOR v_dispatch IN SELECT * FROM public.order_dispatches WHERE order_id = p_order_id AND (is_reversed = false OR is_reversed IS NULL) LOOP
+    SELECT sku, product_id INTO v_sku, v_product_id FROM public.inventory_items WHERE id = v_dispatch.inventory_item_id;
+
+    -- Reverse Step 1
+    IF v_order.customer_id IS NOT NULL AND v_product_id IS NOT NULL THEN
+      UPDATE public.customer_inventory SET quantity = GREATEST(0, COALESCE(quantity, 0) - v_dispatch.quantity), updated_at = now()
+      WHERE customer_id = v_order.customer_id AND product_id = v_product_id;
+    END IF;
+
+    -- Reverse Step 2
+    IF v_parent_id IS NOT NULL AND v_customer_level IN ('ss', 'dbr') AND v_product_id IS NOT NULL THEN
+      UPDATE public.customer_inventory SET quantity = COALESCE(quantity, 0) + v_dispatch.quantity, updated_at = now()
+      WHERE customer_id = v_parent_id AND product_id = v_product_id;
+    ELSE
+      UPDATE public.inventory_items SET quantity = COALESCE(quantity, 0) + v_dispatch.quantity, updated_at = now()
+      WHERE id = v_dispatch.inventory_item_id;
+
+      -- Use correct columns
+      INSERT INTO public.inventory_transactions (
+        item_id, transaction_type, quantity, reference_order_id, created_by, created_at
+      ) VALUES (
+        v_dispatch.inventory_item_id, 'inward', v_dispatch.quantity, p_order_id, COALESCE(v_user_id, v_dispatch.dispatched_by, '00000000-0000-0000-0000-000000000000'::uuid), now()
+      );
+    END IF;
+
+    -- Reverse Step 3
+    UPDATE public.order_dispatches SET is_reversed = true, reversed_at = now(), reversed_reason = 'Manual Reverse', updated_at = now()
+    WHERE id = v_dispatch.id;
+  END LOOP;
+
+  UPDATE public.orders SET dispatched_quantity = 0, dispatch_status = 'not_dispatched', updated_at = now()
+  WHERE id = p_order_id;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."reverse_dispatch"("p_order_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO 'public'
     AS $$
 DECLARE
-  v_order_id uuid;
-  v_inventory_item_id uuid;
-  v_qty integer;
+  v_order_id          UUID;
+  v_inventory_item_id UUID;
+  v_qty               INTEGER;
 
-  v_total_order_qty integer;
-  v_net_dispatched_qty integer;
+  v_total_order_qty   INTEGER;
+  v_net_dispatched_qty INTEGER;
 
-  v_actor uuid;
+  v_actor             UUID;
+
+  -- Customer info for inventory reversal
+  v_customer_id       UUID;
+  v_customer_level    TEXT;
+  v_parent_id UUID;
+  v_product_id        UUID;
+  v_sku               TEXT;
 BEGIN
   v_actor := auth.uid();
   IF v_actor IS NULL THEN
@@ -1579,17 +2369,75 @@ BEGIN
     RAISE EXCEPTION 'Invalid dispatch quantity for %', p_dispatch_id;
   END IF;
 
-  -- Restore inventory
-  UPDATE public.inventory_items
-  SET quantity = quantity + v_qty,
-      updated_at = now()
-  WHERE id = v_inventory_item_id;
 
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Inventory item not found: %', v_inventory_item_id;
+  -- ─── Get customer and product info ───
+  SELECT o.customer_id INTO v_customer_id
+  FROM public.orders o WHERE o.id = v_order_id;
+
+  SELECT ii.sku, ii.product_id INTO v_sku, v_product_id
+  FROM public.inventory_items ii WHERE ii.id = v_inventory_item_id;
+
+  IF v_product_id IS NULL AND v_sku IS NOT NULL THEN
+    SELECT p.id INTO v_product_id FROM public.products p WHERE p.sku = v_sku;
   END IF;
 
-  -- Mark dispatch reversed (audit)
+  IF v_customer_id IS NOT NULL THEN
+    SELECT c.customer_level, c.parent_id
+    INTO v_customer_level, v_parent_id
+    FROM public.customers c WHERE c.id = v_customer_id;
+  END IF;
+
+
+  -- ─── Restore stock to the correct SOURCE ───
+  IF v_parent_id IS NOT NULL AND v_product_id IS NOT NULL
+     AND v_customer_level IN ('ss', 'dbr') THEN
+
+    -- SS/DBR: Add back to PARENT's customer_inventory
+    UPDATE public.customer_inventory
+    SET quantity = quantity + v_qty,
+        updated_at = now()
+    WHERE customer_id = v_parent_id AND product_id = v_product_id;
+
+    -- Do NOT restore to superadmin inventory (stock came from parent, not superadmin)
+
+  ELSE
+    -- C&F or no parent: Add back to superadmin inventory_items
+    UPDATE public.inventory_items
+    SET quantity = quantity + v_qty,
+        updated_at = now()
+    WHERE id = v_inventory_item_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Inventory item not found: %', v_inventory_item_id;
+    END IF;
+  END IF;
+
+
+  -- ─── Subtract from customer's own inventory ───
+  IF v_customer_id IS NOT NULL AND v_product_id IS NOT NULL THEN
+    UPDATE public.customer_inventory
+    SET quantity = GREATEST(0, quantity - v_qty),
+        updated_at = now()
+    WHERE customer_id = v_customer_id AND product_id = v_product_id;
+  END IF;
+
+
+  -- ─── Log reversal to inventory_transactions ───
+  INSERT INTO public.inventory_transactions (
+    id, item_id, transaction_type, quantity,
+    reference_order_id, created_by, created_at
+  ) VALUES (
+    gen_random_uuid(),
+    v_inventory_item_id,
+    'inward'::public.inventory_transaction_type,
+    v_qty,
+    v_order_id,
+    v_actor,
+    now()
+  );
+
+
+  -- ─── Mark dispatch reversed (audit) ───
   UPDATE public.order_dispatches
   SET is_reversed = true,
       reversed_at = now(),
@@ -1597,20 +2445,19 @@ BEGIN
       reversed_by = v_actor
   WHERE id = p_dispatch_id;
 
-  -- Compute total ordered quantity
+
+  -- ─── Recompute order dispatch status ───
   SELECT COALESCE(SUM(oi.quantity), 0)
   INTO v_total_order_qty
   FROM public.order_items oi
   WHERE oi.order_id = v_order_id;
 
-  -- Compute net dispatched quantity (only non-reversed dispatch rows)
   SELECT COALESCE(SUM(od.quantity), 0)
   INTO v_net_dispatched_qty
   FROM public.order_dispatches od
   WHERE od.order_id = v_order_id
     AND COALESCE(od.is_reversed, false) = false;
 
-  -- Update order fields
   UPDATE public.orders
   SET dispatched_quantity = v_net_dispatched_qty,
       dispatch_status =
@@ -1632,6 +2479,25 @@ $$;
 ALTER FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") OWNER TO "postgres";
 
 
+COMMENT ON FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") IS 'Reverses a dispatch: restores stock to source (superadmin or parent customer), subtracts from customer inventory.';
+
+
+
+CREATE OR REPLACE FUNCTION "public"."set_invoice_number"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+BEGIN
+  IF NEW.invoice_number IS NULL OR NEW.invoice_number LIKE 'INV-%' THEN
+      NEW.invoice_number := 'INV-' || LPAD(nextval('public.invoice_number_seq')::TEXT, 3, '0');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."set_invoice_number"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."set_order_created_by"() RETURNS "trigger"
     LANGUAGE "plpgsql"
     AS $$
@@ -1648,12 +2514,10 @@ ALTER FUNCTION "public"."set_order_created_by"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."set_order_number"() RETURNS "trigger"
-    LANGUAGE "plpgsql"
+    LANGUAGE "plpgsql" SECURITY DEFINER
     AS $$
 BEGIN
-  IF NEW.order_number IS NULL THEN
-    NEW.order_number := generate_order_number();
-  END IF;
+  NEW.order_number := 'ORD-' || LPAD(nextval('public.order_number_seq')::TEXT, 3, '0');
   RETURN NEW;
 END;
 $$;
@@ -1665,34 +2529,32 @@ ALTER FUNCTION "public"."set_order_number"() OWNER TO "postgres";
 CREATE OR REPLACE FUNCTION "public"."set_order_universal_margin"("p_order_id" "uuid", "p_margin_percent" numeric) RETURNS "void"
     LANGUAGE "plpgsql"
     AS $$
-declare
+DECLARE
   v_price_list_id uuid;
-begin
-  if p_margin_percent not in (5, 7, 8) then
-    raise exception 'Invalid margin %. Allowed: 5, 7, 8', p_margin_percent;
-  end if;
+BEGIN
+  -- We only support 8% margin now
+  IF p_margin_percent <> 8 THEN
+    RAISE NOTICE 'Only 8%% margin is supported. Automatically using 8%%.';
+  END IF;
 
-  select id into v_price_list_id
-  from public.price_lists
-  where name = case
-    when p_margin_percent = 5 then 'Universal Price List - 5%'
-    when p_margin_percent = 7 then 'Universal Price List - 7%'
-    when p_margin_percent = 8 then 'Universal Price List - 8%'
-  end
-  limit 1;
+  -- Always use Universal 8%
+  SELECT id INTO v_price_list_id
+  FROM public.price_lists
+  WHERE name = 'Universal Price List - 8%'
+  LIMIT 1;
 
-  if v_price_list_id is null then
-    raise exception 'Universal price list not found for margin %', p_margin_percent;
-  end if;
+  IF v_price_list_id IS NULL THEN
+    RAISE EXCEPTION 'Universal Price List - 8%% not found in database';
+  END IF;
 
-  update public.orders
-  set price_list_id = v_price_list_id
-  where id = p_order_id;
+  UPDATE public.orders
+  SET price_list_id = v_price_list_id
+  WHERE id = p_order_id;
 
-  if not found then
-    raise exception 'Order % not found', p_order_id;
-  end if;
-end;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Order % not found', p_order_id;
+  END IF;
+END;
 $$;
 
 
@@ -1869,6 +2731,39 @@ $$;
 ALTER FUNCTION "public"."update_dispatch_status"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."update_order_lifecycle_status"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    AS $$
+BEGIN
+    -- DO NOT touch cancelled orders
+    IF NEW.status = 'cancelled' THEN
+        RETURN NEW;
+    END IF;
+
+    -- Note: NEW.dispatch_status could have just been changed by 'trg_update_dispatch_status' 
+    -- and NEW.invoice_status could have been changed directly.
+    -- We must recalculate the status perfectly every time any update happens!
+
+    IF NEW.dispatch_status = 'dispatched' THEN
+        NEW.status := 'completed';
+    ELSIF NEW.invoice_status = 'invoiced' THEN
+        NEW.status := 'processing';
+    ELSE
+        -- If it was previously processing/completed, but the invoice/dispatch was removed,
+        -- downgrade it back to 'confirmed'
+        IF OLD.status IN ('processing', 'completed') THEN
+             NEW.status := 'confirmed';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."update_order_lifecycle_status"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."update_payment_status"() RETURNS "trigger"
     LANGUAGE "plpgsql"
     AS $$
@@ -1889,25 +2784,226 @@ $$;
 ALTER FUNCTION "public"."update_payment_status"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."upsert_product_conversions_v1"("p_product_id" "uuid", "p_base_uom_id" "uuid", "p_conversions" "jsonb") RETURNS integer
+    LANGUAGE "plpgsql"
+    AS $$
+declare
+  v_row jsonb;
+  v_from_uom_id uuid;
+  v_multiplier numeric;
+  v_count int := 0;
+begin
+  -- p_conversions format:
+  -- [
+  --   {"from_uom_id":"<uuid>", "multiplier":100},
+  --   ...
+  -- ]
+  if p_conversions is null or jsonb_typeof(p_conversions) <> 'array' then
+    raise exception 'p_conversions must be a JSON array';
+  end if;
+
+  for v_row in select * from jsonb_array_elements(p_conversions)
+  loop
+    v_from_uom_id := (v_row->>'from_uom_id')::uuid;
+    v_multiplier := (v_row->>'multiplier')::numeric;
+
+    if v_from_uom_id is null then
+      raise exception 'from_uom_id is required for each conversion';
+    end if;
+
+    if v_multiplier is null or v_multiplier <= 0 then
+      raise exception 'multiplier must be > 0 for each conversion';
+    end if;
+
+    -- Direct mapping: from_uom -> base_uom
+    insert into public.product_uom_conversions (
+      product_id,
+      from_uom_id,
+      to_uom_id,
+      multiplier
+    )
+    values (
+      p_product_id,
+      v_from_uom_id,
+      p_base_uom_id,
+      v_multiplier
+    )
+    on conflict (product_id, from_uom_id, to_uom_id)
+    do update set
+      multiplier = excluded.multiplier;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."upsert_product_conversions_v1"("p_product_id" "uuid", "p_base_uom_id" "uuid", "p_conversions" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."upsert_product_prices_v1"("p_price_list_id" "uuid", "p_product_id" "uuid", "p_price_uom_id" "uuid", "p_cf" numeric, "p_ss" numeric, "p_dbr" numeric, "p_retailer" numeric) RETURNS "uuid"
+    LANGUAGE "plpgsql"
+    AS $$
+declare
+  v_price_list_item_id uuid;
+begin
+  -- Validate all 4 prices are provided (NOT NULL)
+  if p_cf is null or p_ss is null or p_dbr is null or p_retailer is null then
+    raise exception 'All 4 level prices are required: cf, ss, dbr, retailer';
+  end if;
+
+  -- Validate customer levels are consistent (we enforce this here since DB column is text)
+  -- Also validate non-negative (optional but safer)
+  if p_cf < 0 or p_ss < 0 or p_dbr < 0 or p_retailer < 0 then
+    raise exception 'Prices must be >= 0';
+  end if;
+
+  -- Upsert price_list_items (unique on price_list_id + product_id)
+  insert into public.price_list_items (price_list_id, product_id, price_uom_id)
+  values (p_price_list_id, p_product_id, p_price_uom_id)
+  on conflict (price_list_id, product_id)
+  do update set
+    price_uom_id = excluded.price_uom_id
+  returning id into v_price_list_item_id;
+
+  -- If ON CONFLICT DO UPDATE doesn't return (older PG edge cases), fetch id
+  if v_price_list_item_id is null then
+    select id into v_price_list_item_id
+    from public.price_list_items
+    where price_list_id = p_price_list_id
+      and product_id = p_product_id;
+  end if;
+
+  -- Upsert levels (unique on price_list_item_id + customer_level)
+  insert into public.price_list_item_levels (price_list_item_id, customer_level, landed_price)
+  values
+    (v_price_list_item_id, 'cf', p_cf),
+    (v_price_list_item_id, 'ss', p_ss),
+    (v_price_list_item_id, 'dbr', p_dbr),
+    (v_price_list_item_id, 'retailer', p_retailer)
+  on conflict (price_list_item_id, customer_level)
+  do update set
+    landed_price = excluded.landed_price;
+
+  return v_price_list_item_id;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."upsert_product_prices_v1"("p_price_list_id" "uuid", "p_product_id" "uuid", "p_price_uom_id" "uuid", "p_cf" numeric, "p_ss" numeric, "p_dbr" numeric, "p_retailer" numeric) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."upsert_product_uom_edges_v1"("p_product_id" "uuid", "p_edges" "jsonb") RETURNS integer
+    LANGUAGE "plpgsql"
+    AS $$
+declare
+  v_row jsonb;
+  v_from_uom_id uuid;
+  v_to_uom_id uuid;
+  v_multiplier numeric;
+  v_count int := 0;
+begin
+  -- p_edges format:
+  -- [
+  --   {"from_uom_id":"<uuid>", "to_uom_id":"<uuid>", "multiplier":12},
+  --   ...
+  -- ]
+  if p_edges is null or jsonb_typeof(p_edges) <> 'array' then
+    raise exception 'p_edges must be a JSON array';
+  end if;
+
+  for v_row in select * from jsonb_array_elements(p_edges)
+  loop
+    v_from_uom_id := (v_row->>'from_uom_id')::uuid;
+    v_to_uom_id := (v_row->>'to_uom_id')::uuid;
+    v_multiplier := (v_row->>'multiplier')::numeric;
+
+    if v_from_uom_id is null or v_to_uom_id is null then
+      raise exception 'from_uom_id and to_uom_id are required for each edge';
+    end if;
+
+    if v_multiplier is null or v_multiplier <= 0 then
+      raise exception 'multiplier must be > 0 for each edge';
+    end if;
+
+    insert into public.product_uom_conversions (
+      product_id, from_uom_id, to_uom_id, multiplier
+    )
+    values (
+      p_product_id, v_from_uom_id, v_to_uom_id, v_multiplier
+    )
+    on conflict (product_id, from_uom_id, to_uom_id)
+    do update set multiplier = excluded.multiplier;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."upsert_product_uom_edges_v1"("p_product_id" "uuid", "p_edges" "jsonb") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."validate_inventory_before_dispatch"() RETURNS "trigger"
     LANGUAGE "plpgsql"
     AS $$
 DECLARE
   available_stock INTEGER;
+  v_sku TEXT;
+  v_customer_level TEXT;
+  v_parent_id UUID;
+  v_customer_id UUID;
+  v_product_id UUID;
+  parent_stock INTEGER;
 BEGIN
-  SELECT quantity
-  INTO available_stock
+  -- Get the SKU and product_id for this inventory item
+  SELECT sku, product_id INTO v_sku, v_product_id
   FROM public.inventory_items
   WHERE id = NEW.inventory_item_id;
 
-  IF available_stock IS NULL THEN
-    RAISE EXCEPTION 'No inventory found for this item';
+  IF v_sku IS NULL THEN
+    RAISE EXCEPTION 'No inventory item found with id %', NEW.inventory_item_id;
   END IF;
 
-  IF NEW.quantity > available_stock THEN
-    RAISE EXCEPTION
-      'Insufficient inventory. Available: %, Requested: %',
-      available_stock, NEW.quantity;
+  -- Get customer info from the order to determine source
+  SELECT o.customer_id INTO v_customer_id
+  FROM public.orders o WHERE o.id = NEW.order_id;
+
+  IF v_customer_id IS NOT NULL THEN
+    SELECT c.customer_level, c.parent_id
+    INTO v_customer_level, v_parent_id
+    FROM public.customers c WHERE c.id = v_customer_id;
+  END IF;
+
+  -- Determine which stock to validate against
+  IF v_parent_id IS NOT NULL AND v_customer_level IN ('ss', 'dbr') AND v_product_id IS NOT NULL THEN
+    -- SS/DBR orders: stock comes from PARENT's customer_inventory
+    SELECT COALESCE(ci.quantity, 0) INTO parent_stock
+    FROM public.customer_inventory ci
+    WHERE ci.customer_id = v_parent_id AND ci.product_id = v_product_id;
+
+    IF parent_stock IS NULL OR NEW.quantity > COALESCE(parent_stock, 0) THEN
+      RAISE EXCEPTION
+        'Insufficient parent inventory for %. Available: % PCS, Requested: % PCS',
+        v_sku, COALESCE(parent_stock, 0), NEW.quantity;
+    END IF;
+  ELSE
+    -- CF orders (or no parent): stock comes from HQ (superadmin) inventory_items
+    -- Aggregate across ALL rows with the same SKU
+    SELECT COALESCE(SUM(quantity), 0)
+    INTO available_stock
+    FROM public.inventory_items
+    WHERE sku = v_sku;
+
+    IF NEW.quantity > available_stock THEN
+      RAISE EXCEPTION
+        'Insufficient HQ inventory for %. Available: % PCS, Requested: % PCS',
+        v_sku, available_stock, NEW.quantity;
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -1988,6 +3084,36 @@ SET default_tablespace = '';
 SET default_table_access_method = "heap";
 
 
+CREATE TABLE IF NOT EXISTS "public"."activities" (
+    "id" integer NOT NULL,
+    "type" "text",
+    "description" "text",
+    "amount" numeric,
+    "status" "text",
+    "created_at" timestamp with time zone DEFAULT "timezone"('utc'::"text", "now"()) NOT NULL,
+    CONSTRAINT "activities_status_check" CHECK (("status" = ANY (ARRAY['completed'::"text", 'pending'::"text", 'info'::"text"])))
+);
+
+
+ALTER TABLE "public"."activities" OWNER TO "postgres";
+
+
+CREATE SEQUENCE IF NOT EXISTS "public"."activities_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE "public"."activities_id_seq" OWNER TO "postgres";
+
+
+ALTER SEQUENCE "public"."activities_id_seq" OWNED BY "public"."activities"."id";
+
+
+
 CREATE TABLE IF NOT EXISTS "public"."cfs" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "state_id" "uuid" NOT NULL,
@@ -1998,11 +3124,28 @@ CREATE TABLE IF NOT EXISTS "public"."cfs" (
     "email" "text",
     "address" "text",
     "status" "text" DEFAULT 'active'::"text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "customer_id" "uuid"
 );
 
 
 ALTER TABLE "public"."cfs" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."customer_inventory" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "customer_id" "uuid" NOT NULL,
+    "product_id" "uuid" NOT NULL,
+    "sku" "text" NOT NULL,
+    "product_name" "text" NOT NULL,
+    "quantity" integer DEFAULT 0 NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "customer_inventory_quantity_check" CHECK (("quantity" >= 0))
+);
+
+
+ALTER TABLE "public"."customer_inventory" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."customer_state_price_lists" (
@@ -2031,6 +3174,7 @@ CREATE TABLE IF NOT EXISTS "public"."customers" (
     "gstin" "text",
     "email" "text",
     "auth_user_id" "uuid",
+    "parent_id" "uuid",
     CONSTRAINT "customers_customer_level_check" CHECK (("customer_level" = ANY (ARRAY['cf'::"text", 'ss'::"text", 'dbr'::"text", 'retailer'::"text"]))),
     CONSTRAINT "customers_gstin_format_check" CHECK ((("gstin" IS NULL) OR ("gstin" ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$'::"text")))
 );
@@ -2041,7 +3185,7 @@ ALTER TABLE "public"."customers" OWNER TO "postgres";
 
 CREATE TABLE IF NOT EXISTS "public"."distributors" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "super_stockist_id" "uuid" NOT NULL,
+    "super_stockist_id" "uuid",
     "name" "text" NOT NULL,
     "code" "text",
     "contact_name" "text",
@@ -2049,7 +3193,8 @@ CREATE TABLE IF NOT EXISTS "public"."distributors" (
     "email" "text",
     "address" "text",
     "status" "text" DEFAULT 'active'::"text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "customer_id" "uuid"
 );
 
 
@@ -2063,7 +3208,8 @@ CREATE TABLE IF NOT EXISTS "public"."inventory_items" (
     "quantity" integer DEFAULT 0 NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "product_id" "uuid"
+    "product_id" "uuid",
+    "owner_id" "uuid"
 );
 
 
@@ -2076,8 +3222,14 @@ CREATE TABLE IF NOT EXISTS "public"."inventory_transactions" (
     "transaction_type" "public"."inventory_transaction_type" NOT NULL,
     "quantity" integer NOT NULL,
     "reference_order_id" "uuid",
-    "created_by" "uuid" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_by" "uuid",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "from_owner_type" "text",
+    "from_owner_id" "uuid",
+    "to_owner_type" "text",
+    "to_owner_id" "uuid",
+    "reference_type" "text",
+    "reference_id" "uuid"
 );
 
 
@@ -2140,6 +3292,8 @@ CREATE TABLE IF NOT EXISTS "public"."invoices" (
     "gst_rate" numeric(5,2) DEFAULT 5.00,
     "category_name" "text",
     "updated_at" timestamp with time zone DEFAULT "now"(),
+    "customer_id" "uuid",
+    "seller_id" "uuid",
     CONSTRAINT "invoices_payment_status_check" CHECK (("payment_status" = ANY (ARRAY['unpaid'::"text", 'partial'::"text", 'paid'::"text"])))
 );
 
@@ -2214,6 +3368,8 @@ CREATE TABLE IF NOT EXISTS "public"."order_payments" (
     "voided_at" timestamp with time zone,
     "voided_by" "uuid",
     "void_reason" "text",
+    "customer_id" "uuid",
+    "seller_id" "uuid",
     CONSTRAINT "order_payments_amount_check" CHECK (("amount" > (0)::numeric)),
     CONSTRAINT "order_payments_payment_mode_check" CHECK (("payment_mode" = ANY (ARRAY['cash'::"text", 'upi'::"text", 'bank_transfer'::"text", 'cheque'::"text"]))),
     CONSTRAINT "order_payments_status_check" CHECK (("status" = ANY (ARRAY['POSTED'::"text", 'VOID'::"text"])))
@@ -2240,10 +3396,13 @@ CREATE TABLE IF NOT EXISTS "public"."orders" (
     "cancelled_by" "uuid",
     "cancel_reason" "text",
     "customer_id" "uuid",
-    "price_list_id" "uuid" DEFAULT 'b7131e5e-e961-4fd3-9b91-046bb1953a5b'::"uuid",
+    "price_list_id" "uuid" DEFAULT '949695db-7393-4867-87a9-cf8fde6e647e'::"uuid",
     "customer_level_snapshot" "text",
     "invoice_id" "uuid",
     "invoice_status" "text" DEFAULT 'not_invoiced'::"text" NOT NULL,
+    "deleted_at" timestamp with time zone,
+    "deletion_reason" "text",
+    "seller_id" "uuid",
     CONSTRAINT "orders_cancel_audit_check" CHECK (((("status" <> 'cancelled'::"public"."order_status") AND ("cancelled_at" IS NULL) AND ("cancelled_by" IS NULL)) OR (("status" = 'cancelled'::"public"."order_status") AND ("cancelled_at" IS NOT NULL) AND ("cancelled_by" IS NOT NULL)))),
     CONSTRAINT "orders_dispatch_status_check" CHECK (("dispatch_status" = ANY (ARRAY['not_dispatched'::"text", 'partial'::"text", 'dispatched'::"text"]))),
     CONSTRAINT "orders_payment_status_check" CHECK (("payment_status" = ANY (ARRAY['unpaid'::"text", 'partial'::"text", 'paid'::"text"])))
@@ -2376,11 +3535,24 @@ CREATE TABLE IF NOT EXISTS "public"."product_categories" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "name" "text" NOT NULL,
     "is_active" boolean DEFAULT true NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "gst_percent" numeric(5,2) DEFAULT 18.00
 );
 
 
 ALTER TABLE "public"."product_categories" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."product_subcategories" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "category_id" "uuid",
+    "name" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"(),
+    "updated_at" timestamp with time zone DEFAULT "now"()
+);
+
+
+ALTER TABLE "public"."product_subcategories" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."product_uom_conversions" (
@@ -2405,12 +3577,13 @@ CREATE TABLE IF NOT EXISTS "public"."products" (
     "sku" "text" NOT NULL,
     "product_name" "text" NOT NULL,
     "mrp" numeric,
-    "gst_percent" numeric NOT NULL,
+    "gst_percent" numeric DEFAULT 0,
     "base_uom_id" "uuid",
     "is_active" boolean DEFAULT true NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "hsn_sac" "text",
+    "subcategory_id" "uuid",
     CONSTRAINT "products_gst_percent_check" CHECK ((("gst_percent" >= (0)::numeric) AND ("gst_percent" <= (100)::numeric)))
 );
 
@@ -2433,6 +3606,17 @@ CREATE TABLE IF NOT EXISTS "public"."profiles" (
 ALTER TABLE "public"."profiles" OWNER TO "postgres";
 
 
+CREATE TABLE IF NOT EXISTS "public"."rate_limits" (
+    "key" "text" NOT NULL,
+    "count" integer DEFAULT 0 NOT NULL,
+    "window_start" timestamp with time zone NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL
+);
+
+
+ALTER TABLE "public"."rate_limits" OWNER TO "postgres";
+
+
 CREATE SEQUENCE IF NOT EXISTS "public"."receipt_no_seq"
     START WITH 1
     INCREMENT BY 1
@@ -2442,6 +3626,32 @@ CREATE SEQUENCE IF NOT EXISTS "public"."receipt_no_seq"
 
 
 ALTER SEQUENCE "public"."receipt_no_seq" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."sales" (
+    "id" integer NOT NULL,
+    "amount" numeric,
+    "created_at" timestamp with time zone DEFAULT "timezone"('utc'::"text", "now"()) NOT NULL
+);
+
+
+ALTER TABLE "public"."sales" OWNER TO "postgres";
+
+
+CREATE SEQUENCE IF NOT EXISTS "public"."sales_id_seq"
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE "public"."sales_id_seq" OWNER TO "postgres";
+
+
+ALTER SEQUENCE "public"."sales_id_seq" OWNED BY "public"."sales"."id";
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."srs" (
@@ -2472,121 +3682,9 @@ CREATE TABLE IF NOT EXISTS "public"."states" (
 ALTER TABLE "public"."states" OWNER TO "postgres";
 
 
-CREATE TABLE IF NOT EXISTS "public"."stg_banat_prices" (
-    "model" "text",
-    "base_price" numeric,
-    "cf_price" numeric,
-    "ss_price" numeric,
-    "dbr_price" numeric,
-    "retail_price" numeric
-);
-
-
-ALTER TABLE "public"."stg_banat_prices" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_banat_prices_v2" (
-    "sku" "text" NOT NULL,
-    "model" "text",
-    "price_uom_code" "text" NOT NULL,
-    "base_price" numeric,
-    "cf_price" numeric,
-    "ss_price" numeric,
-    "dbr_price" numeric,
-    "retail_price" numeric
-);
-
-
-ALTER TABLE "public"."stg_banat_prices_v2" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_confectionery_5_margin" (
-    "product_name" "text" NOT NULL,
-    "mrp" numeric,
-    "pcs_per_jar" numeric,
-    "jar_per_carton" numeric,
-    "base_price" numeric,
-    "cf_price" numeric NOT NULL,
-    "ss_price" numeric NOT NULL,
-    "dbr_price" numeric NOT NULL,
-    "retail_price" numeric NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    "sku" "text"
-);
-
-
-ALTER TABLE "public"."stg_confectionery_5_margin" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_confectionery_7_margin" (
-    "product_name" "text" NOT NULL,
-    "sku" "text" NOT NULL,
-    "price_uom_code" "text" DEFAULT 'JAR'::"text" NOT NULL,
-    "cf_price" numeric NOT NULL,
-    "ss_price" numeric NOT NULL,
-    "dbr_price" numeric NOT NULL,
-    "retail_price" numeric NOT NULL,
-    "pcs_per_jar" numeric,
-    "jar_per_carton" numeric,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
-);
-
-
-ALTER TABLE "public"."stg_confectionery_7_margin" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_confectionery_7_margin_raw" (
-    "product_name" "text" NOT NULL,
-    "base_price" numeric,
-    "cf_price" numeric NOT NULL,
-    "ss_price" numeric NOT NULL,
-    "dbr_price" numeric NOT NULL,
-    "retail_price" numeric NOT NULL,
-    "pcs_per_jar" numeric,
-    "jar_per_cartoon" numeric,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
-);
-
-
-ALTER TABLE "public"."stg_confectionery_7_margin_raw" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_confectionery_8_margin" (
-    "product_name" "text" NOT NULL,
-    "sku" "text" NOT NULL,
-    "price_uom_code" "text" DEFAULT 'JAR'::"text" NOT NULL,
-    "cf_price" numeric NOT NULL,
-    "ss_price" numeric NOT NULL,
-    "dbr_price" numeric NOT NULL,
-    "retail_price" numeric NOT NULL,
-    "pcs_per_jar" numeric,
-    "jar_per_carton" numeric,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
-);
-
-
-ALTER TABLE "public"."stg_confectionery_8_margin" OWNER TO "postgres";
-
-
-CREATE TABLE IF NOT EXISTS "public"."stg_confectionery_8_margin_raw" (
-    "product_name" "text" NOT NULL,
-    "base_price" numeric,
-    "cf_price" numeric NOT NULL,
-    "ss_price" numeric NOT NULL,
-    "dbr_price" numeric NOT NULL,
-    "retail_price" numeric NOT NULL,
-    "pcs_per_jar" numeric,
-    "jar_per_cartoon" numeric,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
-);
-
-
-ALTER TABLE "public"."stg_confectionery_8_margin_raw" OWNER TO "postgres";
-
-
 CREATE TABLE IF NOT EXISTS "public"."super_stockists" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "cf_id" "uuid" NOT NULL,
+    "cf_id" "uuid",
     "name" "text" NOT NULL,
     "code" "text",
     "contact_name" "text",
@@ -2594,7 +3692,8 @@ CREATE TABLE IF NOT EXISTS "public"."super_stockists" (
     "email" "text",
     "address" "text",
     "status" "text" DEFAULT 'active'::"text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "customer_id" "uuid"
 );
 
 
@@ -2664,6 +3763,54 @@ CREATE OR REPLACE VIEW "public"."v_ageing_buckets_summary" AS
 
 
 ALTER VIEW "public"."v_ageing_buckets_summary" OWNER TO "postgres";
+
+
+CREATE OR REPLACE VIEW "public"."v_customer_inventory" AS
+ SELECT "ci"."id",
+    "ci"."customer_id",
+    "c"."name" AS "customer_name",
+    "c"."customer_level",
+    "ci"."product_id",
+    "ci"."sku",
+    "ci"."product_name",
+    "ci"."quantity",
+    "p"."mrp",
+    "p"."gst_percent",
+    "pc"."name" AS "category_name",
+    "ci"."updated_at"
+   FROM ((("public"."customer_inventory" "ci"
+     JOIN "public"."customers" "c" ON (("ci"."customer_id" = "c"."id")))
+     JOIN "public"."products" "p" ON (("ci"."product_id" = "p"."id")))
+     LEFT JOIN "public"."product_categories" "pc" ON (("p"."category_id" = "pc"."id")))
+  ORDER BY "c"."name", "pc"."name", "ci"."product_name";
+
+
+ALTER VIEW "public"."v_customer_inventory" OWNER TO "postgres";
+
+
+CREATE OR REPLACE VIEW "public"."v_customer_invoices" AS
+ SELECT "i"."id" AS "invoice_id",
+    "i"."invoice_number",
+    ("i"."created_at")::"date" AS "invoice_date",
+    "i"."order_id",
+    "o"."order_number",
+    "i"."customer_id",
+    "i"."seller_id",
+    "i"."category_name",
+    "i"."subtotal",
+    "i"."gst_amount",
+    "i"."total_amount",
+    "i"."paid_amount",
+    GREATEST((0)::numeric, (COALESCE("i"."total_amount", (0)::numeric) - COALESCE("i"."paid_amount", (0)::numeric))) AS "balance_due",
+    "i"."status" AS "invoice_status",
+    "i"."payment_status",
+    "o"."dispatch_status"
+   FROM ("public"."invoices" "i"
+     LEFT JOIN "public"."orders" "o" ON (("i"."order_id" = "o"."id")))
+  ORDER BY "i"."created_at" DESC;
+
+
+ALTER VIEW "public"."v_customer_invoices" OWNER TO "postgres";
 
 
 CREATE OR REPLACE VIEW "public"."v_customer_ledger" AS
@@ -2751,7 +3898,8 @@ CREATE OR REPLACE VIEW "public"."v_invoice_register" AS
     ("i"."created_at")::"date" AS "invoice_date",
     "i"."order_id",
     "o"."order_number",
-    "o"."customer_id",
+    "i"."customer_id",
+    "i"."seller_id",
     "o"."customer_name",
     "o"."customer_level_snapshot",
     "o"."price_list_id",
@@ -2801,6 +3949,8 @@ CREATE OR REPLACE VIEW "public"."v_order_invoices" AS
  SELECT "i"."id" AS "invoice_id",
     "i"."invoice_number",
     "i"."order_id",
+    "i"."customer_id",
+    "i"."seller_id",
     "o"."order_number",
     "o"."customer_name",
     "i"."category_name",
@@ -3032,13 +4182,111 @@ CREATE OR REPLACE VIEW "public"."v_sales_summary_monthly" AS
 ALTER VIEW "public"."v_sales_summary_monthly" OWNER TO "postgres";
 
 
+CREATE OR REPLACE VIEW "public"."view_customer_performance" AS
+ SELECT "c"."id" AS "customer_id",
+    "c"."name" AS "customer_name",
+    "c"."customer_level",
+    "c"."phone",
+    "c"."gstin",
+    "c"."status",
+    "pl"."name" AS "default_price_list",
+    "count"(DISTINCT "o"."id") AS "total_orders",
+    COALESCE("sum"("o"."total_amount"), (0)::numeric) AS "total_ordered_amount",
+    COALESCE("sum"("o"."paid_amount"), (0)::numeric) AS "total_paid_amount",
+    (COALESCE("sum"("o"."total_amount"), (0)::numeric) - COALESCE("sum"("o"."paid_amount"), (0)::numeric)) AS "outstanding_amount",
+    "max"("o"."created_at") AS "last_order_date"
+   FROM (("public"."customers" "c"
+     LEFT JOIN "public"."price_lists" "pl" ON (("c"."default_price_list_id" = "pl"."id")))
+     LEFT JOIN "public"."orders" "o" ON (("o"."customer_id" = "c"."id")))
+  GROUP BY "c"."id", "c"."name", "c"."customer_level", "c"."phone", "c"."gstin", "c"."status", "pl"."name"
+  ORDER BY "c"."name";
+
+
+ALTER VIEW "public"."view_customer_performance" OWNER TO "postgres";
+
+
+CREATE OR REPLACE VIEW "public"."view_master_pricing" AS
+ SELECT "pc"."name" AS "category_name",
+    "p"."product_name",
+    "p"."sku",
+    "pl"."name" AS "price_list_name",
+    "u"."code" AS "price_uom",
+    "pli"."base_price",
+    "plil"."customer_level",
+    "plil"."landed_price" AS "customer_price",
+    "plil"."margin_percent",
+    "pl"."is_active" AS "price_list_active",
+    "p"."is_active" AS "product_active"
+   FROM ((((("public"."price_list_items" "pli"
+     JOIN "public"."products" "p" ON (("pli"."product_id" = "p"."id")))
+     JOIN "public"."price_lists" "pl" ON (("pli"."price_list_id" = "pl"."id")))
+     LEFT JOIN "public"."product_categories" "pc" ON (("p"."category_id" = "pc"."id")))
+     LEFT JOIN "public"."uoms" "u" ON (("pli"."price_uom_id" = "u"."id")))
+     LEFT JOIN "public"."price_list_item_levels" "plil" ON (("plil"."price_list_item_id" = "pli"."id")))
+  ORDER BY "pc"."name", "p"."product_name", "pl"."name", "plil"."customer_level";
+
+
+ALTER VIEW "public"."view_master_pricing" OWNER TO "postgres";
+
+
+CREATE OR REPLACE VIEW "public"."view_master_products" AS
+ SELECT "p"."id" AS "product_id",
+    "p"."sku",
+    "p"."product_name",
+    "pc"."name" AS "category_name",
+    "p"."mrp",
+    "p"."gst_percent",
+    "p"."hsn_sac",
+    "u"."code" AS "base_uom",
+    "p"."is_active",
+    COALESCE("ii"."quantity", 0) AS "current_stock",
+    "p"."created_at",
+    "p"."updated_at"
+   FROM ((("public"."products" "p"
+     LEFT JOIN "public"."product_categories" "pc" ON (("p"."category_id" = "pc"."id")))
+     LEFT JOIN "public"."uoms" "u" ON (("p"."base_uom_id" = "u"."id")))
+     LEFT JOIN "public"."inventory_items" "ii" ON (("ii"."product_id" = "p"."id")))
+  ORDER BY "pc"."name", "p"."product_name";
+
+
+ALTER VIEW "public"."view_master_products" OWNER TO "postgres";
+
+
+ALTER TABLE ONLY "public"."activities" ALTER COLUMN "id" SET DEFAULT "nextval"('"public"."activities_id_seq"'::"regclass");
+
+
+
+ALTER TABLE ONLY "public"."sales" ALTER COLUMN "id" SET DEFAULT "nextval"('"public"."sales_id_seq"'::"regclass");
+
+
+
+ALTER TABLE ONLY "public"."activities"
+    ADD CONSTRAINT "activities_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."cfs"
     ADD CONSTRAINT "cfs_code_key" UNIQUE ("code");
 
 
 
 ALTER TABLE ONLY "public"."cfs"
+    ADD CONSTRAINT "cfs_customer_id_unique" UNIQUE ("customer_id");
+
+
+
+ALTER TABLE ONLY "public"."cfs"
     ADD CONSTRAINT "cfs_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."customer_inventory"
+    ADD CONSTRAINT "customer_inventory_customer_product_key" UNIQUE ("customer_id", "product_id");
+
+
+
+ALTER TABLE ONLY "public"."customer_inventory"
+    ADD CONSTRAINT "customer_inventory_pkey" PRIMARY KEY ("id");
 
 
 
@@ -3073,17 +4321,17 @@ ALTER TABLE ONLY "public"."distributors"
 
 
 ALTER TABLE ONLY "public"."distributors"
+    ADD CONSTRAINT "distributors_customer_id_unique" UNIQUE ("customer_id");
+
+
+
+ALTER TABLE ONLY "public"."distributors"
     ADD CONSTRAINT "distributors_pkey" PRIMARY KEY ("id");
 
 
 
 ALTER TABLE ONLY "public"."inventory_items"
     ADD CONSTRAINT "inventory_items_pkey" PRIMARY KEY ("id");
-
-
-
-ALTER TABLE ONLY "public"."inventory_items"
-    ADD CONSTRAINT "inventory_items_sku_key" UNIQUE ("sku");
 
 
 
@@ -3202,6 +4450,16 @@ ALTER TABLE ONLY "public"."product_categories"
 
 
 
+ALTER TABLE ONLY "public"."product_subcategories"
+    ADD CONSTRAINT "product_subcategories_category_id_name_key" UNIQUE ("category_id", "name");
+
+
+
+ALTER TABLE ONLY "public"."product_subcategories"
+    ADD CONSTRAINT "product_subcategories_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."product_uom_conversions"
     ADD CONSTRAINT "product_uom_conversions_pkey" PRIMARY KEY ("id");
 
@@ -3224,6 +4482,16 @@ ALTER TABLE ONLY "public"."products"
 
 ALTER TABLE ONLY "public"."profiles"
     ADD CONSTRAINT "profiles_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."rate_limits"
+    ADD CONSTRAINT "rate_limits_pkey" PRIMARY KEY ("key");
+
+
+
+ALTER TABLE ONLY "public"."sales"
+    ADD CONSTRAINT "sales_pkey" PRIMARY KEY ("id");
 
 
 
@@ -3258,6 +4526,11 @@ ALTER TABLE ONLY "public"."super_stockists"
 
 
 ALTER TABLE ONLY "public"."super_stockists"
+    ADD CONSTRAINT "super_stockists_customer_id_unique" UNIQUE ("customer_id");
+
+
+
+ALTER TABLE ONLY "public"."super_stockists"
     ADD CONSTRAINT "super_stockists_pkey" PRIMARY KEY ("id");
 
 
@@ -3280,11 +4553,39 @@ CREATE INDEX "distributors_ss_id_idx" ON "public"."distributors" USING "btree" (
 
 
 
+CREATE INDEX "idx_customer_inventory_customer_id" ON "public"."customer_inventory" USING "btree" ("customer_id");
+
+
+
+CREATE INDEX "idx_customer_inventory_product_id" ON "public"."customer_inventory" USING "btree" ("product_id");
+
+
+
+CREATE INDEX "idx_customer_inventory_sku" ON "public"."customer_inventory" USING "btree" ("sku");
+
+
+
+CREATE INDEX "idx_customers_level" ON "public"."customers" USING "btree" ("customer_level");
+
+
+
 CREATE INDEX "idx_customers_name" ON "public"."customers" USING "btree" ("name");
 
 
 
+CREATE INDEX "idx_customers_parent_id" ON "public"."customers" USING "btree" ("parent_id");
+
+
+
+CREATE UNIQUE INDEX "idx_inventory_items_owner_sku" ON "public"."inventory_items" USING "btree" ("owner_id", "sku");
+
+
+
 CREATE INDEX "idx_invoice_items_invoice_id" ON "public"."invoice_items" USING "btree" ("invoice_id");
+
+
+
+CREATE INDEX "idx_invoices_created_at" ON "public"."invoices" USING "btree" ("created_at" DESC);
 
 
 
@@ -3296,7 +4597,15 @@ CREATE INDEX "idx_order_dispatches_order_id_created_at" ON "public"."order_dispa
 
 
 
+CREATE INDEX "idx_orders_created_at" ON "public"."orders" USING "btree" ("created_at" DESC);
+
+
+
 CREATE INDEX "idx_orders_customer_id" ON "public"."orders" USING "btree" ("customer_id");
+
+
+
+CREATE INDEX "idx_orders_deleted_at" ON "public"."orders" USING "btree" ("deleted_at");
 
 
 
@@ -3336,11 +4645,7 @@ CREATE INDEX "super_stockists_cf_id_idx" ON "public"."super_stockists" USING "bt
 
 
 
-CREATE UNIQUE INDEX "ux_stg_conf_7_margin_sku" ON "public"."stg_confectionery_7_margin" USING "btree" ("sku");
-
-
-
-CREATE UNIQUE INDEX "ux_stg_conf_8_margin_sku" ON "public"."stg_confectionery_8_margin" USING "btree" ("sku");
+CREATE INDEX "trgm_idx_customers_name" ON "public"."customers" USING "gin" ("name" "public"."gin_trgm_ops");
 
 
 
@@ -3392,6 +4697,10 @@ CREATE OR REPLACE TRIGGER "trg_set_created_by" BEFORE INSERT ON "public"."orders
 
 
 
+CREATE OR REPLACE TRIGGER "trg_set_invoice_number" BEFORE INSERT ON "public"."invoices" FOR EACH ROW EXECUTE FUNCTION "public"."set_invoice_number"();
+
+
+
 CREATE OR REPLACE TRIGGER "trg_set_order_created_by" BEFORE INSERT ON "public"."orders" FOR EACH ROW EXECUTE FUNCTION "public"."set_order_created_by"();
 
 
@@ -3416,8 +4725,27 @@ CREATE OR REPLACE TRIGGER "trg_validate_inventory_before_dispatch" BEFORE INSERT
 
 
 
+CREATE OR REPLACE TRIGGER "trg_z_update_order_lifecycle_status" BEFORE UPDATE ON "public"."orders" FOR EACH ROW EXECUTE FUNCTION "public"."update_order_lifecycle_status"();
+
+
+
+ALTER TABLE ONLY "public"."cfs"
+    ADD CONSTRAINT "cfs_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
+
+
+
 ALTER TABLE ONLY "public"."cfs"
     ADD CONSTRAINT "cfs_state_id_fkey" FOREIGN KEY ("state_id") REFERENCES "public"."states"("id");
+
+
+
+ALTER TABLE ONLY "public"."customer_inventory"
+    ADD CONSTRAINT "customer_inventory_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."customer_inventory"
+    ADD CONSTRAINT "customer_inventory_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE CASCADE;
 
 
 
@@ -3428,6 +4756,16 @@ ALTER TABLE ONLY "public"."customer_state_price_lists"
 
 ALTER TABLE ONLY "public"."customers"
     ADD CONSTRAINT "customers_default_price_list_fk" FOREIGN KEY ("default_price_list_id") REFERENCES "public"."price_lists"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."customers"
+    ADD CONSTRAINT "customers_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "public"."customers"("id");
+
+
+
+ALTER TABLE ONLY "public"."distributors"
+    ADD CONSTRAINT "distributors_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
 
 
 
@@ -3497,7 +4835,17 @@ ALTER TABLE ONLY "public"."order_payments"
 
 
 ALTER TABLE ONLY "public"."order_payments"
+    ADD CONSTRAINT "order_payments_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."order_payments"
     ADD CONSTRAINT "order_payments_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."order_payments"
+    ADD CONSTRAINT "order_payments_seller_id_fkey" FOREIGN KEY ("seller_id") REFERENCES "public"."customers"("id") ON DELETE SET NULL;
 
 
 
@@ -3596,6 +4944,11 @@ ALTER TABLE ONLY "public"."price_list_items"
 
 
 
+ALTER TABLE ONLY "public"."product_subcategories"
+    ADD CONSTRAINT "product_subcategories_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "public"."product_categories"("id") ON DELETE CASCADE;
+
+
+
 ALTER TABLE ONLY "public"."product_uom_conversions"
     ADD CONSTRAINT "product_uom_conversions_from_uom_id_fkey" FOREIGN KEY ("from_uom_id") REFERENCES "public"."uoms"("id") ON DELETE RESTRICT;
 
@@ -3621,6 +4974,11 @@ ALTER TABLE ONLY "public"."products"
 
 
 
+ALTER TABLE ONLY "public"."products"
+    ADD CONSTRAINT "products_subcategory_id_fkey" FOREIGN KEY ("subcategory_id") REFERENCES "public"."product_subcategories"("id") ON DELETE SET NULL;
+
+
+
 ALTER TABLE ONLY "public"."profiles"
     ADD CONSTRAINT "profiles_id_fkey" FOREIGN KEY ("id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
 
@@ -3638,6 +4996,149 @@ ALTER TABLE ONLY "public"."srs"
 
 ALTER TABLE ONLY "public"."super_stockists"
     ADD CONSTRAINT "super_stockists_cf_id_fkey" FOREIGN KEY ("cf_id") REFERENCES "public"."cfs"("id");
+
+
+
+ALTER TABLE ONLY "public"."super_stockists"
+    ADD CONSTRAINT "super_stockists_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE RESTRICT;
+
+
+
+CREATE POLICY "Admins can update orders" ON "public"."orders" FOR UPDATE TO "authenticated" USING ((("created_by" = "auth"."uid"()) OR ("seller_id" IN ( SELECT "customers"."id"
+   FROM "public"."customers"
+  WHERE ("customers"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Allow service role full access to rate_limits" ON "public"."rate_limits" USING (true) WITH CHECK (true);
+
+
+
+CREATE POLICY "Allow users to view seller stock" ON "public"."inventory_items" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Allow users to view super admin stock" ON "public"."inventory_items" FOR SELECT TO "authenticated" USING (("owner_id" IS NULL));
+
+
+
+CREATE POLICY "Anyone can view inventory" ON "public"."customer_inventory" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Anyone can view inventory items" ON "public"."inventory_items" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Categories are viewable by authenticated users" ON "public"."product_categories" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Customers can create orders natively" ON "public"."orders" FOR INSERT WITH CHECK ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'customer'::"public"."app_role") AND ("orders"."customer_id" = "profiles"."customer_id")))));
+
+
+
+CREATE POLICY "Customers can insert their order items" ON "public"."order_items" FOR INSERT WITH CHECK ((EXISTS ( SELECT 1
+   FROM ("public"."orders" "o"
+     JOIN "public"."profiles" "p" ON (("p"."id" = "auth"."uid"())))
+  WHERE (("o"."id" = "order_items"."order_id") AND ("p"."role" = 'customer'::"public"."app_role") AND ("o"."customer_id" = "p"."customer_id")))));
+
+
+
+CREATE POLICY "Customers can insert their own order dispatches" ON "public"."order_dispatches" FOR INSERT TO "authenticated" WITH CHECK ((EXISTS ( SELECT 1
+   FROM "public"."orders"
+  WHERE (("orders"."id" = "order_dispatches"."order_id") AND (("orders"."created_by" = "auth"."uid"()) OR ("orders"."customer_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))) OR ("orders"."seller_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))))))));
+
+
+
+CREATE POLICY "Customers can read their order items" ON "public"."order_items" FOR SELECT USING ((EXISTS ( SELECT 1
+   FROM ("public"."orders" "o"
+     JOIN "public"."profiles" "p" ON (("p"."id" = "auth"."uid"())))
+  WHERE (("o"."id" = "order_items"."order_id") AND ("p"."role" = 'customer'::"public"."app_role") AND (("o"."customer_id" = "p"."customer_id") OR ("o"."seller_id" = "p"."customer_id"))))));
+
+
+
+CREATE POLICY "Customers can read their own or received orders" ON "public"."orders" FOR SELECT USING ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'customer'::"public"."app_role") AND (("orders"."customer_id" = "profiles"."customer_id") OR ("orders"."seller_id" = "profiles"."customer_id"))))));
+
+
+
+CREATE POLICY "Customers can read their own order dispatches" ON "public"."order_dispatches" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."orders"
+  WHERE (("orders"."id" = "order_dispatches"."order_id") AND (("orders"."created_by" = "auth"."uid"()) OR ("orders"."customer_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))) OR ("orders"."seller_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))))))));
+
+
+
+CREATE POLICY "Customers can update their own order dispatches" ON "public"."order_dispatches" FOR UPDATE TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."orders"
+  WHERE (("orders"."id" = "order_dispatches"."order_id") AND (("orders"."created_by" = "auth"."uid"()) OR ("orders"."customer_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))) OR ("orders"."seller_id" IN ( SELECT "profiles"."customer_id"
+           FROM "public"."profiles"
+          WHERE ("profiles"."id" = "auth"."uid"()))))))));
+
+
+
+CREATE POLICY "Customers can view their own CF record" ON "public"."cfs" FOR SELECT TO "authenticated" USING ((("customer_id" IN ( SELECT "c"."id"
+   FROM "public"."customers" "c"
+  WHERE ("c"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Customers can view their own SS record" ON "public"."super_stockists" FOR SELECT TO "authenticated" USING ((("customer_id" IN ( SELECT "c"."id"
+   FROM "public"."customers" "c"
+  WHERE ("c"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Customers can view their own distributor record" ON "public"."distributors" FOR SELECT TO "authenticated" USING ((("customer_id" IN ( SELECT "c"."id"
+   FROM "public"."customers" "c"
+  WHERE ("c"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Customers can view their own record" ON "public"."customers" FOR SELECT TO "authenticated" USING ((("auth_user_id" = "auth"."uid"()) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Enable ALL access for authenticated users to invoice_items" ON "public"."invoice_items" TO "authenticated" USING (true) WITH CHECK (true);
+
+
+
+CREATE POLICY "Enable ALL access for authenticated users to invoices" ON "public"."invoices" TO "authenticated" USING (true) WITH CHECK (true);
+
+
+
+CREATE POLICY "Enable all access for authenticated users" ON "public"."order_payments" TO "authenticated" USING (true) WITH CHECK (true);
+
+
+
+CREATE POLICY "Enable read access for all users" ON "public"."product_subcategories" FOR SELECT USING (true);
+
+
+
+CREATE POLICY "Enable write access for authenticated users" ON "public"."product_subcategories" USING ((("auth"."role"() = 'authenticated'::"text") OR ("auth"."role"() = 'service_role'::"text")));
 
 
 
@@ -3741,9 +5242,71 @@ CREATE POLICY "Operations admin can update orders" ON "public"."orders" FOR UPDA
 
 
 
+CREATE POLICY "Ops Admin can do all on order_dispatches" ON "public"."order_dispatches" TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'operations_admin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text"))))) WITH CHECK ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'operations_admin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text")))));
+
+
+
+CREATE POLICY "Price list item levels are viewable by authenticated users" ON "public"."price_list_item_levels" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Price list items are viewable by authenticated users" ON "public"."price_list_items" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Price lists are viewable by authenticated users" ON "public"."price_lists" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Products are viewable by authenticated users" ON "public"."products" FOR SELECT TO "authenticated" USING (true);
+
+
+
 CREATE POLICY "Read-only admin can read order items" ON "public"."order_items" FOR SELECT USING ((EXISTS ( SELECT 1
    FROM "public"."profiles"
   WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'readonly_admin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text")))));
+
+
+
+CREATE POLICY "Readonly admins can read order dispatches" ON "public"."order_dispatches" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = ANY (ARRAY['finance_admin'::"public"."app_role", 'mis_admin'::"public"."app_role", 'readonly_admin'::"public"."app_role"])) AND ("profiles"."status" = 'active'::"text")))));
+
+
+
+CREATE POLICY "Sellers can delete their invoice items" ON "public"."invoice_items" FOR DELETE TO "authenticated" USING ((("invoice_id" IN ( SELECT "invoices"."id"
+   FROM "public"."invoices"
+  WHERE ("invoices"."seller_id" IN ( SELECT "customers"."id"
+           FROM "public"."customers"
+          WHERE ("customers"."auth_user_id" = "auth"."uid"()))))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Sellers can delete their invoice payments" ON "public"."payments" FOR DELETE TO "authenticated" USING ((("invoice_id" IN ( SELECT "invoices"."id"
+   FROM "public"."invoices"
+  WHERE ("invoices"."seller_id" IN ( SELECT "customers"."id"
+           FROM "public"."customers"
+          WHERE ("customers"."auth_user_id" = "auth"."uid"()))))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Sellers can delete their invoices" ON "public"."invoices" FOR DELETE TO "authenticated" USING ((("seller_id" IN ( SELECT "customers"."id"
+   FROM "public"."customers"
+  WHERE ("customers"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Subcategories are viewable by authenticated users" ON "public"."product_subcategories" FOR SELECT TO "authenticated" USING (true);
 
 
 
@@ -3768,6 +5331,14 @@ CREATE POLICY "Superadmin can delete order items" ON "public"."order_items" FOR 
 
 
 CREATE POLICY "Superadmin can delete orders" ON "public"."orders" FOR DELETE USING ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'superadmin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text")))));
+
+
+
+CREATE POLICY "Superadmin can do all on order_dispatches" ON "public"."order_dispatches" TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'superadmin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text"))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM "public"."profiles"
   WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" = 'superadmin'::"public"."app_role") AND ("profiles"."status" = 'active'::"text")))));
 
@@ -3843,6 +5414,59 @@ CREATE POLICY "Superadmin full payment access" ON "public"."order_payments" USIN
 
 
 
+CREATE POLICY "UOM conversions are viewable by authenticated users" ON "public"."product_uom_conversions" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "UOMs are viewable by authenticated users" ON "public"."uoms" FOR SELECT TO "authenticated" USING (true);
+
+
+
+CREATE POLICY "Users can create their own orders" ON "public"."orders" FOR INSERT TO "authenticated" WITH CHECK (("created_by" = "auth"."uid"()));
+
+
+
+CREATE POLICY "Users can insert order items for their orders" ON "public"."order_items" FOR INSERT TO "authenticated" WITH CHECK ((EXISTS ( SELECT 1
+   FROM "public"."orders"
+  WHERE (("orders"."id" = "order_items"."order_id") AND (("orders"."created_by" = "auth"."uid"()) OR (EXISTS ( SELECT 1
+           FROM "public"."profiles"
+          WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role")))))))));
+
+
+
+CREATE POLICY "Users can view their own order items" ON "public"."order_items" FOR SELECT TO "authenticated" USING ((EXISTS ( SELECT 1
+   FROM "public"."orders"
+  WHERE (("orders"."id" = "order_items"."order_id") AND (("orders"."created_by" = "auth"."uid"()) OR ("orders"."seller_id" IN ( SELECT "customers"."id"
+           FROM "public"."customers"
+          WHERE ("customers"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+           FROM "public"."profiles"
+          WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role")))))))));
+
+
+
+CREATE POLICY "Users can view their own orders" ON "public"."orders" FOR SELECT TO "authenticated" USING ((("created_by" = "auth"."uid"()) OR ("seller_id" IN ( SELECT "customers"."id"
+   FROM "public"."customers"
+  WHERE ("customers"."auth_user_id" = "auth"."uid"()))) OR (EXISTS ( SELECT 1
+   FROM "public"."profiles"
+  WHERE (("profiles"."id" = "auth"."uid"()) AND ("profiles"."role" <> 'customer'::"public"."app_role"))))));
+
+
+
+CREATE POLICY "Users can view their own profile" ON "public"."profiles" FOR SELECT TO "authenticated" USING (("id" = "auth"."uid"()));
+
+
+
+ALTER TABLE "public"."activities" ENABLE ROW LEVEL SECURITY;
+
+
+CREATE POLICY "admins_modify_customer_inventory" ON "public"."customer_inventory" USING ("public"."is_admin_role"());
+
+
+
+CREATE POLICY "admins_view_all_customer_inventory" ON "public"."customer_inventory" FOR SELECT USING ("public"."is_admin_role"());
+
+
+
 CREATE POLICY "categories_select" ON "public"."product_categories" FOR SELECT TO "authenticated" USING (true);
 
 
@@ -3866,6 +5490,12 @@ CREATE POLICY "conversions_write" ON "public"."product_uom_conversions" TO "auth
 
 
 
+ALTER TABLE "public"."customer_inventory" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."customer_state_price_lists" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."customers" ENABLE ROW LEVEL SECURITY;
 
 
@@ -3887,6 +5517,12 @@ CREATE POLICY "customers_update_ops_superadmin" ON "public"."customers" FOR UPDA
 
 
 
+CREATE POLICY "customers_view_own_inventory" ON "public"."customer_inventory" FOR SELECT USING (("customer_id" IN ( SELECT "customers"."id"
+   FROM "public"."customers"
+  WHERE ("customers"."auth_user_id" = "auth"."uid"()))));
+
+
+
 ALTER TABLE "public"."distributors" ENABLE ROW LEVEL SECURITY;
 
 
@@ -3900,6 +5536,15 @@ ALTER TABLE "public"."inventory_items" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."inventory_transactions" ENABLE ROW LEVEL SECURITY;
 
 
+ALTER TABLE "public"."invoice_items" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."invoices" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."order_dispatches" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."order_items" ENABLE ROW LEVEL SECURITY;
 
 
@@ -3907,6 +5552,15 @@ ALTER TABLE "public"."order_payments" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."orders" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."org_memberships" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."payment_allocations" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."payments" ENABLE ROW LEVEL SECURITY;
 
 
 CREATE POLICY "price_levels_select" ON "public"."price_list_item_levels" FOR SELECT TO "authenticated" USING (true);
@@ -3945,6 +5599,9 @@ CREATE POLICY "price_lists_write" ON "public"."price_lists" TO "authenticated" U
 ALTER TABLE "public"."product_categories" ENABLE ROW LEVEL SECURITY;
 
 
+ALTER TABLE "public"."product_subcategories" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."product_uom_conversions" ENABLE ROW LEVEL SECURITY;
 
 
@@ -3976,6 +5633,12 @@ CREATE POLICY "profiles_update_any_superadmin" ON "public"."profiles" FOR UPDATE
 
 CREATE POLICY "profiles_update_own_basic" ON "public"."profiles" FOR UPDATE TO "authenticated" USING (("id" = "auth"."uid"())) WITH CHECK (("id" = "auth"."uid"()));
 
+
+
+ALTER TABLE "public"."rate_limits" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."sales" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."srs" ENABLE ROW LEVEL SECURITY;
@@ -4010,165 +5673,10 @@ CREATE POLICY "uoms_write" ON "public"."uoms" TO "authenticated" USING ("public"
 
 
 
-
-
-ALTER PUBLICATION "supabase_realtime" OWNER TO "postgres";
-
-
 GRANT USAGE ON SCHEMA "public" TO "postgres";
 GRANT USAGE ON SCHEMA "public" TO "anon";
 GRANT USAGE ON SCHEMA "public" TO "authenticated";
 GRANT USAGE ON SCHEMA "public" TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -4196,10 +5704,46 @@ GRANT ALL ON FUNCTION "public"."add_payment"("p_order_id" "uuid", "p_invoice_id"
 
 
 
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_dispatch"() TO "anon";
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_dispatch"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_dispatch"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_invoice"() TO "anon";
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_invoice"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."auto_advance_order_status_on_invoice"() TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."cancel_order"("p_order_id" "uuid", "p_reason" "text") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."create_customer_with_role_v1"("p_customer_level" "text", "p_name" "text", "p_phone" "text", "p_email" "text", "p_address" "text", "p_gstin" "text", "p_default_price_list_id" "uuid", "p_auth_user_id" "uuid", "p_cf_state_id" "uuid", "p_ss_cf_id" "uuid", "p_dbr_super_stockist_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."create_customer_with_role_v1"("p_customer_level" "text", "p_name" "text", "p_phone" "text", "p_email" "text", "p_address" "text", "p_gstin" "text", "p_default_price_list_id" "uuid", "p_auth_user_id" "uuid", "p_cf_state_id" "uuid", "p_ss_cf_id" "uuid", "p_dbr_super_stockist_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."create_customer_with_role_v1"("p_customer_level" "text", "p_name" "text", "p_phone" "text", "p_email" "text", "p_address" "text", "p_gstin" "text", "p_default_price_list_id" "uuid", "p_auth_user_id" "uuid", "p_cf_state_id" "uuid", "p_ss_cf_id" "uuid", "p_dbr_super_stockist_id" "uuid") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."create_product_with_setup_v1"("p_category_id" "uuid", "p_sku" "text", "p_product_name" "text", "p_gst_percent" numeric, "p_base_uom_id" "uuid", "p_hsn_sac" "text", "p_is_active" boolean) TO "anon";
+GRANT ALL ON FUNCTION "public"."create_product_with_setup_v1"("p_category_id" "uuid", "p_sku" "text", "p_product_name" "text", "p_gst_percent" numeric, "p_base_uom_id" "uuid", "p_hsn_sac" "text", "p_is_active" boolean) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."create_product_with_setup_v1"("p_category_id" "uuid", "p_sku" "text", "p_product_name" "text", "p_gst_percent" numeric, "p_base_uom_id" "uuid", "p_hsn_sac" "text", "p_is_active" boolean) TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."delete_invoice_cascade"("p_invoice_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."delete_invoice_cascade"("p_invoice_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."delete_invoice_cascade"("p_invoice_id" "uuid") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."execute_order_dispatch"("p_order_id" "uuid", "p_dispatched_by" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."execute_order_dispatch"("p_order_id" "uuid", "p_dispatched_by" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."execute_order_dispatch"("p_order_id" "uuid", "p_dispatched_by" "uuid") TO "service_role";
 
 
 
@@ -4233,6 +5777,18 @@ GRANT ALL ON FUNCTION "public"."get_customer_outstanding"("p_customer_id" "uuid"
 
 
 
+GRANT ALL ON FUNCTION "public"."get_dashboard_summary"("range_days" integer) TO "anon";
+GRANT ALL ON FUNCTION "public"."get_dashboard_summary"("range_days" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_dashboard_summary"("range_days" integer) TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."get_extended_order_items"("p_order_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."get_extended_order_items"("p_order_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_extended_order_items"("p_order_id" "uuid") TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_gst_rate_for_category"("p_category_name" "text") TO "service_role";
@@ -4248,6 +5804,12 @@ GRANT ALL ON FUNCTION "public"."get_pack_size_for_uom"("p_product_id" "uuid", "p
 GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch"() TO "anon";
 GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch_reversal"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch_reversal"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_inventory_on_dispatch_reversal"() TO "service_role";
 
 
 
@@ -4341,10 +5903,28 @@ GRANT ALL ON FUNCTION "public"."record_payment_with_receipt"("p_order_id" "uuid"
 
 
 
+GRANT ALL ON FUNCTION "public"."reprice_order_item_v1"("p_order_item_id" "uuid", "p_new_uom_code" "text", "p_new_qty" numeric) TO "anon";
+GRANT ALL ON FUNCTION "public"."reprice_order_item_v1"("p_order_item_id" "uuid", "p_new_uom_code" "text", "p_new_qty" numeric) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."reprice_order_item_v1"("p_order_item_id" "uuid", "p_new_uom_code" "text", "p_new_qty" numeric) TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_order_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_order_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_order_id" "uuid") TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."reverse_dispatch"("p_dispatch_id" "uuid", "p_reason" "text") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."set_invoice_number"() TO "anon";
+GRANT ALL ON FUNCTION "public"."set_invoice_number"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."set_invoice_number"() TO "service_role";
 
 
 
@@ -4414,9 +5994,33 @@ GRANT ALL ON FUNCTION "public"."update_dispatch_status"() TO "service_role";
 
 
 
+GRANT ALL ON FUNCTION "public"."update_order_lifecycle_status"() TO "anon";
+GRANT ALL ON FUNCTION "public"."update_order_lifecycle_status"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."update_order_lifecycle_status"() TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."update_payment_status"() TO "anon";
 GRANT ALL ON FUNCTION "public"."update_payment_status"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_payment_status"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."upsert_product_conversions_v1"("p_product_id" "uuid", "p_base_uom_id" "uuid", "p_conversions" "jsonb") TO "anon";
+GRANT ALL ON FUNCTION "public"."upsert_product_conversions_v1"("p_product_id" "uuid", "p_base_uom_id" "uuid", "p_conversions" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."upsert_product_conversions_v1"("p_product_id" "uuid", "p_base_uom_id" "uuid", "p_conversions" "jsonb") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."upsert_product_prices_v1"("p_price_list_id" "uuid", "p_product_id" "uuid", "p_price_uom_id" "uuid", "p_cf" numeric, "p_ss" numeric, "p_dbr" numeric, "p_retailer" numeric) TO "anon";
+GRANT ALL ON FUNCTION "public"."upsert_product_prices_v1"("p_price_list_id" "uuid", "p_product_id" "uuid", "p_price_uom_id" "uuid", "p_cf" numeric, "p_ss" numeric, "p_dbr" numeric, "p_retailer" numeric) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."upsert_product_prices_v1"("p_price_list_id" "uuid", "p_product_id" "uuid", "p_price_uom_id" "uuid", "p_cf" numeric, "p_ss" numeric, "p_dbr" numeric, "p_retailer" numeric) TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."upsert_product_uom_edges_v1"("p_product_id" "uuid", "p_edges" "jsonb") TO "anon";
+GRANT ALL ON FUNCTION "public"."upsert_product_uom_edges_v1"("p_product_id" "uuid", "p_edges" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."upsert_product_uom_edges_v1"("p_product_id" "uuid", "p_edges" "jsonb") TO "service_role";
 
 
 
@@ -4432,24 +6036,27 @@ GRANT ALL ON FUNCTION "public"."void_receipt"("p_payment_id" "uuid", "p_void_rea
 
 
 
+GRANT ALL ON TABLE "public"."activities" TO "anon";
+GRANT ALL ON TABLE "public"."activities" TO "authenticated";
+GRANT ALL ON TABLE "public"."activities" TO "service_role";
 
 
 
-
-
-
-
-
-
-
-
-
+GRANT ALL ON SEQUENCE "public"."activities_id_seq" TO "anon";
+GRANT ALL ON SEQUENCE "public"."activities_id_seq" TO "authenticated";
+GRANT ALL ON SEQUENCE "public"."activities_id_seq" TO "service_role";
 
 
 
 GRANT ALL ON TABLE "public"."cfs" TO "anon";
 GRANT ALL ON TABLE "public"."cfs" TO "authenticated";
 GRANT ALL ON TABLE "public"."cfs" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."customer_inventory" TO "anon";
+GRANT ALL ON TABLE "public"."customer_inventory" TO "authenticated";
+GRANT ALL ON TABLE "public"."customer_inventory" TO "service_role";
 
 
 
@@ -4579,6 +6186,12 @@ GRANT ALL ON TABLE "public"."product_categories" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."product_subcategories" TO "anon";
+GRANT ALL ON TABLE "public"."product_subcategories" TO "authenticated";
+GRANT ALL ON TABLE "public"."product_subcategories" TO "service_role";
+
+
+
 GRANT ALL ON TABLE "public"."product_uom_conversions" TO "anon";
 GRANT ALL ON TABLE "public"."product_uom_conversions" TO "authenticated";
 GRANT ALL ON TABLE "public"."product_uom_conversions" TO "service_role";
@@ -4597,9 +6210,27 @@ GRANT ALL ON TABLE "public"."profiles" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."rate_limits" TO "anon";
+GRANT ALL ON TABLE "public"."rate_limits" TO "authenticated";
+GRANT ALL ON TABLE "public"."rate_limits" TO "service_role";
+
+
+
 GRANT ALL ON SEQUENCE "public"."receipt_no_seq" TO "anon";
 GRANT ALL ON SEQUENCE "public"."receipt_no_seq" TO "authenticated";
 GRANT ALL ON SEQUENCE "public"."receipt_no_seq" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."sales" TO "anon";
+GRANT ALL ON TABLE "public"."sales" TO "authenticated";
+GRANT ALL ON TABLE "public"."sales" TO "service_role";
+
+
+
+GRANT ALL ON SEQUENCE "public"."sales_id_seq" TO "anon";
+GRANT ALL ON SEQUENCE "public"."sales_id_seq" TO "authenticated";
+GRANT ALL ON SEQUENCE "public"."sales_id_seq" TO "service_role";
 
 
 
@@ -4612,48 +6243,6 @@ GRANT ALL ON TABLE "public"."srs" TO "service_role";
 GRANT ALL ON TABLE "public"."states" TO "anon";
 GRANT ALL ON TABLE "public"."states" TO "authenticated";
 GRANT ALL ON TABLE "public"."states" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_banat_prices" TO "anon";
-GRANT ALL ON TABLE "public"."stg_banat_prices" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_banat_prices" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_banat_prices_v2" TO "anon";
-GRANT ALL ON TABLE "public"."stg_banat_prices_v2" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_banat_prices_v2" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_confectionery_5_margin" TO "anon";
-GRANT ALL ON TABLE "public"."stg_confectionery_5_margin" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_confectionery_5_margin" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin" TO "anon";
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin_raw" TO "anon";
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin_raw" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_confectionery_7_margin_raw" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin" TO "anon";
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin" TO "service_role";
-
-
-
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin_raw" TO "anon";
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin_raw" TO "authenticated";
-GRANT ALL ON TABLE "public"."stg_confectionery_8_margin_raw" TO "service_role";
 
 
 
@@ -4672,6 +6261,18 @@ GRANT ALL ON TABLE "public"."uoms" TO "service_role";
 GRANT ALL ON TABLE "public"."v_ageing_buckets_summary" TO "anon";
 GRANT ALL ON TABLE "public"."v_ageing_buckets_summary" TO "authenticated";
 GRANT ALL ON TABLE "public"."v_ageing_buckets_summary" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."v_customer_inventory" TO "anon";
+GRANT ALL ON TABLE "public"."v_customer_inventory" TO "authenticated";
+GRANT ALL ON TABLE "public"."v_customer_inventory" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."v_customer_invoices" TO "anon";
+GRANT ALL ON TABLE "public"."v_customer_invoices" TO "authenticated";
+GRANT ALL ON TABLE "public"."v_customer_invoices" TO "service_role";
 
 
 
@@ -4747,9 +6348,21 @@ GRANT ALL ON TABLE "public"."v_sales_summary_monthly" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."view_customer_performance" TO "anon";
+GRANT ALL ON TABLE "public"."view_customer_performance" TO "authenticated";
+GRANT ALL ON TABLE "public"."view_customer_performance" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."view_master_pricing" TO "anon";
+GRANT ALL ON TABLE "public"."view_master_pricing" TO "authenticated";
+GRANT ALL ON TABLE "public"."view_master_pricing" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."view_master_products" TO "anon";
+GRANT ALL ON TABLE "public"."view_master_products" TO "authenticated";
+GRANT ALL ON TABLE "public"."view_master_products" TO "service_role";
 
 
 
@@ -4783,30 +6396,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-\unrestrict 1JaL3eV0nGwNta75qqL55HdlyVmnIm4dKYqmgqg6tyCBFQceSuGEEnII2G1BvBj
+\unrestrict ffW4kDUVZcgqaRcI4QoxGUSVp2JXBpiAPCLN0XjnzlVRGcrzT3ddIrRdfESez2S
 
 RESET ALL;
