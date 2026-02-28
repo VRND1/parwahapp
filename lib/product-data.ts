@@ -9,6 +9,7 @@ import { supabase } from './supabase'
 // Defaulting to false to prevent 400 errors - the table may not exist or have schema issues
 // Set this to null and uncomment the check below when the table is properly set up
 let uomConversionsTableAccessible: boolean | null = null
+let uomConversionsTableLastChecked: number = 0
 
 /**
  * Check if the product_uom_conversions table is accessible
@@ -16,35 +17,29 @@ let uomConversionsTableAccessible: boolean | null = null
  * Set uomConversionsTableAccessible to null above to re-enable checking
  */
 async function checkUomConversionsTableAccessible(): Promise<boolean> {
-  // Return cached result - currently hardcoded to false to prevent 400 errors
-  // When the product_uom_conversions table is properly set up, change the 
-  // uomConversionsTableAccessible variable above to null to enable auto-detection
-  if (uomConversionsTableAccessible !== null) {
+  // Re-check every 60 seconds instead of caching permanently
+  const now = Date.now()
+  if (uomConversionsTableAccessible !== null && (now - uomConversionsTableLastChecked) < 60000) {
     return uomConversionsTableAccessible
   }
 
-  // The code below is for when we want to re-enable auto-detection
-  // Currently skipped since uomConversionsTableAccessible is set to false
-
   if (!supabase) {
     uomConversionsTableAccessible = false
+    uomConversionsTableLastChecked = now
     return false
   }
 
   try {
-    // Try a simple query to check table accessibility
     const { error } = await supabase
       .from('product_uom_conversions')
-      .select('*')
+      .select('id')
       .limit(1)
 
-    if (error) {
-      uomConversionsTableAccessible = false
-    } else {
-      uomConversionsTableAccessible = true
-    }
+    uomConversionsTableAccessible = !error
+    uomConversionsTableLastChecked = now
   } catch {
     uomConversionsTableAccessible = false
+    uomConversionsTableLastChecked = now
   }
 
   return uomConversionsTableAccessible

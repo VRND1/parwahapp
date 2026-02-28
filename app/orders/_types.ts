@@ -54,6 +54,8 @@ export interface OrderItemRow {
   updated_at?: string
   order_uom_id?: string | null
   product_sku?: string | null
+  jar_per_carton_snapshot?: number | null  // Pack size saved at order creation
+  pack_size?: number | null               // Alias for jar_per_carton_snapshot
 
   // Enriched by client (UOM code lookup)
   order_uom?: { code: string } | null

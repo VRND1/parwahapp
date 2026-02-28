@@ -2424,9 +2424,9 @@ export default function OrdersPage() {
       }
 
       // Build dispatch records for each order item
-      // Each dispatch record needs: order_id, inventory_item_id, quantity (in PCS)
+      // Each dispatch record needs: order_id, inventory_item_id, quantity (in PCS), dispatched_by
       // IMPORTANT: Convert order quantity (in order UOM) to base unit (PCS) for inventory deduction
-      const dispatchRecords: Array<{ order_id: string; inventory_item_id: string; quantity: number }> = []
+      const dispatchRecords: Array<{ order_id: string; inventory_item_id: string; quantity: number; dispatched_by: string }> = []
 
       for (const item of orderItems) {
         if (!item.inventory_item_id) {
@@ -2448,20 +2448,43 @@ export default function OrdersPage() {
         if (product && orderUomCode !== 'PCS') {
           try {
             const conversionFactor = await getChainedConversionToPcs(product.id, orderUomCode)
-            quantityInPcs = Math.round(orderQuantity * conversionFactor)
-            if (process.env.NODE_ENV !== 'production') console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${quantityInPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
-          } catch (convErr) {
+
+            // SAFETY: If conversion factor is 1 but UOM is CARTON/BOX, something is wrong
+            if (conversionFactor <= 1 && ['CARTON', 'BOX'].includes(orderUomCode.toUpperCase())) {
+              console.warn(`[Dispatch] WARNING: conversion factor is ${conversionFactor} for ${orderUomCode}. Using jar_per_carton_snapshot as fallback.`)
+
+              // Use the pack size snapshot saved at order creation time
+              const packSizeFromOrder = (item as any).jar_per_carton_snapshot || (item as any).pack_size
+              if (packSizeFromOrder && packSizeFromOrder > 1) {
+                quantityInPcs = Math.round(orderQuantity * packSizeFromOrder)
+                console.log(`[Dispatch] Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${quantityInPcs} PCS for ${product.product_name}`)
+              } else {
+                throw new Error(`Cannot determine PCS conversion for ${product.product_name} (${orderUomCode}). Pack size snapshot is ${packSizeFromOrder}. Please check product_uom_conversions table.`)
+              }
+            } else {
+              quantityInPcs = Math.round(orderQuantity * conversionFactor)
+              if (process.env.NODE_ENV !== 'production') console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${quantityInPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
+            }
+          } catch (convErr: any) {
             console.error(`[Dispatch] Error converting UOM for ${item.id}:`, convErr)
-            // Fall back to using the raw quantity as a safety measure
-            // This shouldn't happen if UOM conversions are properly set up
-            quantityInPcs = orderQuantity
+
+            // Fallback: use pack size from order item snapshot
+            const packSizeFromOrder = (item as any).jar_per_carton_snapshot || (item as any).pack_size
+            if (packSizeFromOrder && packSizeFromOrder > 1) {
+              quantityInPcs = Math.round(orderQuantity * packSizeFromOrder)
+              console.log(`[Dispatch] Fallback: Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${quantityInPcs} PCS`)
+            } else {
+              // BLOCK the dispatch - do NOT silently dispatch wrong quantity
+              throw new Error(`Cannot convert ${orderQuantity} ${orderUomCode} to PCS for item ${item.id}. ${convErr.message || 'UOM conversion not found.'}`)
+            }
           }
         }
 
         dispatchRecords.push({
           order_id: orderId,
           inventory_item_id: item.inventory_item_id,
-          quantity: quantityInPcs
+          quantity: quantityInPcs,
+          dispatched_by: user!.id  // Include the logged-in user's auth ID to satisfy FK constraint
         })
       }
 
