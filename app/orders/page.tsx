@@ -4236,18 +4236,18 @@ export default function OrdersPage() {
                                             )}
 
                                             {/* Items Table */}
-                                            <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-                                              <table className="w-full text-sm text-left">
+                                            <div className="border border-gray-200 rounded-xl overflow-x-auto shadow-sm">
+                                              <table className="w-full text-sm text-left min-w-[600px]">
                                                 <thead className="bg-gradient-to-r from-gray-50 to-slate-50 text-xs text-gray-600 uppercase tracking-wider">
                                                   <tr>
                                                     <th className="px-5 py-3.5 font-bold">Product</th>
                                                     <th className="px-5 py-3.5 text-center font-bold">Qty</th>
                                                     <th className="px-5 py-3.5 text-center font-bold">UOM</th>
-                                                    <th className="px-5 py-3.5 text-right font-bold">Unit Price</th>
-                                                    <th className="px-5 py-3.5 text-right font-bold">Total</th>
-                                                    {/* Actions column - only show before invoice */}
-                                                    {order.invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled' && (
-                                                      <th className="px-4 py-3.5 text-center font-bold">Actions</th>
+                                                    <th className="px-5 py-3.5 text-right font-bold whitespace-nowrap">Unit Price</th>
+                                                    <th className="px-5 py-3.5 text-right font-bold whitespace-nowrap">Total</th>
+                                                    {/* Actions column - only show before invoice or if superadmin */}
+                                                    {(order.invoice_status !== 'invoiced' || isSuperadmin) && canModifyOrders && order.status !== 'cancelled' && (
+                                                      <th className="px-4 py-3.5 text-center font-bold whitespace-nowrap">Actions</th>
                                                     )}
                                                   </tr>
                                                 </thead>
@@ -4261,7 +4261,7 @@ export default function OrdersPage() {
                                                     const isEditing = editingOrderItem === item.id
                                                     const isDeleting = deletingOrderItem === item.id
                                                     const isLoading = orderItemLoading[item.id]
-                                                    const canEditItem = order.invoice_status !== 'invoiced' && canModifyOrders && order.status !== 'cancelled'
+                                                    const canEditItem = (order.invoice_status !== 'invoiced' || isSuperadmin) && canModifyOrders && order.status !== 'cancelled'
 
                                                     // Determine available UOMs based on product category
                                                     const productData = inventoryItem?.sku ? products.find(p => p.sku === inventoryItem.sku) : null
@@ -4297,7 +4297,7 @@ export default function OrdersPage() {
                                                             <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gray-100 text-gray-700 font-semibold rounded-lg text-sm">{item.quantity}</span>
                                                           )}
                                                         </td>
-                                                        <td className="px-5 py-4 text-center">
+                                                        <td className="px-5 py-4 text-center whitespace-nowrap">
                                                           {isEditing ? (
                                                             <select
                                                               value={editItemUom}
@@ -4312,11 +4312,11 @@ export default function OrdersPage() {
                                                             <span className="inline-flex items-center justify-center px-2 py-0.5 bg-blue-50 text-blue-700 font-medium rounded text-xs uppercase">{itemUom}</span>
                                                           )}
                                                         </td>
-                                                        <td className="px-5 py-4 text-right text-gray-600">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
-                                                        <td className="px-5 py-4 text-right font-bold text-gray-900">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
-                                                        {/* Actions - only show before invoice */}
+                                                        <td className="px-5 py-4 text-right text-gray-600 whitespace-nowrap">{'\u20B9'}{item.unit_price?.toFixed(2)}</td>
+                                                        <td className="px-5 py-4 text-right font-bold text-gray-900 whitespace-nowrap">{'\u20B9'}{item.total_price?.toFixed(2)}</td>
+                                                        {/* Actions - only show before invoice or if superadmin */}
                                                         {canEditItem && (
-                                                          <td className="px-4 py-4 text-center">
+                                                          <td className="px-4 py-4 text-center whitespace-nowrap">
                                                             {isEditing ? (
                                                               <div className="flex items-center justify-center gap-1">
                                                                 <button
