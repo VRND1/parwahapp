@@ -64,10 +64,29 @@ export default function SettingsPage() {
     // Notification preferences (placeholder state)
     const [notifications, setNotifications] = useState({
         emailOrders: true,
-        emailInventory: false,
-        emailReports: true,
-        systemAlerts: true
+        emailInventory: true,
+        emailReports: true
     })
+
+    // Load notification preferences from localStorage
+    useEffect(() => {
+        const savedPrefs = localStorage.getItem('notificationPrefs')
+        if (savedPrefs) {
+            try {
+                setNotifications(JSON.parse(savedPrefs))
+            } catch (e) {
+                console.error("Failed to parse local notification preferences")
+            }
+        }
+    }, [])
+
+    // Ensure we save setting whenever we update it to localStorage
+    const handleNotificationToggle = (key: keyof typeof notifications, checked: boolean) => {
+        const newPrefs = { ...notifications, [key]: checked }
+        setNotifications(newPrefs)
+        localStorage.setItem('notificationPrefs', JSON.stringify(newPrefs))
+        window.dispatchEvent(new Event('notificationsUpdated'))
+    }
 
     useEffect(() => {
         setMounted(true)
@@ -408,10 +427,9 @@ export default function SettingsPage() {
 
                                 <div className="p-4 space-y-3">
                                     {[
-                                        { key: 'emailOrders', label: 'Order Updates', desc: 'Email for new orders' },
+                                        { key: 'emailOrders', label: 'Order Updates', desc: 'Alerts for new orders' },
                                         { key: 'emailInventory', label: 'Low Stock Alerts', desc: 'When stock is low' },
-                                        { key: 'emailReports', label: 'Weekly Reports', desc: 'Summary emails' },
-                                        { key: 'systemAlerts', label: 'System Alerts', desc: 'Important notifications' }
+                                        { key: 'emailReports', label: 'Weekly Reports', desc: 'Summary emails' }
                                     ].map((item) => (
                                         <label key={item.key} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg cursor-pointer hover:bg-gray-100 :bg-slate-700 transition-colors">
                                             <div>
@@ -422,7 +440,7 @@ export default function SettingsPage() {
                                                 <input
                                                     type="checkbox"
                                                     checked={notifications[item.key as keyof typeof notifications]}
-                                                    onChange={(e) => setNotifications({ ...notifications, [item.key]: e.target.checked })}
+                                                    onChange={(e) => handleNotificationToggle(item.key as keyof typeof notifications, e.target.checked)}
                                                     className="sr-only peer"
                                                 />
                                                 <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-300 :ring-primary-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-600"></div>
