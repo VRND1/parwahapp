@@ -24,7 +24,7 @@ import { ModernLoader } from '../components/ModernLoader'
 
 import { supabase } from '@/lib/supabase'
 import type { Order, OrderItem, OrderWithItems, Payment } from '@/lib/types'
-import type { OrderWithItemsExt, OrderItemRow, PaymentRow, InvoiceRow, ProfileExt, DispatchRow } from './_types'
+import type { OrderWithItemsExt, OrderItemRow, PaymentRow, InvoiceRow, ProfileExt } from './_types'
 import {
   fetchProductCategories,
   fetchProducts,
@@ -34,6 +34,7 @@ import {
   getOrCreateInventoryItemBySku,
   fetchAvailableUOMsForProduct,
   getChainedConversionToPcs,
+  getChainedConversion,
   type ProductCategory,
   type Product,
   type InventoryItem
@@ -166,11 +167,9 @@ export default function OrdersPage() {
   const [showPaymentForm, setShowPaymentForm] = useState<Record<string, boolean>>({}) // order_id -> boolean
   const [paymentFormData, setPaymentFormData] = useState<Record<string, { amount: number; payment_mode: string; reference_note: string }>>({}) // order_id -> form data
 
-  // Reverse dispatch modal state
-  const [showReverseDispatchModal, setShowReverseDispatchModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
-  const [dispatches, setDispatches] = useState<Record<string, DispatchRow[]>>({}) // order_id -> dispatches[]
-  const [reverseDispatchData, setReverseDispatchData] = useState<Record<string, { dispatchId: string; reason: string }>>({}) // order_id -> { dispatchId, reason }
-  const [reverseDispatchLoading, setReverseDispatchLoading] = useState<Record<string, boolean>>({}) // order_id -> boolean
+
+  // Dispatch loading state (prevents double-clicks)
+  const [dispatchingOrder, setDispatchingOrder] = useState<Record<string, boolean>>({}) // order_id -> boolean
 
   // Cancel order modal state
   const [showCancelOrderModal, setShowCancelOrderModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
@@ -203,6 +202,8 @@ export default function OrdersPage() {
   const [restoringOrder, setRestoringOrder] = useState<Record<string, boolean>>({})     // order_id -> loading
   const [showPermanentDeleteModal, setShowPermanentDeleteModal] = useState<Record<string, boolean>>({}) // order_id -> boolean
   const [permanentDeleteLoading, setPermanentDeleteLoading] = useState<Record<string, boolean>>({})    // order_id -> loading
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false)
+  const [deleteAllLoading, setDeleteAllLoading] = useState(false)
   const fetchedDeletedRef = useRef(false)
   const [softDeleteConfigured, setSoftDeleteConfigured] = useState<boolean | null>(null) // null = unknown, true = column exists, false = missing
 
@@ -215,7 +216,7 @@ export default function OrdersPage() {
   // Refs to prevent duplicate fetches
   const fetchingRef = useRef(false)
   const lastProfileRoleRef = useRef<string | undefined>(undefined)
-  const openingReverseDispatchRef = useRef<Record<string, boolean>>({}) // order_id -> boolean
+
   const mountedRef = useRef(true) // Track if component is mounted
   const tabContainerRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
@@ -717,12 +718,45 @@ export default function OrdersPage() {
           fetchOrdersRef.current(true)
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'invoices' },
+        () => {
+          if (process.env.NODE_ENV !== 'production') console.log('[Realtime] Invoice changed, refreshing orders...')
+          fetchOrdersRef.current(true)
+        }
+      )
       .subscribe()
 
     return () => {
       supabase?.removeChannel(channel)
     }
   }, [supabase, user, canViewOrders])
+
+  // Re-fetch orders when the user navigates back to this tab/page
+  // This ensures invoice_status is always fresh after deleting invoices on another page
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && user && canViewOrders) {
+        if (process.env.NODE_ENV !== 'production') console.log('[Orders] Tab became visible, refreshing data...')
+        fetchOrdersRef.current(true) // silent refresh
+      }
+    }
+    const handleFocus = () => {
+      if (user && canViewOrders) {
+        if (process.env.NODE_ENV !== 'production') console.log('[Orders] Window focused, refreshing data...')
+        fetchOrdersRef.current(true) // silent refresh
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('focus', handleFocus)
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', handleFocus)
+    }
+  }, [user, canViewOrders])
 
   // Load product catalog on mount (once)
   useEffect(() => {
@@ -1393,22 +1427,30 @@ export default function OrdersPage() {
   }
 
   /**
-   * Helper to verify and fix order item price if backend RPC failed to apply UOM conversion.
-   * This handles cases where 1 CARTON = 100 PCS, but price comes as 1 PCS price.
+   * Verify and fix order item price by computing the correct UOM conversion.
+   *
+   * SIMPLE & ROBUST: Always uses getChainedConversion to convert from the
+   * order UOM to the price UOM via BFS through all conversion steps.
+   *
+   * Price UOM is ALWAYS the product's base UOM (set during product creation).
+   *
+   * Example: Batteries (Every_day)
+   *   - Base UOM = PCS, price = ₹4/PCS
+   *   - Conversions: CARTON→BOX=10, BOX→SHEET=10, SHEET→PCS=10
+   *   - Order 1 CARTON: chain factor = 10×10×10 = 1000
+   *   - Unit price = ₹4 × 1000 = ₹4,000 ✅
+   *
+   * Example: Confectionery (Fruit Lollipop)
+   *   - Base UOM = JAR, price = ₹278.24/JAR
+   *   - Conversions: CARTON→JAR=16, JAR→PCS=220
+   *   - Order 1 CARTON: chain factor = 16
+   *   - Unit price = ₹278.24 × 16 = ₹4,451.84 ✅
    */
   const fixOrderItemPrice = async (orderId: string, productId: string, productName: string, uomCode: string) => {
     if (!supabase) return
 
     try {
-      // 1. Get conversion factor
-      const factor = await getChainedConversionToPcs(productId, uomCode);
-
-      // If check for factor 1 is skipped, we might fix base price errors too.
-      // But let's keep it robust. If factor is 0 or null, default to 1 for safety.
-      const safeFactor = factor || 1;
-
-
-      // 2. Fetch Order Data to get Price List & Level
+      // 1. Fetch Order Data to get Price List & Customer Level
       const { data: order } = await supabase
         .from('orders')
         .select('price_list_id, customer_level_snapshot')
@@ -1417,17 +1459,40 @@ export default function OrdersPage() {
 
       if (!order || !order.price_list_id) return;
 
-      // 3. Fetch Base Price for Product + Price List
+      // 2. Fetch Price List Item WITH price_uom_id
       const { data: pli } = await supabase
         .from('price_list_items')
-        .select('id, base_price')
+        .select('id, base_price, price_uom_id')
         .eq('price_list_id', order.price_list_id)
         .eq('product_id', productId)
         .maybeSingle();
 
       if (!pli) return;
 
-      // 4. Calculate Expected Unit Price (with Level override)
+      // 3. Get the price UOM code (e.g. 'PCS', 'JAR', 'BOX')
+      let priceUomCode = 'PCS' // default fallback
+      if (pli.price_uom_id) {
+        const { data: priceUom } = await supabase
+          .from('uoms')
+          .select('code')
+          .eq('id', pli.price_uom_id)
+          .maybeSingle();
+        if (priceUom) {
+          priceUomCode = priceUom.code.toUpperCase()
+        }
+      }
+
+      // 4. Convert from order UOM to price UOM using full chain
+      const orderUom = uomCode.toUpperCase();
+      let safeFactor = 1;
+
+      if (orderUom !== priceUomCode) {
+        safeFactor = await getChainedConversion(productId, orderUom, priceUomCode);
+      }
+
+      safeFactor = safeFactor || 1;
+
+      // 5. Get the final per-unit price (level-specific or base)
       let finalBasePrice = pli.base_price || 0;
 
       if (order.customer_level_snapshot) {
@@ -1435,7 +1500,7 @@ export default function OrdersPage() {
           .from('price_list_item_levels')
           .select('landed_price')
           .eq('price_list_item_id', pli.id)
-          .eq('customer_level', order.customer_level_snapshot.toLowerCase()) // ensure lowercase match
+          .eq('customer_level', order.customer_level_snapshot.toLowerCase())
           .maybeSingle();
 
         if (levelPrice) {
@@ -1443,14 +1508,20 @@ export default function OrdersPage() {
         }
       }
 
+      // 6. Calculate expected unit price:
+      //    Price per price_uom × conversion factor from order_uom to price_uom
       const expectedUnitPrice = finalBasePrice * safeFactor;
 
-      // 5. Check actual inserted item price
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`[Price Fix] ${productName}: orderUOM=${orderUom}, priceUOM=${priceUomCode}, factor=${safeFactor}, basePrice=₹${finalBasePrice}, expected=₹${expectedUnitPrice}`);
+      }
+
+      // 7. Check actual inserted item price and fix if wrong
       const { data: items } = await supabase
         .from('order_items')
         .select('id, unit_price, quantity, inventory_items!inner(product_name)')
         .eq('order_id', orderId)
-        .ilike('inventory_items.product_name', `%${productName}%`) // Use fuzzy match on inventory name
+        .ilike('inventory_items.product_name', `%${productName}%`)
         .order('created_at', { ascending: false })
         .limit(1);
 
@@ -1459,7 +1530,9 @@ export default function OrdersPage() {
 
         // Check for discrepancy (> 1% diff)
         if (Math.abs(item.unit_price - expectedUnitPrice) > (expectedUnitPrice * 0.01)) {
-          if (process.env.NODE_ENV !== 'production') console.log(`[Price Fix] Correcting price for ${productName}. found: ${item.unit_price}, expected: ${expectedUnitPrice} (Factor: ${safeFactor})`);
+          if (process.env.NODE_ENV !== 'production') {
+            console.log(`[Price Fix] Correcting ${productName}: ₹${item.unit_price} → ₹${expectedUnitPrice}`);
+          }
 
           await supabase
             .from('order_items')
@@ -1736,6 +1809,15 @@ export default function OrdersPage() {
         console.info('[Permanent Delete] order_dispatches cleanup:', dispatchDeleteErr.message)
       }
 
+      // 5.5. Delete inventory transactions attached to this order
+      const { error: invTransDeleteErr } = await supabase
+        .from('inventory_transactions')
+        .delete()
+        .eq('reference_order_id', orderId)
+      if (invTransDeleteErr) {
+        console.info('[Permanent Delete] inventory_transactions cleanup:', invTransDeleteErr.message)
+      }
+
       // 6. Delete the order itself
       const { error: orderDeleteError } = await supabase
         .from('orders')
@@ -1760,6 +1842,97 @@ export default function OrdersPage() {
       if (mountedRef.current) setError(err.message || 'Failed to permanently delete order')
     } finally {
       if (mountedRef.current) setPermanentDeleteLoading(prev => ({ ...prev, [orderId]: false }))
+    }
+  }
+
+  // Handle DELETE ALL — permanently deletes ALL soft-deleted orders from the database
+  const handleDeleteAllOrders = async () => {
+    if (!supabase || !isSuperadmin) {
+      setError('Only superadmins can permanently delete orders')
+      return
+    }
+
+    if (deletedOrders.length === 0) {
+      setError('No deleted orders to remove')
+      return
+    }
+
+    setDeleteAllLoading(true)
+    setError(null)
+
+    try {
+      const totalCount = deletedOrders.length
+      let successCount = 0
+      let failCount = 0
+
+      for (const order of deletedOrders) {
+        try {
+          // 1. Delete invoices and invoice_items
+          const { data: orderInvoices } = await supabase
+            .from('invoices')
+            .select('id')
+            .eq('order_id', order.id)
+
+          if (orderInvoices && orderInvoices.length > 0) {
+            const invoiceIds = orderInvoices.map(inv => inv.id)
+            await supabase.from('invoice_items').delete().in('invoice_id', invoiceIds)
+            await supabase.from('invoices').delete().eq('order_id', order.id)
+          }
+
+          // 2. Clear invoice refs on the order
+          await supabase
+            .from('orders')
+            .update({ invoice_id: null, invoice_status: 'pending' })
+            .eq('id', order.id)
+            .then(() => { })
+
+          // 3. Delete order_items
+          await supabase.from('order_items').delete().eq('order_id', order.id)
+
+          // 4. Delete payments
+          await supabase.from('order_payments').delete().eq('order_id', order.id).then(() => { })
+
+          // 5. Delete dispatches
+          await supabase.from('order_dispatches').delete().eq('order_id', order.id).then(() => { })
+
+          // 6. Delete inventory transactions
+          await supabase.from('inventory_transactions').delete().eq('reference_order_id', order.id).then(() => { })
+
+          // 7. Delete the order itself
+          const { error: orderDeleteError } = await supabase
+            .from('orders')
+            .delete()
+            .eq('id', order.id)
+
+          if (orderDeleteError) {
+            console.error(`[Delete All] Failed to delete order ${order.order_number}:`, orderDeleteError.message)
+            failCount++
+          } else {
+            successCount++
+          }
+        } catch (singleErr: any) {
+          console.error(`[Delete All] Error deleting order ${order.order_number}:`, singleErr.message)
+          failCount++
+        }
+      }
+
+      if (mountedRef.current) {
+        if (failCount === 0) {
+          setSuccess(`All ${successCount} orders permanently deleted from the database`)
+          setDeletedOrders([])
+        } else {
+          setSuccess(`Deleted ${successCount} of ${totalCount} orders. ${failCount} failed.`)
+          // Re-fetch to show remaining
+          fetchedDeletedRef.current = false
+          fetchDeletedOrders()
+        }
+        setShowDeleteAllModal(false)
+      }
+    } catch (err: any) {
+      console.error('Error in handleDeleteAllOrders:', err)
+      if (mountedRef.current) setError(err.message || 'Failed to delete all orders')
+    } finally {
+      if (mountedRef.current) setDeleteAllLoading(false)
     }
   }
 
@@ -2053,130 +2226,8 @@ export default function OrdersPage() {
     }
   }
 
-  const fetchDispatchesForOrder = useCallback(async (orderId: string) => {
-    if (!supabase || !mountedRef.current) return
+  // Note: Reverse dispatch feature removed per client request
 
-    try {
-      const { data, error } = await supabase
-        .from('order_dispatches')
-        .select('id, inventory_item_id, quantity, created_at, is_reversed')
-        .eq('order_id', orderId)
-        .order('created_at', { ascending: false })
-
-      if (error) {
-        console.error('Error fetching dispatches:', error)
-        if (mountedRef.current) {
-          setError(`Failed to fetch dispatches: ${error.message}`)
-        }
-        return
-      }
-
-      if (mountedRef.current) {
-        setDispatches(prev => ({
-          ...prev,
-          [orderId]: data || []
-        }))
-      }
-    } catch (err: any) {
-      console.error('Error in fetchDispatchesForOrder:', err)
-      if (mountedRef.current) {
-        setError(err.message || 'Failed to fetch dispatches')
-      }
-    }
-  }, [])
-
-  const handleReverseDispatch = async (orderId: string, dispatchId: string, reason: string) => {
-    if (!supabase || !canModifyOrders) {
-      setError('You do not have permission to reverse dispatches')
-      return
-    }
-
-    if (!reason.trim()) {
-      setError('Reason is required')
-      return
-    }
-
-    setReverseDispatchLoading(prev => ({ ...prev, [orderId]: true }))
-    setError(null)
-    setSuccess(null)
-
-    try {
-      // Call RPC function
-      const { data, error: rpcError } = await supabase.rpc('reverse_dispatch', {
-        p_dispatch_id: dispatchId,
-        p_reason: reason.trim()
-      })
-
-      if (rpcError) {
-        console.error('Error reversing dispatch:', rpcError)
-        if (mountedRef.current) {
-          setError(`Failed to reverse dispatch: ${rpcError.message}`)
-          setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
-        }
-        return
-      }
-
-      if (mountedRef.current) {
-        setSuccess('Dispatch reversed successfully')
-
-        // Reset form
-        setReverseDispatchData(prev => ({
-          ...prev,
-          [orderId]: { dispatchId: '', reason: '' }
-        }))
-
-        // Close modal
-        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: false }))
-        openingReverseDispatchRef.current[orderId] = false
-      }
-
-      // Re-fetch orders, inventory, and dispatches to reflect backend changes
-      await fetchInventoryItems()
-      await fetchOrders()
-      await fetchDispatchesForOrder(orderId)
-
-      setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
-    } catch (err: any) {
-      console.error('Error in handleReverseDispatch:', err)
-      if (mountedRef.current) {
-        setError(err.message || 'Failed to reverse dispatch')
-        setReverseDispatchLoading(prev => ({ ...prev, [orderId]: false }))
-      }
-    }
-  }
-
-  const handleOpenReverseDispatchModal = useCallback(async (orderId: string) => {
-    // Prevent multiple simultaneous calls using ref
-    if (openingReverseDispatchRef.current[orderId] || !mountedRef.current) {
-      return
-    }
-
-    openingReverseDispatchRef.current[orderId] = true
-
-    try {
-      // Set modal state first
-      if (mountedRef.current) {
-        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: true }))
-
-        setReverseDispatchData(prev => ({
-          ...prev,
-          [orderId]: { dispatchId: '', reason: '' }
-        }))
-      }
-
-      // Then fetch dispatches
-      await fetchDispatchesForOrder(orderId)
-    } catch (err: any) {
-      console.error('Error opening reverse dispatch modal:', err)
-      if (mountedRef.current) {
-        setError(err.message || 'Failed to open reverse dispatch modal')
-        // Close modal on error
-        setShowReverseDispatchModal(prev => ({ ...prev, [orderId]: false }))
-      }
-    } finally {
-      openingReverseDispatchRef.current[orderId] = false
-    }
-  }, [fetchDispatchesForOrder])
 
   const handleCancelOrder = async (orderId: string, reason: string) => {
     if (!supabase || !canModifyOrders) {
@@ -2393,6 +2444,10 @@ export default function OrdersPage() {
       return
     }
 
+    // Guard against double-clicks
+    if (dispatchingOrder[orderId]) return
+
+    setDispatchingOrder(prev => ({ ...prev, [orderId]: true }))
     setError(null)
     setSuccess(null)
 
@@ -2424,10 +2479,34 @@ export default function OrdersPage() {
         return
       }
 
+      // ─── SMART DISPATCH: Query existing active dispatches for this order ───
+      // This prevents re-dispatching items that are already dispatched
+      const { data: existingDispatches, error: fetchDispErr } = await supabase
+        .from('order_dispatches')
+        .select('inventory_item_id, quantity, is_reversed')
+        .eq('order_id', orderId)
+
+      if (fetchDispErr) {
+        console.error('[Dispatch] Error fetching existing dispatches:', fetchDispErr)
+        setError(`Failed to check dispatch history: ${fetchDispErr.message}`)
+        return
+      }
+
+      // Build a map: inventory_item_id -> total already dispatched PCS (excluding reversed)
+      const alreadyDispatchedMap: Record<string, number> = {}
+      if (existingDispatches) {
+        for (const d of existingDispatches) {
+          if (!d.is_reversed && d.inventory_item_id) {
+            alreadyDispatchedMap[d.inventory_item_id] = (alreadyDispatchedMap[d.inventory_item_id] || 0) + d.quantity
+          }
+        }
+      }
+
       // Build dispatch records for each order item
       // Each dispatch record needs: order_id, inventory_item_id, quantity (in PCS), dispatched_by
       // IMPORTANT: Convert order quantity (in order UOM) to base unit (PCS) for inventory deduction
       const dispatchRecords: Array<{ order_id: string; inventory_item_id: string; quantity: number; dispatched_by: string }> = []
+      let skippedCount = 0
 
       for (const item of orderItems) {
         if (!item.inventory_item_id) {
@@ -2443,7 +2522,7 @@ export default function OrdersPage() {
         const inventoryItem = inventoryItems.find(inv => inv.id === item.inventory_item_id)
         const product = inventoryItem?.sku ? products.find(p => p.sku === inventoryItem.sku) : null
 
-        let quantityInPcs = orderQuantity
+        let totalNeededPcs = orderQuantity
 
         // If we have a product and the UOM is not PCS, convert to PCS
         if (product && orderUomCode !== 'PCS') {
@@ -2457,14 +2536,14 @@ export default function OrdersPage() {
               // Use the pack size snapshot saved at order creation time
               const packSizeFromOrder = (item as any).jar_per_carton_snapshot || (item as any).pack_size
               if (packSizeFromOrder && packSizeFromOrder > 1) {
-                quantityInPcs = Math.round(orderQuantity * packSizeFromOrder)
-                console.log(`[Dispatch] Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${quantityInPcs} PCS for ${product.product_name}`)
+                totalNeededPcs = Math.round(orderQuantity * packSizeFromOrder)
+                console.log(`[Dispatch] Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${totalNeededPcs} PCS for ${product.product_name}`)
               } else {
                 throw new Error(`Cannot determine PCS conversion for ${product.product_name} (${orderUomCode}). Pack size snapshot is ${packSizeFromOrder}. Please check product_uom_conversions table.`)
               }
             } else {
-              quantityInPcs = Math.round(orderQuantity * conversionFactor)
-              if (process.env.NODE_ENV !== 'production') console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${quantityInPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
+              totalNeededPcs = Math.round(orderQuantity * conversionFactor)
+              if (process.env.NODE_ENV !== 'production') console.log(`[Dispatch] Converting ${orderQuantity} ${orderUomCode} to ${totalNeededPcs} PCS (factor: ${conversionFactor}) for ${product.product_name}`)
             }
           } catch (convErr: any) {
             console.error(`[Dispatch] Error converting UOM for ${item.id}:`, convErr)
@@ -2472,8 +2551,8 @@ export default function OrdersPage() {
             // Fallback: use pack size from order item snapshot
             const packSizeFromOrder = (item as any).jar_per_carton_snapshot || (item as any).pack_size
             if (packSizeFromOrder && packSizeFromOrder > 1) {
-              quantityInPcs = Math.round(orderQuantity * packSizeFromOrder)
-              console.log(`[Dispatch] Fallback: Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${quantityInPcs} PCS`)
+              totalNeededPcs = Math.round(orderQuantity * packSizeFromOrder)
+              console.log(`[Dispatch] Fallback: Using snapshot pack_size=${packSizeFromOrder}: ${orderQuantity} ${orderUomCode} = ${totalNeededPcs} PCS`)
             } else {
               // BLOCK the dispatch - do NOT silently dispatch wrong quantity
               throw new Error(`Cannot convert ${orderQuantity} ${orderUomCode} to PCS for item ${item.id}. ${convErr.message || 'UOM conversion not found.'}`)
@@ -2481,12 +2560,36 @@ export default function OrdersPage() {
           }
         }
 
+        // ─── SMART CHECK: Only dispatch the remaining quantity ───
+        const alreadyDispatched = alreadyDispatchedMap[item.inventory_item_id] || 0
+        const remainingPcs = totalNeededPcs - alreadyDispatched
+
+        if (remainingPcs <= 0) {
+          // This item is already fully dispatched — skip it
+          if (process.env.NODE_ENV !== 'production') {
+            console.log(`[Dispatch] Skipping ${inventoryItem?.sku || item.inventory_item_id}: already dispatched ${alreadyDispatched} PCS (needed ${totalNeededPcs} PCS)`)
+          }
+          skippedCount++
+          continue
+        }
+
+        if (process.env.NODE_ENV !== 'production') {
+          console.log(`[Dispatch] ${inventoryItem?.sku || item.inventory_item_id}: need ${totalNeededPcs} PCS, already dispatched ${alreadyDispatched} PCS, dispatching remaining ${remainingPcs} PCS`)
+        }
+
         dispatchRecords.push({
           order_id: orderId,
           inventory_item_id: item.inventory_item_id,
-          quantity: quantityInPcs,
+          quantity: remainingPcs,
           dispatched_by: user!.id  // Include the logged-in user's auth ID to satisfy FK constraint
         })
+      }
+
+      // If no items need dispatching, all are already done
+      if (dispatchRecords.length === 0) {
+        setSuccess(`All items are already dispatched (${skippedCount} item${skippedCount !== 1 ? 's' : ''} up to date)`)
+        await fetchOrders()
+        return
       }
 
       // Insert dispatch records into order_dispatches
@@ -2505,7 +2608,12 @@ export default function OrdersPage() {
       }
 
       if (mountedRef.current) {
-        setSuccess('Order dispatched successfully')
+        const dispatchedCount = dispatchRecords.length
+        if (skippedCount > 0) {
+          setSuccess(`${dispatchedCount} item${dispatchedCount !== 1 ? 's' : ''} dispatched (${skippedCount} already dispatched)`)
+        } else {
+          setSuccess('Order dispatched successfully')
+        }
       }
 
       // Re-fetch orders, order_items, and inventory_items to reflect backend changes
@@ -2517,6 +2625,10 @@ export default function OrdersPage() {
       console.error('Error in handleDispatchOrder:', err)
       if (mountedRef.current) {
         setError(err.message || 'Failed to dispatch order')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setDispatchingOrder(prev => ({ ...prev, [orderId]: false }))
       }
     }
   }
@@ -3019,7 +3131,18 @@ export default function OrdersPage() {
 
                 {/* Add Another Item Button */}
                 <button
-                  onClick={() => setNewOrderItems([...newOrderItems, { category_id: '', product_id: '', order_uom: 'CARTON', quantity: 1 }])}
+                  onClick={() => {
+                    const lastItem = newOrderItems[newOrderItems.length - 1];
+                    setNewOrderItems([
+                      ...newOrderItems,
+                      {
+                        category_id: lastItem ? lastItem.category_id : '',
+                        product_id: '',
+                        order_uom: 'CARTON',
+                        quantity: 1
+                      }
+                    ]);
+                  }}
                   className="w-full py-4 border-2 border-dashed border-gray-300 rounded-xl text-gray-500 font-medium hover:border-primary-500 hover:text-primary-600 hover:bg-primary-50/50 :bg-primary-900/20 transition-all flex items-center justify-center gap-2 group"
                 >
                   <div className="p-1.5 bg-gray-200 rounded-full group-hover:bg-primary-100 :bg-primary-800 transition-colors">
@@ -3360,8 +3483,9 @@ export default function OrdersPage() {
                                         setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
                                         setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
                                       }}
-                                      className="p-2 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg :bg-red-900/50 transition-colors"
-                                      title="Delete Order"
+                                      disabled={order.invoice_status === 'invoiced'}
+                                      className={`p-2 rounded-lg transition-colors ${order.invoice_status === 'invoiced' ? 'text-gray-400 bg-gray-100 cursor-not-allowed opacity-50' : 'text-red-600 bg-red-50 hover:bg-red-100'}`}
+                                      title={order.invoice_status === 'invoiced' ? 'Delete the invoice first before deleting this order' : 'Delete Order'}
                                     >
                                       <Trash2 size={16} />
                                     </button>
@@ -3416,9 +3540,11 @@ export default function OrdersPage() {
                                         {order.invoice_status === 'invoiced' && (order.payment_status === 'partial' || order.payment_status === 'paid') && order.dispatch_status !== 'dispatched' && (
                                           <button
                                             onClick={() => handleDispatchOrder(order.id)}
-                                            className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-medium"
+                                            disabled={dispatchingOrder[order.id]}
+                                            className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-medium disabled:opacity-50"
                                           >
-                                            <Truck size={14} /> Dispatch
+                                            {dispatchingOrder[order.id] ? <div className="w-3 h-3 border-2 border-purple-200 border-t-purple-600 rounded-full animate-spin" /> : <Truck size={14} />}
+                                            {dispatchingOrder[order.id] ? 'Dispatching...' : 'Dispatch'}
                                           </button>
                                         )}
 
@@ -3913,29 +4039,20 @@ export default function OrdersPage() {
 
                                               return (
                                                 <button
-                                                  className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors ${canDispatch
+                                                  className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors ${canDispatch && !dispatchingOrder[order.id]
                                                     ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-sm'
                                                     : 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
                                                     }`}
                                                   onClick={() => handleDispatchOrder(order.id)}
-                                                  disabled={!canDispatch}
+                                                  disabled={!canDispatch || dispatchingOrder[order.id]}
                                                   title={canDispatch ? 'Dispatch this order' : 'Invoice and Payment required to dispatch'}
                                                 >
-                                                  <Truck size={16} />
-                                                  Dispatch Order
+                                                  {dispatchingOrder[order.id] ? <Loader2 size={16} className="animate-spin" /> : <Truck size={16} />}
+                                                  {dispatchingOrder[order.id] ? 'Dispatching...' : 'Dispatch Order'}
                                                 </button>
                                               )
                                             })()}
 
-                                            {/* Reverse Dispatch */}
-                                            {canModifyOrders && order.dispatch_status === 'dispatched' && order.status !== 'cancelled' && (
-                                              <button
-                                                onClick={() => handleOpenReverseDispatchModal(order.id)}
-                                                className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
-                                              >
-                                                <RotateCcw size={16} /> Reverse Dispatch
-                                              </button>
-                                            )}
 
                                             {/* Cancel Action */}
                                             {canModifyOrders && order.status !== 'cancelled' && order.status !== 'completed' && order.dispatch_status === 'not_dispatched' && (
@@ -3957,10 +4074,12 @@ export default function OrdersPage() {
                                                   setShowDeleteOrderModal(prev => ({ ...prev, [order.id]: true }))
                                                   setDeleteOrderData(prev => ({ ...prev, [order.id]: { reason: '' } }))
                                                 }}
-                                                className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-red-600 text-white border border-red-600 rounded-lg hover:bg-red-700 shadow-sm transition-colors"
+                                                disabled={order.invoice_status === 'invoiced'}
+                                                className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg shadow-sm transition-colors ${order.invoice_status === 'invoiced' ? 'bg-gray-300 text-gray-500 border border-gray-300 cursor-not-allowed' : 'bg-red-600 text-white border border-red-600 hover:bg-red-700'}`}
+                                                title={order.invoice_status === 'invoiced' ? 'Delete the invoice first before deleting this order' : 'Delete Order'}
                                               >
                                                 <Trash2 size={16} />
-                                                Delete Order
+                                                {order.invoice_status === 'invoiced' ? 'Invoice Active' : 'Delete Order'}
                                               </button>
                                             )}
                                           </div>
@@ -4711,154 +4830,6 @@ export default function OrdersPage() {
                       </div>
                     )}
 
-                    {/* Reverse Dispatch Modal */}
-                    {showReverseDispatchModal[order.id] && (
-                      <div style={{
-                        position: 'fixed',
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        zIndex: 1000
-                      }}>
-                        <div className="bg-white p-6 rounded-lg max-w-[600px] w-[90%] maxHeight-[80vh] overflow-auto shadow-xl animate-in fade-in zoom-in-95 duration-200">
-                          <h2 className="text-xl font-bold mb-4 text-gray-900">Reverse Dispatch</h2>
-
-                          {dispatches[order.id] ? (
-                            dispatches[order.id].length > 0 ? (
-                              (() => {
-                                const nonReversedDispatches = dispatches[order.id].filter(d => !d.is_reversed)
-                                return nonReversedDispatches.length > 0 ? (
-                                  <div>
-                                    <h3 className="font-semibold text-gray-700 mb-3">Dispatch Records:</h3>
-                                    <div className="border rounded-lg overflow-hidden mb-5">
-                                      <table className="w-full text-sm text-left">
-                                        <thead className="bg-gray-50 text-gray-500">
-                                          <tr>
-                                            <th className="px-3 py-2">ID</th>
-                                            <th className="px-3 py-2">Product</th>
-                                            <th className="px-3 py-2">Qty</th>
-                                            <th className="px-3 py-2">Action</th>
-                                          </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-100">
-                                          {dispatches[order.id].map((dispatch) => (
-                                            !dispatch.is_reversed && (
-                                              <tr key={dispatch.id} className={reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'bg-blue-50' : ''}>
-                                                <td className="px-3 py-2 text-gray-600 font-mono text-xs">{dispatch.id.substring(0, 8)}...</td>
-                                                <td className="px-3 py-2 text-gray-900">{inventoryItemsMap[dispatch.inventory_item_id] || dispatch.inventory_item_id.substring(0, 8)}</td>
-                                                <td className="px-3 py-2 text-gray-900">{dispatch.quantity}</td>
-                                                <td className="px-3 py-2">
-                                                  <button
-                                                    className={`px-2 py-1 rounded text-xs font-medium border transition-colors ${reverseDispatchData[order.id]?.dispatchId === dispatch.id
-                                                      ? 'bg-blue-600 text-white border-blue-600'
-                                                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                                                      }`}
-                                                    onClick={() => {
-                                                      setReverseDispatchData(prev => ({
-                                                        ...prev,
-                                                        [order.id]: {
-                                                          dispatchId: dispatch.id,
-                                                          reason: prev[order.id]?.reason || ''
-                                                        }
-                                                      }))
-                                                    }}
-                                                  >
-                                                    {reverseDispatchData[order.id]?.dispatchId === dispatch.id ? 'Selected' : 'Select'}
-                                                  </button>
-                                                </td>
-                                              </tr>
-                                            )
-                                          ))}
-                                        </tbody>
-                                      </table>
-                                    </div>
-
-                                    {reverseDispatchData[order.id]?.dispatchId && (
-                                      <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
-                                        <div className="mb-3">
-                                          <label className="block text-sm font-medium text-gray-700 mb-1">Reason for Reversal *</label>
-                                          <textarea
-                                            value={reverseDispatchData[order.id]?.reason || ''}
-                                            onChange={(e) => {
-                                              setReverseDispatchData(prev => ({
-                                                ...prev,
-                                                [order.id]: {
-                                                  ...prev[order.id],
-                                                  reason: e.target.value
-                                                }
-                                              }))
-                                            }}
-                                            placeholder="Enter reason for reversing this dispatch"
-                                            required
-                                            rows={2}
-                                            className="w-full p-2 border border-gray-300 rounded-sm text-sm"
-                                          />
-                                        </div>
-                                        <div className="flex gap-2">
-                                          <button
-                                            className="flex-1 bg-primary-600 text-white py-2 rounded text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
-                                            onClick={() => handleReverseDispatch(
-                                              order.id,
-                                              reverseDispatchData[order.id].dispatchId,
-                                              reverseDispatchData[order.id].reason
-                                            )}
-                                            disabled={reverseDispatchLoading[order.id] || !reverseDispatchData[order.id]?.reason.trim()}
-                                          >
-                                            {reverseDispatchLoading[order.id] ? 'Reversing...' : 'Confirm Reversal'}
-                                          </button>
-                                        </div>
-                                      </div>
-                                    )}
-
-                                    {!reverseDispatchData[order.id]?.dispatchId && (
-                                      <p className="text-gray-500 text-sm italic">
-                                        Select a dispatch record above to reverse it.
-                                      </p>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="text-center py-4">
-                                    <p className="text-gray-500 italic mb-4">All dispatches for this order have already been reversed.</p>
-                                    <button
-                                      className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
-                                      onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
-                                    >
-                                      Close
-                                    </button>
-                                  </div>
-                                )
-                              })()
-                            ) : (
-                              <div className="text-center py-4">
-                                <p className="text-gray-500 italic mb-4">No dispatch records found for this order.</p>
-                                <button
-                                  className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium"
-                                  onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
-                                >
-                                  Close
-                                </button>
-                              </div>
-                            )
-                          ) : (
-                            <div className="p-4 flex justify-center">
-                              <div className="w-6 h-6 border-2 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
-                            </div>
-                          )}
-
-                          <button
-                            onClick={() => setShowReverseDispatchModal(prev => ({ ...prev, [order.id]: false }))}
-                            className="absolute top-4 right-4 text-gray-400 hover:text-gray-600"
-                          >
-                            <X size={20} />
-                          </button>
-                        </div>
-                      </div>
-                    )}
                   </React.Fragment>
                 ))}
               </>
@@ -4896,6 +4867,15 @@ export default function OrdersPage() {
                       <span className="text-sm font-semibold text-red-700">{filteredDeletedOrders.length}</span>
                       <span className="text-xs text-red-600">Deleted</span>
                     </div>
+                    {deletedOrders.length > 0 && (
+                      <button
+                        onClick={() => setShowDeleteAllModal(true)}
+                        className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-red-600 text-white rounded-xl hover:bg-red-700 shadow-sm hover:shadow-md transition-all"
+                      >
+                        <Trash2 size={16} />
+                        Delete All ({deletedOrders.length})
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -5185,7 +5165,66 @@ CREATE INDEX IF NOT EXISTS
             </div>
           )}
 
-        </main>
+
+          {/* ═══ Delete All Confirmation Modal ═══ */}
+          {showDeleteAllModal && (
+            <div className="fixed inset-0 bg-gray-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={() => !deleteAllLoading && setShowDeleteAllModal(false)}>
+              <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden animate-in slide-in-from-bottom-4 fade-in duration-300" onClick={e => e.stopPropagation()}>
+                <div className="px-6 py-5 border-b border-gray-100 bg-gradient-to-r from-red-50 to-orange-50">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-red-600 rounded-xl shadow-lg">
+                      <Trash2 className="text-white" size={20} />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-gray-900">Delete All Orders</h3>
+                      <p className="text-xs text-gray-500">Permanently remove all deleted orders</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-6 py-5">
+                  <div className="p-4 bg-red-50 border border-red-200 rounded-xl mb-4">
+                    <div className="flex items-start gap-3">
+                      <AlertTriangle className="text-red-500 mt-0.5 flex-shrink-0" size={20} />
+                      <div>
+                        <p className="text-sm font-semibold text-red-800 mb-1">This action cannot be undone!</p>
+                        <p className="text-xs text-red-600">
+                          You are about to permanently delete <strong>{deletedOrders.length} order{deletedOrders.length !== 1 ? 's' : ''}</strong> and all their related records (items, invoices, payments, dispatches) from the database.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-3">
+                  <button
+                    onClick={() => setShowDeleteAllModal(false)}
+                    disabled={deleteAllLoading}
+                    className="px-5 py-2.5 bg-white text-gray-700 border border-gray-200 rounded-xl text-sm font-medium hover:bg-gray-50 transition-colors disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleDeleteAllOrders}
+                    disabled={deleteAllLoading}
+                    className="px-5 py-2.5 bg-gradient-to-r from-red-600 to-red-700 text-white rounded-xl text-sm font-semibold hover:from-red-700 hover:to-red-800 shadow-sm transition-all disabled:opacity-70 flex items-center gap-2"
+                  >
+                    {deleteAllLoading ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" /> Deleting...
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 size={16} /> Delete All {deletedOrders.length} Orders
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+        </main >
       </div >
     </div >
   )

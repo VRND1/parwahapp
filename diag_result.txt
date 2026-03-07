@@ -1,0 +1,50 @@
+PCS UOM id: 63e625f8-3029-4181-b1db-7e2ba9e5cf8f
+
+Found 22 VINSA/BANAT products
+FIX: BANAT 515986 (SWEEPY JR) - price_uom CASE -> PCS
+FIX: BANAT 515986 (SWEEPY JR) - price_uom CASE -> PCS
+FIX: BANAT 512152 (BANAT RELAXION) - price_uom CASE -> PCS
+FIX: BANAT 512152 (BANAT RELAXION) - price_uom CASE -> PCS
+FIX: BANAT 516198 (BAMBOO SALT) - price_uom CASE -> PCS
+FIX: BANAT 516198 (BAMBOO SALT) - price_uom CASE -> PCS
+FIX: BANAT 514332 (CHARCOAL) - price_uom CASE -> PCS
+FIX: BANAT 514332 (CHARCOAL) - price_uom CASE -> PCS
+FIX: BANAT 515696 (MISWAK) - price_uom CASE -> PCS
+FIX: BANAT 515696 (MISWAK) - price_uom CASE -> PCS
+FIX: BANAT 516266 (SENSIPLUS PURE SOFT) - price_uom CASE -> PCS
+FIX: BANAT 516266 (SENSIPLUS PURE SOFT) - price_uom CASE -> PCS
+FIX: BANAT 513190 (UFO KIDS) - price_uom CASE -> PCS
+FIX: BANAT 513190 (UFO KIDS) - price_uom CASE -> PCS
+FIX: BANAT 511117 (DINO KIDS) - price_uom CASE -> PCS
+FIX: BANAT 511117 (DINO KIDS) - price_uom CASE -> PCS
+FIX: BANAT 511412 (TRIACTION TOOFRESH) - price_uom CASE -> PCS
+FIX: BANAT 511412 (TRIACTION TOOFRESH) - price_uom CASE -> PCS
+FIX: BANAT 511185 (TRIACTION TOOBRIGHT) - price_uom CASE -> PCS
+FIX: BANAT 511185 (TRIACTION TOOBRIGHT) - price_uom CASE -> PCS
+FIX: BANAT 522343 (TRIACTION WHITENESS) - price_uom CASE -> PCS
+FIX: BANAT 522343 (TRIACTION WHITENESS) - price_uom CASE -> PCS
+FIX: BANAT 525689 (JR. HOUR GLASS) - price_uom CASE -> PCS
+FIX: BANAT 525689 (JR. HOUR GLASS) - price_uom CASE -> PCS
+FIX: VINSA 401 (1+1) - Carton (48x12=576 sets) - price_uom CARTON -> PCS
+FIX: VINSA 401 (1+1) - Carton (48x12=576 sets) - price_uom CARTON -> PCS
+FIX: VINSA 104 (1+1) - Carton (48x12=576 sets) - price_uom CARTON -> PCS
+FIX: VINSA 104 (1+1) - Carton (48x12=576 sets) - price_uom CARTON -> PCS
+FIX: BANAT 516181 (PRO 12540 ULTRASOFT) - price_uom CASE -> PCS
+FIX: BANAT 516181 (PRO 12540 ULTRASOFT) - price_uom CASE -> PCS
+FIX: BANAT 515825 (ULTRA WHITE BOXED) - price_uom CASE -> PCS
+FIX: BANAT 515825 (ULTRA WHITE BOXED) - price_uom CASE -> PCS
+FIX: BANAT 515825 (ULTRA WHITE BOXED) - price_uom CASE -> PCS
+FIX: VINSA 105 (3+2) - Carton (24x12=288 sets) - price_uom CARTON -> PCS
+FIX: VINSA 105 (3+2) - Carton (24x12=288 sets) - price_uom CARTON -> PCS
+FIX: VINSA PAC01 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: VINSA PAC01 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: VINSA PAE01 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: VINSA PAE01 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: VINSA PAE04 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: VINSA PAE04 (25/-) - Carton (60 sheets x 12 packs) - price_uom CARTON -> PCS
+FIX: BANAT 515665 (PRO 6240 2 PACK) - price_uom CASE -> PCS
+FIX: BANAT 515665 (PRO 6240 2 PACK) - price_uom CASE -> PCS
+FIX: VINSA 808 (2+2) - Carton (24x12=288 sets) - price_uom CARTON -> PCS
+FIX: VINSA 808 (2+2) - Carton (24x12=288 sets) - price_uom CARTON -> PCS
+
+Done. Fixed 45 price list items.

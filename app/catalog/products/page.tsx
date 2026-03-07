@@ -90,6 +90,7 @@ export default function ManageProductsPage() {
     const [formMrp, setFormMrp] = useState('')
     const [formBasePrice, setFormBasePrice] = useState('')
     const [formBaseUomId, setFormBaseUomId] = useState('')
+    const [formPriceUomId, setFormPriceUomId] = useState('')  // Which UOM the prices are entered per
 
     // Level prices
     const [levelPrices, setLevelPrices] = useState<Record<string, string>>({
@@ -209,10 +210,14 @@ export default function ManageProductsPage() {
                 const basePrice = parseFloat(formBasePrice) || 0
 
                 if (basePrice > 0) {
+                    // Use the explicit Price UOM selected by the user.
+                    // Falls back to PCS UOM if not selected.
+                    const priceUomId = formPriceUomId || formBaseUomId;
+
                     const { data: pliData, error: pliError } = await supabase!.from('price_list_items').insert({
                         price_list_id: plId,
                         product_id: newProduct.id,
-                        price_uom_id: formBaseUomId,
+                        price_uom_id: priceUomId,
                         base_price: basePrice
                     }).select().single()
 
@@ -730,9 +735,31 @@ export default function ManageProductsPage() {
                                             </div>
                                         </div>
 
+                                        {/* Price Per UOM */}
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-1">
+                                                Price Per (UOM) <span className="text-red-500">*</span>
+                                            </label>
+                                            <select
+                                                value={formPriceUomId}
+                                                onChange={(e) => setFormPriceUomId(e.target.value)}
+                                                className="w-full px-4 py-2 bg-gray-50 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary-500 outline-none"
+                                            >
+                                                <option value="">-- Same as Base UOM --</option>
+                                                {uoms.map(u => (
+                                                    <option key={u.id} value={u.id}>{u.code} ({u.name})</option>
+                                                ))}
+                                            </select>
+                                            <p className="text-xs text-gray-500 mt-1">Which unit are the prices below entered per? (e.g. PCS, JAR, BOX)</p>
+                                        </div>
+
                                         {/* Level Prices */}
                                         <div>
-                                            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Customer Level Prices</h4>
+                                            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+                                                Customer Level Prices
+                                                {formPriceUomId && <span className="text-primary-600 ml-1">(per {uoms.find(u => u.id === formPriceUomId)?.code || 'unit'})</span>}
+                                                {!formPriceUomId && formBaseUomId && <span className="text-primary-600 ml-1">(per {uoms.find(u => u.id === formBaseUomId)?.code || 'unit'})</span>}
+                                            </h4>
                                             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                                                 {['CF', 'SS', 'DISTRIBUTOR', 'RETAILER'].map((label) => {
                                                     const key = label === 'DISTRIBUTOR' ? 'dbr' : label.toLowerCase()

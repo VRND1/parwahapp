@@ -23,6 +23,8 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
+export const dynamic = 'force-dynamic'
+
 export async function GET(request: Request) {
     try {
         const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -88,7 +90,7 @@ export async function GET(request: Request) {
             ] = await Promise.all([
                 supabase.from('inventory_items').select('id, product_id, quantity'),
                 supabase.from('products').select('id, category_id, base_uom_id'),
-                supabase.from('categories').select('id, name'),
+                supabase.from('product_categories').select('id, name'),
                 supabase.from('price_lists').select('id, name'),
                 supabase.from('uoms').select('id, code')
             ])
@@ -104,6 +106,9 @@ export async function GET(request: Request) {
 
             const productMap: Record<string, any> = {}
             products.forEach((p: any) => { productMap[p.id] = p })
+
+            const categoryMap: Record<string, string> = {}
+            categories.forEach((c: any) => { categoryMap[c.id] = c.name })
 
             let stockValue = 0
             const activeInventory = inventoryItems.filter((item: any) => item.quantity > 0 && item.product_id)
@@ -147,20 +152,37 @@ export async function GET(request: Request) {
                         const batch = pliIds.slice(i, i + batchSize)
                         const { data: batchLevels } = await supabase
                             .from('price_list_item_levels')
-                            .select('price_list_item_id, landed_price')
+                            .select('price_list_item_id, landed_price, customer_level')
                             .in('price_list_item_id', batch)
-                            .eq('customer_level', 'cf')
                         if (batchLevels) allLevelPrices = allLevelPrices.concat(batchLevels)
                     }
 
-                    const cfPriceMap: Record<string, number> = {}
+                    // Pick the best available price (CF > DBR > SS > Retailer)
+                    const rpcBestPriceMap: Record<string, number> = {}
+                    const rpcGroupedLevels: Record<string, any[]> = {}
                     allLevelPrices.forEach((lp: any) => {
-                        if (lp.landed_price) cfPriceMap[lp.price_list_item_id] = Number(lp.landed_price)
+                        const id = lp.price_list_item_id
+                        if (!rpcGroupedLevels[id]) rpcGroupedLevels[id] = []
+                        rpcGroupedLevels[id].push(lp)
+                    })
+
+                    Object.keys(rpcGroupedLevels).forEach(id => {
+                        const levels = rpcGroupedLevels[id]
+                        const cf = levels.find((l: any) => l.customer_level === 'cf')
+                        const dbr = levels.find((l: any) => l.customer_level === 'dbr')
+                        const ss = levels.find((l: any) => l.customer_level === 'ss')
+                        const retail = levels.find((l: any) => l.customer_level === 'retailer')
+
+                        if (cf && cf.landed_price) rpcBestPriceMap[id] = Number(cf.landed_price)
+                        else if (dbr && dbr.landed_price) rpcBestPriceMap[id] = Number(dbr.landed_price)
+                        else if (ss && ss.landed_price) rpcBestPriceMap[id] = Number(ss.landed_price)
+                        else if (retail && retail.landed_price) rpcBestPriceMap[id] = Number(retail.landed_price)
+                        else if (levels[0] && levels[0].landed_price) rpcBestPriceMap[id] = Number(levels[0].landed_price)
                     })
 
                     const { data: uomConversions } = await supabase
                         .from('product_uom_conversions')
-                        .select('product_id, from_uom_id, to_uom_id, multiplier')
+                        .select('product_id, from_uom_id, to_uom_id, multiplier, conversion_factor')
                         .in('product_id', productIds)
 
                     const conversions = uomConversions || []
@@ -176,53 +198,114 @@ export async function GET(request: Request) {
                         let bestPli: any = null
                         const productPlis = priceListItems.filter((pli: any) => pli.product_id === item.product_id)
 
+                        // Helper: check if a PLI has any usable price
+                        const getPliPrice = (pli: any): number => {
+                            const landed = rpcBestPriceMap[pli.id]
+                            return landed || Number(pli.base_price) || 0
+                        }
+
+                        // 1. Try category-specific price list first
                         if (targetPriceListId) {
-                            bestPli = productPlis.find((pli: any) =>
-                                pli.price_list_id === targetPriceListId &&
-                                uomMap[pli.price_uom_id] === baseUomCode
-                            )
+                            const catPli = productPlis.find((pli: any) => pli.price_list_id === targetPriceListId)
+                            if (catPli && getPliPrice(catPli) > 0) {
+                                bestPli = catPli
+                            }
                         }
+
+                        // 2. If category PLI had no price, try ANY PLI that has a real price
                         if (!bestPli) {
-                            bestPli = productPlis.find((pli: any) =>
-                                uomMap[pli.price_uom_id] === baseUomCode
-                            )
+                            bestPli = productPlis.find((pli: any) => getPliPrice(pli) > 0)
                         }
+
+                        // 3. Last resort: just pick the first PLI (will show ₹0)
                         if (!bestPli && productPlis.length > 0) {
-                            bestPli = productPlis.find((pli: any) =>
-                                pli.price_list_id === targetPriceListId
-                            ) || productPlis[0]
+                            bestPli = productPlis[0]
                         }
 
                         if (!bestPli) continue
 
-                        const cfLanded = cfPriceMap[bestPli.id]
-                        const unitPrice = cfLanded || Number(bestPli.base_price) || 0
-                        if (unitPrice <= 0) continue
+                        const unitPrice = getPliPrice(bestPli)
 
                         const priceUomCode = uomMap[bestPli.price_uom_id] || 'PCS'
-                        let qtyInPriceUom = item.quantity
 
-                        if (baseUomCode !== priceUomCode) {
-                            const conv1 = conversions.find((c: any) =>
-                                c.product_id === item.product_id &&
+                        // IMPORTANT: Inventory quantity is ALWAYS stored in PCS (smallest unit),
+                        // regardless of the product's base_uom_id setting.
+                        // We need to convert from PCS to the price UOM.
+                        //
+                        // Example: Fruit Lollipop
+                        //   inventory.quantity = 352,000 (in PCS)
+                        //   base_uom = JAR, price_uom = JAR
+                        //   1 JAR = 220 PCS
+                        //   qty_in_JAR = 352,000 / 220 = 1,600 JAR
+                        //   stock_value = 1,600 × ₹114.28 = ₹1,82,848
+
+                        let qtyInPriceUom = item.quantity // starts as PCS
+                        const productConversions = conversions.filter((c: any) => c.product_id === item.product_id)
+
+                        const isConfectionery = categoryMap[categoryId]?.toLowerCase().includes('confect')
+                        const getFactor = (c: any) => isConfectionery ? (c.conversion_factor || c.multiplier || 1) : (c.multiplier || c.conversion_factor || 1)
+
+                        if (priceUomCode === 'PCS') {
+                            // Price is per PCS, inventory is in PCS — no conversion needed
+                            qtyInPriceUom = item.quantity
+                        } else {
+                            // Price is per a larger UOM (JAR, CARTON, etc.)
+                            // Convert inventory PCS → price UOM
+
+                            // Look for: priceUom → PCS conversion (e.g. JAR → PCS = 220)
+                            const convToPcs = productConversions.find((c: any) =>
                                 uomMap[c.from_uom_id] === priceUomCode &&
-                                uomMap[c.to_uom_id] === baseUomCode
+                                uomMap[c.to_uom_id] === 'PCS'
                             )
-                            if (conv1 && conv1.multiplier > 0) {
-                                qtyInPriceUom = item.quantity / conv1.multiplier
+                            if (convToPcs) {
+                                const factor = getFactor(convToPcs)
+                                qtyInPriceUom = item.quantity / factor
                             } else {
-                                const conv2 = conversions.find((c: any) =>
-                                    c.product_id === item.product_id &&
-                                    uomMap[c.from_uom_id] === baseUomCode &&
+                                // Try: PCS → priceUom conversion
+                                const convFromPcs = productConversions.find((c: any) =>
+                                    uomMap[c.from_uom_id] === 'PCS' &&
                                     uomMap[c.to_uom_id] === priceUomCode
                                 )
-                                if (conv2 && conv2.multiplier > 0) {
-                                    qtyInPriceUom = item.quantity * conv2.multiplier
+                                if (convFromPcs) {
+                                    const factor = getFactor(convFromPcs)
+                                    qtyInPriceUom = item.quantity * factor
                                 } else {
-                                    continue
+                                    // Try chained: priceUom → intermediate → PCS
+                                    // e.g. CARTON → JAR = 16, JAR → PCS = 220
+                                    // CARTON → PCS = 16 × 220 = 3520
+                                    // So qtyInCartons = PCS / 3520
+                                    let totalFactorToPcs = 0
+
+                                    // BFS from priceUom to PCS
+                                    const visited = new Set<string>()
+                                    const queue = [{ uom: priceUomCode, factor: 1 }]
+                                    while (queue.length > 0) {
+                                        const cur = queue.shift()!
+                                        if (visited.has(cur.uom)) continue
+                                        visited.add(cur.uom)
+                                        if (cur.uom === 'PCS') {
+                                            totalFactorToPcs = cur.factor
+                                            break
+                                        }
+                                        for (const c of productConversions) {
+                                            const from = uomMap[c.from_uom_id]
+                                            const to = uomMap[c.to_uom_id]
+                                            const f = getFactor(c)
+                                            if (from === cur.uom && !visited.has(to)) {
+                                                queue.push({ uom: to, factor: cur.factor * f })
+                                            }
+                                        }
+                                    }
+
+                                    if (totalFactorToPcs > 0) {
+                                        qtyInPriceUom = item.quantity / totalFactorToPcs
+                                    } else {
+                                        continue // Can't convert, skip
+                                    }
                                 }
                             }
                         }
+
                         stockValue += qtyInPriceUom * unitPrice
                     }
                 }
@@ -460,104 +543,134 @@ export async function GET(request: Request) {
                     const batch = pliIds.slice(i, i + batchSize)
                     const { data: batchLevels } = await supabase
                         .from('price_list_item_levels')
-                        .select('price_list_item_id, landed_price')
+                        .select('price_list_item_id, landed_price, customer_level')
                         .in('price_list_item_id', batch)
-                        .eq('customer_level', 'cf')
                     if (batchLevels) allLevelPrices = allLevelPrices.concat(batchLevels)
                 }
 
-                // Build CF landed price map: pli_id → cf_landed_price
-                const cfPriceMap: Record<string, number> = {}
+                // Pick the best available price (CF > DBR > SS > Retailer)
+                const bestPriceMap: Record<string, number> = {}
+                const groupedLevels: Record<string, any[]> = {}
                 allLevelPrices.forEach((lp: any) => {
-                    if (lp.landed_price) cfPriceMap[lp.price_list_item_id] = Number(lp.landed_price)
+                    const id = lp.price_list_item_id
+                    if (!groupedLevels[id]) groupedLevels[id] = []
+                    groupedLevels[id].push(lp)
+                })
+
+                Object.keys(groupedLevels).forEach(id => {
+                    const levels = groupedLevels[id]
+                    const cf = levels.find(l => l.customer_level === 'cf')
+                    const dbr = levels.find(l => l.customer_level === 'dbr')
+                    const ss = levels.find(l => l.customer_level === 'ss')
+                    const retail = levels.find(l => l.customer_level === 'retailer')
+
+                    if (cf && cf.landed_price) bestPriceMap[id] = Number(cf.landed_price)
+                    else if (dbr && dbr.landed_price) bestPriceMap[id] = Number(dbr.landed_price)
+                    else if (ss && ss.landed_price) bestPriceMap[id] = Number(ss.landed_price)
+                    else if (retail && retail.landed_price) bestPriceMap[id] = Number(retail.landed_price)
+                    else if (levels[0] && levels[0].landed_price) bestPriceMap[id] = Number(levels[0].landed_price)
                 })
 
                 // Fetch UOM conversions for inventory products
                 const { data: uomConversions } = await supabase
                     .from('product_uom_conversions')
-                    .select('product_id, from_uom_id, to_uom_id, multiplier')
+                    .select('product_id, from_uom_id, to_uom_id, multiplier, conversion_factor')
                     .in('product_id', productIds)
 
                 const conversions = uomConversions || []
 
                 // Now compute stock value for each inventory item
+                // IMPORTANT: inventory.quantity is ALWAYS in PCS (smallest unit)
                 for (const item of activeInventory) {
                     const product = productMap[item.product_id]
                     if (!product) continue
 
-                    const baseUomCode = uomMap[product.base_uom_id] || 'PCS'
                     const categoryId = product.category_id
                     const targetPriceListId = categoryPriceListMap[categoryId]
-
-                    // Find the best price_list_item for this product:
-                    // Priority 1: From category's price list, where price_uom = base_uom
-                    // Priority 2: From Universal price list, where price_uom = base_uom
-                    // Priority 3: Any price list where price_uom = base_uom
 
                     let bestPli: any = null
                     const productPlis = priceListItems.filter((pli: any) => pli.product_id === item.product_id)
 
-                    // Try category-specific price list first (matching UOM)
+                    // Helper: check if a PLI has any usable price
+                    const getPliPrice = (pli: any): number => {
+                        const landed = bestPriceMap[pli.id]
+                        return landed || Number(pli.base_price) || 0
+                    }
+
+                    // 1. Try category-specific price list first
                     if (targetPriceListId) {
-                        bestPli = productPlis.find((pli: any) =>
-                            pli.price_list_id === targetPriceListId &&
-                            uomMap[pli.price_uom_id] === baseUomCode
-                        )
+                        const catPli = productPlis.find((pli: any) => pli.price_list_id === targetPriceListId)
+                        if (catPli && getPliPrice(catPli) > 0) {
+                            bestPli = catPli
+                        }
                     }
 
-                    // Fallback: any price list where UOM matches base UOM
+                    // 2. If category PLI had no price, try ANY PLI that has a real price
                     if (!bestPli) {
-                        bestPli = productPlis.find((pli: any) =>
-                            uomMap[pli.price_uom_id] === baseUomCode
-                        )
+                        bestPli = productPlis.find((pli: any) => getPliPrice(pli) > 0)
                     }
 
-                    // Fallback: any price list where UOM differs, but we have a conversion
+                    // 3. Last resort: just pick the first PLI (will show ₹0)
                     if (!bestPli && productPlis.length > 0) {
-                        // Pick the category-specific one first, then any
-                        bestPli = productPlis.find((pli: any) =>
-                            pli.price_list_id === targetPriceListId
-                        ) || productPlis[0]
+                        bestPli = productPlis[0]
                     }
 
                     if (!bestPli) continue
 
-                    // Get the price: prefer CF landed_price, fallback to base_price
-                    const cfLanded = cfPriceMap[bestPli.id]
-                    const unitPrice = cfLanded || Number(bestPli.base_price) || 0
-                    if (unitPrice <= 0) continue
+                    const unitPrice = getPliPrice(bestPli)
 
                     const priceUomCode = uomMap[bestPli.price_uom_id] || 'PCS'
+                    let qtyInPriceUom = item.quantity // starts as PCS
+                    const productConversions = conversions.filter((c: any) => c.product_id === item.product_id)
 
-                    // Convert inventory qty (in base_uom) to priceUom if needed
-                    let qtyInPriceUom = item.quantity
+                    const isConfectionery = categoryMap[categoryId]?.toLowerCase().includes('confect')
+                    const getFactor = (c: any) => isConfectionery ? (c.conversion_factor || c.multiplier || 1) : (c.multiplier || c.conversion_factor || 1)
 
-                    if (baseUomCode !== priceUomCode) {
-                        // Find conversion: base_uom → price_uom
-                        // Conversions are stored as: from_uom -> to_uom = multiplier
-                        // e.g. CARTON -> PCS = 480 means 1 CARTON = 480 PCS
-
-                        // Case 1: from=priceUom, to=baseUom (e.g. CARTON->PCS=480)
-                        // Then: qty_in_priceUom = qty_in_baseUom / multiplier
-                        const conv1 = conversions.find((c: any) =>
-                            c.product_id === item.product_id &&
+                    if (priceUomCode === 'PCS') {
+                        // Price is per PCS, inventory is in PCS — no conversion needed
+                        qtyInPriceUom = item.quantity
+                    } else {
+                        // Price is per a larger UOM (JAR, CARTON, etc.)
+                        // Convert inventory PCS → price UOM
+                        const convToPcs = productConversions.find((c: any) =>
                             uomMap[c.from_uom_id] === priceUomCode &&
-                            uomMap[c.to_uom_id] === baseUomCode
+                            uomMap[c.to_uom_id] === 'PCS'
                         )
-                        if (conv1 && conv1.multiplier > 0) {
-                            qtyInPriceUom = item.quantity / conv1.multiplier
+                        if (convToPcs) {
+                            const factor = getFactor(convToPcs)
+                            qtyInPriceUom = item.quantity / factor
                         } else {
-                            // Case 2: from=baseUom, to=priceUom (e.g. PCS->CARTON=0.00208)
-                            const conv2 = conversions.find((c: any) =>
-                                c.product_id === item.product_id &&
-                                uomMap[c.from_uom_id] === baseUomCode &&
+                            const convFromPcs = productConversions.find((c: any) =>
+                                uomMap[c.from_uom_id] === 'PCS' &&
                                 uomMap[c.to_uom_id] === priceUomCode
                             )
-                            if (conv2 && conv2.multiplier > 0) {
-                                qtyInPriceUom = item.quantity * conv2.multiplier
+                            if (convFromPcs) {
+                                const factor = getFactor(convFromPcs)
+                                qtyInPriceUom = item.quantity * factor
                             } else {
-                                // No conversion found — skip this item to avoid wrong values
-                                continue
+                                // BFS from priceUom to PCS
+                                let totalFactorToPcs = 0
+                                const visited = new Set<string>()
+                                const queue = [{ uom: priceUomCode, factor: 1 }]
+                                while (queue.length > 0) {
+                                    const cur = queue.shift()!
+                                    if (visited.has(cur.uom)) continue
+                                    visited.add(cur.uom)
+                                    if (cur.uom === 'PCS') { totalFactorToPcs = cur.factor; break }
+                                    for (const c of productConversions) {
+                                        const from = uomMap[c.from_uom_id]
+                                        const to = uomMap[c.to_uom_id]
+                                        const f = getFactor(c)
+                                        if (from === cur.uom && !visited.has(to)) {
+                                            queue.push({ uom: to, factor: cur.factor * f })
+                                        }
+                                    }
+                                }
+                                if (totalFactorToPcs > 0) {
+                                    qtyInPriceUom = item.quantity / totalFactorToPcs
+                                } else {
+                                    qtyInPriceUom = item.quantity
+                                }
                             }
                         }
                     }

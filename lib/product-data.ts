@@ -696,3 +696,135 @@ function getDefaultConversion(uomCode: string): number {
       return 1
   }
 }
+
+/**
+ * Get the chained conversion factor between ANY two UOMs for a product.
+ * Uses BFS graph traversal to find the path and compute the cumulative factor.
+ * 
+ * This is the KEY function for pricing: it converts from the order UOM 
+ * (e.g. CARTON) to the price UOM (e.g. JAR), NOT always to PCS.
+ * 
+ * Example for Confectionery (Fruit Lollipop):
+ *   Conversions: 1 CARTON = 16 JAR, 1 JAR = 220 PCS
+ *   Price stored per: JAR (₹278.24 for C&F)
+ *   
+ *   getChainedConversion(productId, 'CARTON', 'JAR') → 16
+ *   So 1 CARTON = 16 × ₹278.24 = ₹4,451.84 ✅
+ *   
+ *   Previously the system used getChainedConversionToPcs which gave:
+ *   CARTON → PCS = 3520, then 3520 × ₹278.24 = ₹979,404.80 ❌
+ * 
+ * @param productId - The product ID
+ * @param fromUomCode - Source UOM code (e.g. 'CARTON')
+ * @param toUomCode - Target UOM code (e.g. 'JAR')
+ * @returns The conversion factor, or 1 if no path found
+ */
+export async function getChainedConversion(
+  productId: string,
+  fromUomCode: string,
+  toUomCode: string
+): Promise<number> {
+  if (!supabase || !productId) return 1
+
+  const from = fromUomCode.toUpperCase()
+  const to = toUomCode.toUpperCase()
+
+  // Same UOM, no conversion needed
+  if (from === to) return 1
+
+  try {
+    const tableAccessible = await checkUomConversionsTableAccessible()
+    if (!tableAccessible) {
+      // Fallback: compute from defaults
+      // e.g. CARTON→JAR = defaultConversion(CARTON) / defaultConversion(JAR) = 3520/220 = 16
+      const fromToPcs = getDefaultConversion(from)
+      const toToPcs = getDefaultConversion(to)
+      return toToPcs > 0 ? fromToPcs / toToPcs : 1
+    }
+
+    // Fetch all UOMs
+    const { data: allUoms, error: uomError } = await supabase
+      .from('uoms')
+      .select('id, code')
+
+    if (uomError || !allUoms) {
+      const fromToPcs = getDefaultConversion(from)
+      const toToPcs = getDefaultConversion(to)
+      return toToPcs > 0 ? fromToPcs / toToPcs : 1
+    }
+
+    const uomMap = new Map(allUoms.map(u => [u.id, u.code.toUpperCase()]))
+
+    // Fetch all conversions for this product
+    const { data: conversions, error: convError } = await supabase
+      .from('product_uom_conversions')
+      .select('from_uom_id, to_uom_id, conversion_factor, multiplier')
+      .eq('product_id', productId)
+
+    if (convError || !conversions || conversions.length === 0) {
+      const fromToPcs = getDefaultConversion(from)
+      const toToPcs = getDefaultConversion(to)
+      return toToPcs > 0 ? fromToPcs / toToPcs : 1
+    }
+
+    // Build a bidirectional conversion graph
+    const conversionGraph = new Map<string, Map<string, number>>()
+    conversions.forEach((conv: any) => {
+      const fromCode = uomMap.get(conv.from_uom_id)
+      const toCode = uomMap.get(conv.to_uom_id)
+      const factor = conv.conversion_factor || conv.multiplier || 1
+
+      if (fromCode && toCode) {
+        // Forward: 1 fromCode = factor toCode
+        if (!conversionGraph.has(fromCode)) {
+          conversionGraph.set(fromCode, new Map())
+        }
+        conversionGraph.get(fromCode)!.set(toCode, factor)
+
+        // Reverse: 1 toCode = 1/factor fromCode
+        if (!conversionGraph.has(toCode)) {
+          conversionGraph.set(toCode, new Map())
+        }
+        conversionGraph.get(toCode)!.set(fromCode, 1 / factor)
+      }
+    })
+
+    // BFS to find path from `from` to `to`
+    const visited = new Set<string>()
+    const queue: Array<{ uom: string, factor: number }> = [{ uom: from, factor: 1 }]
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+
+      if (visited.has(current.uom)) continue
+      visited.add(current.uom)
+
+      // Found target
+      if (current.uom === to) {
+        return current.factor
+      }
+
+      // Explore neighbors
+      const neighbors = conversionGraph.get(current.uom)
+      if (neighbors) {
+        neighbors.forEach((factor, nextUom) => {
+          if (!visited.has(nextUom)) {
+            queue.push({
+              uom: nextUom,
+              factor: current.factor * factor
+            })
+          }
+        })
+      }
+    }
+
+    // No path found — fallback using defaults
+    const fromToPcs = getDefaultConversion(from)
+    const toToPcs = getDefaultConversion(to)
+    return toToPcs > 0 ? fromToPcs / toToPcs : 1
+
+  } catch (err) {
+    console.error('Error in getChainedConversion:', err)
+    return 1
+  }
+}

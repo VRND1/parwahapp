@@ -278,16 +278,42 @@ export default function InventoryPage() {
           }
         })
 
-      const inventoryWithProducts: InventoryWithProduct[] = Array.from(aggregatedItems.values()).map((item: any) => {
-        const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
-        const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
+      const inventoryWithProducts: InventoryWithProduct[] = []
+      const matchedKeys = new Set<string>()
 
-        return {
-          ...item,
+      // 1. Add all active products (with or without existing inventory)
+      currentProducts.forEach(product => {
+        if (!product.is_active) return
+
+        const key = product.sku || product.product_name
+        const invItem = aggregatedItems.get(key)
+        const category = product.category_id ? currentCategories.find(c => c.id === product.category_id) : undefined
+
+        inventoryWithProducts.push({
+          id: invItem?.id || `new-${product.id}`,
+          product_id: product.id,
+          sku: product.sku,
+          product_name: product.product_name,
+          quantity: invItem?.quantity || 0,
           product,
           category
-        }
+        })
+
+        matchedKeys.add(key)
       })
+
+      // 2. Add any remaining inventory items (legacy/unmapped)
+      for (const [key, item] of Array.from(aggregatedItems.entries())) {
+        if (!matchedKeys.has(key)) {
+          const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : undefined
+          const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : undefined
+          inventoryWithProducts.push({
+            ...item,
+            product,
+            category
+          })
+        }
+      }
 
       if (mountedRef.current) {
         setInventory(inventoryWithProducts)
@@ -756,11 +782,38 @@ export default function InventoryPage() {
             }
           })
 
-          const inventoryWithProducts: InventoryWithProduct[] = Array.from(aggregatedItems.values()).map((item: any) => {
-            const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : null
-            const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : null
-            return { ...item, product, category }
+          const inventoryWithProducts: InventoryWithProduct[] = []
+          const matchedKeys = new Set<string>()
+
+          currentProducts.forEach(product => {
+            if (!product.is_active) return
+            const key = product.sku || product.product_name
+            const invItem = aggregatedItems.get(key)
+            const category = product.category_id ? currentCategories.find(c => c.id === product.category_id) : undefined
+
+            inventoryWithProducts.push({
+              id: invItem?.id || `new-${product.id}`,
+              product_id: product.id,
+              sku: product.sku,
+              product_name: product.product_name,
+              quantity: invItem?.quantity || 0,
+              product,
+              category
+            })
+            matchedKeys.add(key)
           })
+
+          for (const [key, item] of Array.from(aggregatedItems.entries())) {
+            if (!matchedKeys.has(key)) {
+              const product = item.sku ? currentProducts.find(p => p.sku === item.sku) : undefined
+              const category = product?.category_id ? currentCategories.find(c => c.id === product.category_id) : undefined
+              inventoryWithProducts.push({
+                ...item,
+                product,
+                category
+              })
+            }
+          }
 
           // Update all states at once (React batches these automatically in v18+)
           setInventoryBySku(newInventoryBySku)

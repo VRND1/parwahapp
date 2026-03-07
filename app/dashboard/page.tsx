@@ -8,6 +8,7 @@ import { ModernLoader } from '../components/ModernLoader'
 import { supabase } from '@/lib/supabase'
 import { Sidebar } from '../components/dashboard/Sidebar'
 import { Header } from '../components/dashboard/Header'
+import { StockBreakdownModal } from '../components/dashboard/StockBreakdownModal'
 import {
   ResponsiveContainer,
   AreaChart,
@@ -300,6 +301,34 @@ export default function DashboardPage() {
   const [refreshing, setRefreshing] = useState(false)
   const lastFetchRange = useRef<string | null>(null)
 
+  // Stock Modal State
+  const [isStockModalOpen, setIsStockModalOpen] = useState(false)
+  const [stockBreakdownData, setStockBreakdownData] = useState<any[]>([])
+  const [stockBreakdownLoading, setStockBreakdownLoading] = useState(false)
+  const [stockBreakdownError, setStockBreakdownError] = useState<string | null>(null)
+
+  const fetchStockBreakdown = useCallback(async (forceRefresh = false) => {
+    setIsStockModalOpen(true)
+    if (!forceRefresh && stockBreakdownData.length > 0) return // Return cached data
+    if (!forceRefresh) setStockBreakdownLoading(true)
+    setStockBreakdownError(null)
+    try {
+      const session = supabase ? await supabase.auth.getSession() : null
+      const accessToken = session?.data?.session?.access_token
+      const res = await fetch(`/api/admin/dashboard/stock-breakdown?_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
+      })
+      if (!res.ok) throw new Error('Failed to load stock breakdown')
+      const json = await res.json()
+      setStockBreakdownData(json.breakdown || [])
+    } catch (err: any) {
+      setStockBreakdownError(err.message || 'Failed to load stock breakdown')
+    } finally {
+      if (!forceRefresh) setStockBreakdownLoading(false)
+    }
+  }, [stockBreakdownData.length])
+
   // ─── Fetch Dashboard Data ────────────────────────────────────────────
   const fetchDashboardData = useCallback(async (range: RangeType, isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
@@ -310,8 +339,9 @@ export default function DashboardPage() {
       const session = supabase ? await supabase.auth.getSession() : null
       const accessToken = session?.data?.session?.access_token
 
-      const res = await fetch(`/api/admin/dashboard/summary?range=${range}`, {
-        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+      const res = await fetch(`/api/admin/dashboard/summary?range=${range}&_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
       })
 
       if (!res.ok) {
@@ -360,10 +390,47 @@ export default function DashboardPage() {
     router.push('/login')
   }
 
-  const handleRefresh = () => {
+  const handleRefresh = useCallback(() => {
     lastFetchRange.current = null
     fetchDashboardData(selectedRange, true)
-  }
+
+    // Also silently refresh the stock modal if it's currently open
+    // We check state within the effect below using refs or we just re-fetch unconditionally 
+    // but the `forceRefresh` flag prevents blocking the UI with loaders
+    if (isStockModalOpen) {
+      fetchStockBreakdown(true)
+    }
+  }, [selectedRange, fetchDashboardData, isStockModalOpen, fetchStockBreakdown])
+
+  // Use a ref to store the latest handleRefresh to avoid re-subscribing 
+  // to Supabase channels on every render/state change.
+  const handleRefreshRef = useRef(handleRefresh)
+  useEffect(() => {
+    handleRefreshRef.current = handleRefresh
+  }, [handleRefresh])
+
+  // Real-time Database Subscription for Live Updates
+  useEffect(() => {
+    if (!user || !supabase) return
+
+    const triggerUpdate = () => {
+      if (process.env.NODE_ENV !== 'production') console.log('[Dashboard] Real-time event received, refreshing data')
+      handleRefreshRef.current()
+    }
+
+    const channel = supabase.channel('dashboard-realtime-updates')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, triggerUpdate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, triggerUpdate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, triggerUpdate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_transactions' }, triggerUpdate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_dispatches' }, triggerUpdate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, triggerUpdate)
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [user]) // Empty dependency array or just 'user' to run once per user session
 
   const handleRangeChange = (range: RangeType) => {
     setSelectedRange(range)
@@ -411,12 +478,15 @@ export default function DashboardPage() {
 
   // ─── KPI Card Sub-Component ──────────────────────────────────────────
   const KPICard = ({
-    title, value, change, icon: Icon, iconBg, iconColor, loading: isLoading
+    title, value, change, icon: Icon, iconBg, iconColor, loading: isLoading, onClick, clickable
   }: {
     title: string; value: string; change?: number; icon: any;
-    iconBg: string; iconColor: string; loading?: boolean
+    iconBg: string; iconColor: string; loading?: boolean; onClick?: () => void; clickable?: boolean;
   }) => (
-    <div className="group relative bg-white rounded-2xl border border-gray-100 p-5 shadow-sm hover:shadow-lg transition-all duration-300 hover:-translate-y-0.5 overflow-hidden">
+    <div
+      onClick={onClick}
+      className={`group relative bg-white rounded-2xl border border-gray-100 p-5 shadow-sm hover:shadow-lg transition-all duration-300 hover:-translate-y-0.5 overflow-hidden ${clickable ? 'cursor-pointer hover:border-primary-300 ring-primary-500/20 hover:ring-2' : ''}`}
+    >
       {/* Decorative gradient accent */}
       <div className={`absolute top-0 left-0 right-0 h-1 ${iconBg} opacity-60 rounded-t-2xl`}></div>
 
@@ -440,7 +510,7 @@ export default function DashboardPage() {
             </div>
           )}
         </div>
-        <div className={`w-12 h-12 rounded-xl ${iconBg} flex items-center justify-center shrink-0 shadow-sm`}>
+        <div className={`w-12 h-12 rounded-xl ${iconBg} flex items-center justify-center shrink-0 shadow-sm transition-transform ${clickable ? 'group-hover:scale-110' : ''}`}>
           <Icon size={22} className={iconColor} />
         </div>
       </div>
@@ -449,6 +519,15 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 transition-colors duration-200">
+      <StockBreakdownModal
+        isOpen={isStockModalOpen}
+        onClose={() => setIsStockModalOpen(false)}
+        data={stockBreakdownData}
+        loading={stockBreakdownLoading}
+        error={stockBreakdownError}
+        totalStockValue={kpis ? formatINRFull(kpis.stockValue) : '—'}
+      />
+
       <Sidebar userRole={profile?.role} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
       <div className="sidebar-offset transition-all duration-300">
@@ -542,6 +621,8 @@ export default function DashboardPage() {
               iconBg="bg-gradient-to-br from-violet-500 to-purple-600"
               iconColor="text-white"
               loading={dataLoading}
+              onClick={fetchStockBreakdown}
+              clickable={true}
             />
           </div>
 

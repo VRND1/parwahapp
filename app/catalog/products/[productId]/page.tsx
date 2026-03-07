@@ -15,10 +15,14 @@ import {
     CheckCircle,
     DollarSign,
     Box,
-    Layers
+    Layers,
+    Plus,
+    Trash2,
+    X,
+    RefreshCw
 } from 'lucide-react'
 
-// Types
+// ─── Types ─────────────────────────────────────────────────────────────
 interface Product {
     id: string
     sku: string
@@ -48,22 +52,18 @@ interface Conversion {
     id: string
     from_uom_id: string
     to_uom_id: string
-    multiplier: number // This is often stored as conversion_factor in new schema
+    multiplier: number
     conversion_factor: number
-}
-
-interface PriceListItem {
-    id: string
-    base_price: number
-    price_uom_id: string
+    isNew?: boolean   // flag for newly added rows
 }
 
 interface PriceLevel {
     id?: string
-    customer_level: string // 'cf', 'ss', 'dbr', 'retailer'
+    customer_level: string
     landed_price: number
 }
 
+// ─── Component ─────────────────────────────────────────────────────────
 export default function EditProductPage() {
     const { user, profile } = useAuth()
     const router = useRouter()
@@ -80,11 +80,14 @@ export default function EditProductPage() {
     const [categories, setCategories] = useState<Category[]>([])
     const [uoms, setUoms] = useState<UOM[]>([])
 
-    // Editable State
+    // Editable Product Fields
+    const [productName, setProductName] = useState('')
+    const [sku, setSku] = useState('')
     const [mrp, setMrp] = useState<string>('')
-    const [basePrice, setBasePrice] = useState<string>('')
+    const [isActive, setIsActive] = useState(true)
 
-    // Level prices
+    // Pricing State
+    const [basePrice, setBasePrice] = useState<string>('')
     const [levelPrices, setLevelPrices] = useState<Record<string, string>>({
         cf: '',
         ss: '',
@@ -92,16 +95,20 @@ export default function EditProductPage() {
         retailer: ''
     })
 
-    // UOM Conversions (e.g. 1 Carton = X Boxes)
-    // We'll focus on the primary ones: Carton -> Box, Carton -> PCS, Box -> PCS
-    // The exact structure depends on what is already created. 
-    // For simplicity, we'll fetch all conversions where product_id = this product
+    // UOM Conversions
     const [conversions, setConversions] = useState<Conversion[]>([])
+    const [deletedConversionIds, setDeletedConversionIds] = useState<string[]>([])
 
     // References
     const [priceListId, setPriceListId] = useState<string | null>(null)
     const [priceListItemId, setPriceListItemId] = useState<string | null>(null)
+    const [baseUomId, setBaseUomId] = useState<string>('')
+    const [priceUomId, setPriceUomId] = useState<string>('')  // Which UOM the prices are entered per
 
+    // Track if form data differs from saved data
+    const [hasChanges, setHasChanges] = useState(false)
+
+    // ── Fetch Product & Related Data ───────────────────────────────────
     useEffect(() => {
         if (user && productId) {
             fetchProductData()
@@ -110,8 +117,9 @@ export default function EditProductPage() {
 
     const fetchProductData = async () => {
         setLoading(true)
+        setMessage(null)
         try {
-            // 1. Fetch Product
+            // 1. Fetch Product with category join
             const { data: prodData, error: prodError } = await supabase!
                 .from('products')
                 .select(`
@@ -123,12 +131,16 @@ export default function EditProductPage() {
 
             if (prodError) throw prodError
             setProduct(prodData)
+            setProductName(prodData.product_name || '')
+            setSku(prodData.sku || '')
             setMrp(prodData.mrp?.toString() || '')
+            setIsActive(prodData.is_active ?? true)
+            setBaseUomId(prodData.base_uom_id || '')
 
             // 2. Fetch Categories & UOMs
-            const { data: catData } = await supabase!.from('product_categories').select('*')
+            const { data: catData } = await supabase!.from('product_categories').select('id, name, gst_percent').order('name')
             setCategories(catData || [])
-            const { data: uomData } = await supabase!.from('uoms').select('*')
+            const { data: uomData } = await supabase!.from('uoms').select('id, code, name').order('code')
             setUoms(uomData || [])
 
             // 3. Fetch Conversions
@@ -136,12 +148,14 @@ export default function EditProductPage() {
                 .from('product_uom_conversions')
                 .select('*')
                 .eq('product_id', productId)
-            setConversions(convData || [])
+            setConversions((convData || []).map((c: any) => ({
+                ...c,
+                conversion_factor: c.conversion_factor ?? c.multiplier ?? 0,
+                isNew: false
+            })))
+            setDeletedConversionIds([])
 
-            // 4. Fetch Pricing
-            // First get the Universal Price List (usually active one or with 'Universal' in name)
-            // Or use the one linked to orders by default.
-            // Let's search for "Universal Price List - 8%" as a default or just any active list.
+            // 4. Fetch Pricing (Universal price list)
             const { data: plData } = await supabase!
                 .from('price_lists')
                 .select('id')
@@ -153,7 +167,6 @@ export default function EditProductPage() {
                 const plId = plData[0].id
                 setPriceListId(plId)
 
-                // Get Item Pricing
                 const { data: pliData } = await supabase!
                     .from('price_list_items')
                     .select('*')
@@ -164,15 +177,15 @@ export default function EditProductPage() {
                 if (pliData) {
                     setPriceListItemId(pliData.id)
                     setBasePrice(pliData.base_price?.toString() || '')
+                    setPriceUomId(pliData.price_uom_id || '')
 
-                    // Get Levels
                     const { data: levelsData } = await supabase!
                         .from('price_list_item_levels')
                         .select('*')
                         .eq('price_list_item_id', pliData.id)
 
                     if (levelsData) {
-                        const newLevels = { ...levelPrices }
+                        const newLevels: Record<string, string> = { cf: '', ss: '', dbr: '', retailer: '' }
                         levelsData.forEach((l: PriceLevel) => {
                             if (l.customer_level) {
                                 newLevels[l.customer_level.toLowerCase()] = l.landed_price?.toString() || ''
@@ -180,9 +193,19 @@ export default function EditProductPage() {
                         })
                         setLevelPrices(newLevels)
                     }
+                } else {
+                    setPriceListItemId(null)
+                    setBasePrice('')
+                    setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
                 }
+            } else {
+                setPriceListId(null)
+                setPriceListItemId(null)
+                setBasePrice('')
+                setLevelPrices({ cf: '', ss: '', dbr: '', retailer: '' })
             }
 
+            setHasChanges(false)
         } catch (error: any) {
             console.error('Error fetching data:', error)
             setMessage({ type: 'error', text: error.message })
@@ -191,56 +214,125 @@ export default function EditProductPage() {
         }
     }
 
+    // ── UOM Conversion Helpers ─────────────────────────────────────────
+    const getUomCode = (id: string) => uoms.find(u => u.id === id)?.code || id
+
+    const addConversionRow = () => {
+        setConversions(prev => [
+            ...prev,
+            {
+                id: `new_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                from_uom_id: '',
+                to_uom_id: baseUomId || '',
+                multiplier: 0,
+                conversion_factor: 0,
+                isNew: true
+            }
+        ])
+        setHasChanges(true)
+    }
+
+    const removeConversion = (conv: Conversion) => {
+        if (!conv.isNew) {
+            setDeletedConversionIds(prev => [...prev, conv.id])
+        }
+        setConversions(prev => prev.filter(c => c.id !== conv.id))
+        setHasChanges(true)
+    }
+
+    const updateConversion = (id: string, field: string, value: any) => {
+        setConversions(prev => prev.map(c =>
+            c.id === id ? { ...c, [field]: value } : c
+        ))
+        setHasChanges(true)
+    }
+
+    // ── Save Handler ───────────────────────────────────────────────────
     const handleSave = async () => {
         if (!product) return
         setSaving(true)
         setMessage(null)
 
+        // Validation
+        if (!productName.trim()) {
+            setMessage({ type: 'error', text: 'Product name is required' })
+            setSaving(false)
+            return
+        }
+        if (!sku.trim()) {
+            setMessage({ type: 'error', text: 'SKU is required' })
+            setSaving(false)
+            return
+        }
+
+        // Validate conversions
+        for (const conv of conversions) {
+            if (!conv.from_uom_id || !conv.to_uom_id) {
+                setMessage({ type: 'error', text: 'Please select both From and To UOM for all conversion rows, or remove empty rows.' })
+                setSaving(false)
+                return
+            }
+            if (conv.from_uom_id === conv.to_uom_id) {
+                setMessage({ type: 'error', text: `Conversion row cannot have the same From and To UOM (${getUomCode(conv.from_uom_id)}).` })
+                setSaving(false)
+                return
+            }
+            if (!conv.conversion_factor || conv.conversion_factor <= 0) {
+                setMessage({ type: 'error', text: 'Conversion multiplier must be greater than 0.' })
+                setSaving(false)
+                return
+            }
+        }
+
         try {
-            // 1. Update Product Basic Info (MRP, Name, etc.)
-            // We only expose MRP here for simplicity, but could add others.
+            // ── 1. Update Product Basic Info ──
             const { error: prodUpdateError } = await supabase!
                 .from('products')
                 .update({
+                    product_name: productName.trim(),
+                    sku: sku.toUpperCase().trim(),
                     mrp: parseFloat(mrp) || 0,
-                    // Add other fields if editable
+                    is_active: isActive,
                 })
                 .eq('id', product.id)
 
             if (prodUpdateError) throw prodUpdateError
 
-            // 2. Update Pricing
+            // ── 2. Update/Create Pricing ──
+            const basePriceNum = parseFloat(basePrice) || 0
+
             if (priceListItemId) {
-                // Update Base Price
-                await supabase!
+                // Update existing price list item
+                const { error: pliUpdateErr } = await supabase!
                     .from('price_list_items')
-                    .update({ base_price: parseFloat(basePrice) || 0 })
+                    .update({
+                        base_price: basePriceNum,
+                        price_uom_id: priceUomId || baseUomId
+                    })
                     .eq('id', priceListItemId)
 
-                // Update Levels
-                // We upsert levels based on price_list_item_id + customer_level
-                // But there is no unique constraint on (item_id, level) in schema explicit check?
-                // Actually usually there is. Let's try to upsert by finding ID first or assume logic.
-                // Since we fetched them, we know if they exist.
+                if (pliUpdateErr) {
+                    console.error('Error updating price list item:', pliUpdateErr)
+                }
 
+                // Update/Insert level prices
                 const levelsToUpdate = ['cf', 'ss', 'dbr', 'retailer']
                 for (const level of levelsToUpdate) {
                     const price = parseFloat(levelPrices[level]) || 0
 
-                    // Check if exists
                     const { data: existing } = await supabase!
                         .from('price_list_item_levels')
                         .select('id')
                         .eq('price_list_item_id', priceListItemId)
-                        .eq('customer_level', level) // This might need casing check, usually lowercase in DB
-                        .single()
+                        .eq('customer_level', level)
+                        .maybeSingle()
 
                     if (existing) {
                         await supabase!
                             .from('price_list_item_levels')
                             .update({ landed_price: price })
                             .eq('id', existing.id)
-                    } else {
+                    } else if (price > 0) {
                         await supabase!
                             .from('price_list_item_levels')
                             .insert({
@@ -250,23 +342,95 @@ export default function EditProductPage() {
                             })
                     }
                 }
-            }
+            } else if (priceListId && basePriceNum > 0) {
+                // Create new price list item — use the explicit Price UOM selected by user
+                const priceUomForInsert = priceUomId || baseUomId;
 
-            // 3. Update Conversions
-            // For now, we just save the ones we have in state if user edited them.
-            // (Code for editing conversions not fully shown in UI yet, but placeholder logic)
-            for (const conv of conversions) {
-                await supabase!
-                    .from('product_uom_conversions')
-                    .update({
-                        conversion_factor: conv.conversion_factor,
-                        multiplier: conv.conversion_factor // Sync both for safety
+                const { data: newPliData, error: newPliError } = await supabase!
+                    .from('price_list_items')
+                    .insert({
+                        price_list_id: priceListId,
+                        product_id: product.id,
+                        price_uom_id: priceUomForInsert,
+                        base_price: basePriceNum
                     })
-                    .eq('id', conv.id)
+                    .select()
+                    .single()
+
+                if (newPliError) {
+                    console.error('Error creating price list item:', newPliError)
+                } else if (newPliData) {
+                    setPriceListItemId(newPliData.id)
+
+                    // Insert level prices
+                    const levelsToInsert: { price_list_item_id: string, customer_level: string, landed_price: number }[] = []
+                    for (const [level, priceStr] of Object.entries(levelPrices)) {
+                        const price = parseFloat(priceStr)
+                        if (price > 0) {
+                            levelsToInsert.push({
+                                price_list_item_id: newPliData.id,
+                                customer_level: level,
+                                landed_price: price
+                            })
+                        }
+                    }
+                    if (levelsToInsert.length > 0) {
+                        await supabase!.from('price_list_item_levels').insert(levelsToInsert)
+                    }
+                }
             }
 
-            setMessage({ type: 'success', text: 'Product updated successfully' })
-            // Refresh data
+            // ── 3. Handle Conversion Deletions ──
+            if (deletedConversionIds.length > 0) {
+                const { error: delConvError } = await supabase!
+                    .from('product_uom_conversions')
+                    .delete()
+                    .in('id', deletedConversionIds)
+
+                if (delConvError) {
+                    console.error('Error deleting conversions:', delConvError)
+                }
+            }
+
+            // ── 4. Handle Conversion Updates & Inserts ──
+            for (const conv of conversions) {
+                if (conv.isNew) {
+                    // Insert new conversion
+                    const { error: insertConvError } = await supabase!
+                        .from('product_uom_conversions')
+                        .insert({
+                            product_id: product.id,
+                            from_uom_id: conv.from_uom_id,
+                            to_uom_id: conv.to_uom_id,
+                            multiplier: conv.conversion_factor,
+                            conversion_factor: conv.conversion_factor
+                        })
+
+                    if (insertConvError) {
+                        console.error('Error inserting new conversion:', insertConvError)
+                    }
+                } else {
+                    // Update existing conversion
+                    const { error: updateConvError } = await supabase!
+                        .from('product_uom_conversions')
+                        .update({
+                            from_uom_id: conv.from_uom_id,
+                            to_uom_id: conv.to_uom_id,
+                            conversion_factor: conv.conversion_factor,
+                            multiplier: conv.conversion_factor
+                        })
+                        .eq('id', conv.id)
+
+                    if (updateConvError) {
+                        console.error('Error updating conversion:', updateConvError)
+                    }
+                }
+            }
+
+            setMessage({ type: 'success', text: 'Product updated successfully! All changes saved.' })
+            setHasChanges(false)
+
+            // Refresh data to get clean state from DB
             await fetchProductData()
 
         } catch (error: any) {
@@ -277,7 +441,13 @@ export default function EditProductPage() {
         }
     }
 
-    const getUomCode = (id: string) => uoms.find(u => u.id === id)?.code || id
+    // ── Auto-dismiss Success Message ───────────────────────────────────
+    useEffect(() => {
+        if (message?.type === 'success') {
+            const timer = setTimeout(() => setMessage(null), 5000)
+            return () => clearTimeout(timer)
+        }
+    }, [message])
 
     if (!user) return null
 
@@ -288,11 +458,11 @@ export default function EditProductPage() {
             <div className="sidebar-offset transition-all duration-300">
                 <Header userEmail={user.email} onSignOut={async () => { await signOut(); router.push('/login') }} onMenuClick={() => setIsSidebarOpen(true)} />
 
-                <main className="p-4 md:p-6 lg:p-8 w-full">
-                    {/* ─── Premium Header ─── */}
+                <main className="p-4 md:p-6 lg:p-8 w-full max-w-[1400px] mx-auto">
+                    {/* ─── Header ─── */}
                     <div className="mb-8">
                         <button
-                            onClick={() => router.back()}
+                            onClick={() => router.push('/catalog/products')}
                             className="group flex items-center gap-2 text-sm text-gray-500 hover:text-primary-600 mb-4 transition-colors"
                         >
                             <ArrowLeft size={16} className="group-hover:-translate-x-0.5 transition-transform" />
@@ -307,7 +477,7 @@ export default function EditProductPage() {
                                     <h1 className="text-2xl font-bold text-gray-900">
                                         {loading ? 'Loading...' : product?.product_name}
                                     </h1>
-                                    <div className="flex items-center gap-2 mt-1">
+                                    <div className="flex items-center gap-2 mt-1 flex-wrap">
                                         {!loading && product && (
                                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-mono font-medium bg-gray-100 text-gray-600 border border-gray-200">
                                                 {product.sku}
@@ -318,13 +488,18 @@ export default function EditProductPage() {
                                                 {product.category.name}
                                             </span>
                                         )}
+                                        {!loading && product && (
+                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${isActive ? 'bg-green-50 text-green-700 border border-green-100' : 'bg-red-50 text-red-700 border border-red-100'}`}>
+                                                {isActive ? 'Active' : 'Inactive'}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
                             </div>
                             {!loading && product && (
                                 <div className="flex items-center gap-3">
                                     <button
-                                        onClick={() => router.back()}
+                                        onClick={() => router.push('/catalog/products')}
                                         className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800 bg-gray-100 hover:bg-gray-200 rounded-xl font-medium transition-all"
                                     >
                                         Cancel
@@ -356,12 +531,20 @@ export default function EditProductPage() {
                         <div className="space-y-6">
                             {/* ─── Success / Error Banner ─── */}
                             {message && (
-                                <div className={`p-4 rounded-xl flex items-center gap-3 animate-in fade-in slide-in-from-top-2 ${message.type === 'success'
+                                <div className={`p-4 rounded-xl flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 ${message.type === 'success'
                                     ? 'bg-green-50 text-green-700 border border-green-200'
                                     : 'bg-red-50 text-red-700 border border-red-200'
                                     }`}>
-                                    {message.type === 'success' ? <CheckCircle size={18} /> : <AlertCircle size={18} />}
-                                    <span className="text-sm font-medium">{message.text}</span>
+                                    <div className="flex items-center gap-3">
+                                        {message.type === 'success' ? <CheckCircle size={18} /> : <AlertCircle size={18} />}
+                                        <span className="text-sm font-medium">{message.text}</span>
+                                    </div>
+                                    <button
+                                        onClick={() => setMessage(null)}
+                                        className="p-1 hover:bg-black/5 rounded-lg transition-colors"
+                                    >
+                                        <X size={14} />
+                                    </button>
                                 </div>
                             )}
 
@@ -382,21 +565,23 @@ export default function EditProductPage() {
                                         <div className="p-6">
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                                                 <div>
-                                                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">Product Name</label>
+                                                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">Product Name *</label>
                                                     <input
                                                         type="text"
-                                                        value={product.product_name}
-                                                        disabled
-                                                        className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-600 cursor-default"
+                                                        value={productName}
+                                                        onChange={(e) => { setProductName(e.target.value); setHasChanges(true) }}
+                                                        className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-800 focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none"
+                                                        placeholder="Product name"
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">SKU</label>
+                                                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">SKU *</label>
                                                     <input
                                                         type="text"
-                                                        value={product.sku}
-                                                        disabled
-                                                        className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-600 font-mono cursor-default"
+                                                        value={sku}
+                                                        onChange={(e) => { setSku(e.target.value.toUpperCase()); setHasChanges(true) }}
+                                                        className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-800 font-mono focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none"
+                                                        placeholder="PROD-001"
                                                     />
                                                 </div>
                                                 <div>
@@ -406,8 +591,9 @@ export default function EditProductPage() {
                                                         <input
                                                             type="number"
                                                             value={mrp}
-                                                            onChange={(e) => setMrp(e.target.value)}
+                                                            onChange={(e) => { setMrp(e.target.value); setHasChanges(true) }}
                                                             className="w-full pl-8 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none"
+                                                            placeholder="0.00"
                                                         />
                                                     </div>
                                                 </div>
@@ -418,9 +604,40 @@ export default function EditProductPage() {
                                                             type="number"
                                                             value={product.category?.gst_percent || 18}
                                                             disabled
-                                                            className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm text-gray-600 cursor-default"
+                                                            className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-500 cursor-default"
                                                         />
                                                         <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-sm text-gray-400">%</span>
+                                                    </div>
+                                                </div>
+                                                <div className="sm:col-span-2">
+                                                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">Status</label>
+                                                    <div className="flex items-center gap-3">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setIsActive(true); setHasChanges(true) }}
+                                                            className={`px-4 py-2 text-sm font-medium rounded-lg border transition-all ${isActive
+                                                                ? 'bg-green-50 text-green-700 border-green-300 ring-2 ring-green-500/20'
+                                                                : 'bg-gray-50 text-gray-500 border-gray-200 hover:border-gray-300'
+                                                                }`}
+                                                        >
+                                                            <div className="flex items-center gap-2">
+                                                                <div className={`w-2 h-2 rounded-full ${isActive ? 'bg-green-500' : 'bg-gray-300'}`} />
+                                                                Active
+                                                            </div>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setIsActive(false); setHasChanges(true) }}
+                                                            className={`px-4 py-2 text-sm font-medium rounded-lg border transition-all ${!isActive
+                                                                ? 'bg-red-50 text-red-700 border-red-300 ring-2 ring-red-500/20'
+                                                                : 'bg-gray-50 text-gray-500 border-gray-200 hover:border-gray-300'
+                                                                }`}
+                                                        >
+                                                            <div className="flex items-center gap-2">
+                                                                <div className={`w-2 h-2 rounded-full ${!isActive ? 'bg-red-500' : 'bg-gray-300'}`} />
+                                                                Inactive
+                                                            </div>
+                                                        </button>
                                                     </div>
                                                 </div>
                                             </div>
@@ -460,7 +677,7 @@ export default function EditProductPage() {
                                                             <input
                                                                 type="number"
                                                                 value={levelPrices[key] || ''}
-                                                                onChange={(e) => setLevelPrices({ ...levelPrices, [key]: e.target.value })}
+                                                                onChange={(e) => { setLevelPrices({ ...levelPrices, [key]: e.target.value }); setHasChanges(true) }}
                                                                 className="w-full pl-8 pr-3 py-2 bg-white border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 transition-all outline-none"
                                                                 placeholder="0.00"
                                                             />
@@ -485,59 +702,154 @@ export default function EditProductPage() {
                                             </div>
                                         </div>
                                         <div className="p-6">
+                                            {/* Price Per UOM */}
+                                            <div className="mb-4">
+                                                <label className="block text-xs font-medium text-gray-500 mb-1.5">Price Per (UOM) *</label>
+                                                <select
+                                                    value={priceUomId || ''}
+                                                    onChange={(e) => { setPriceUomId(e.target.value); setHasChanges(true) }}
+                                                    className="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-primary-500/20 outline-none"
+                                                >
+                                                    <option value="">-- Same as Base UOM --</option>
+                                                    {uoms.map(u => (
+                                                        <option key={u.id} value={u.id}>{u.code} ({u.name})</option>
+                                                    ))}
+                                                </select>
+                                                <p className="text-[10px] text-gray-400 mt-1">Which unit are these prices entered per?</p>
+                                            </div>
+
                                             <label className="block text-xs font-medium text-gray-500 mb-1.5">Universal Price</label>
                                             <div className="relative">
                                                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-lg text-gray-400 font-medium">₹</span>
                                                 <input
                                                     type="number"
                                                     value={basePrice}
-                                                    onChange={(e) => setBasePrice(e.target.value)}
+                                                    onChange={(e) => { setBasePrice(e.target.value); setHasChanges(true) }}
                                                     className="w-full pl-9 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-lg font-semibold text-gray-800 focus:ring-2 focus:ring-green-500/20 focus:border-green-500 transition-all outline-none"
+                                                    placeholder="0.00"
                                                 />
                                             </div>
                                             <p className="text-[11px] text-gray-400 mt-2">Fallback price when no level-specific price is set.</p>
+                                            {!priceListItemId && priceListId && (
+                                                <p className="text-[11px] text-amber-600 mt-1 flex items-center gap-1">
+                                                    <AlertCircle size={12} />
+                                                    No pricing entry exists yet. It will be created when you save.
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
 
                                     {/* Pack Sizes & Conversions Card */}
                                     <div className="bg-white rounded-2xl border border-gray-200/80 shadow-sm overflow-hidden">
                                         <div className="px-6 py-4 border-b border-gray-100 bg-gradient-to-r from-blue-50/60 to-white">
-                                            <div className="flex items-center gap-2.5">
-                                                <div className="p-1.5 bg-blue-100 rounded-lg">
-                                                    <Box size={16} className="text-blue-600" />
+                                            <div className="flex items-center justify-between">
+                                                <div className="flex items-center gap-2.5">
+                                                    <div className="p-1.5 bg-blue-100 rounded-lg">
+                                                        <Box size={16} className="text-blue-600" />
+                                                    </div>
+                                                    <h2 className="text-sm font-semibold text-gray-800 uppercase tracking-wide">Pack Sizes</h2>
                                                 </div>
-                                                <h2 className="text-sm font-semibold text-gray-800 uppercase tracking-wide">Pack Sizes</h2>
+                                                <button
+                                                    type="button"
+                                                    onClick={addConversionRow}
+                                                    className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:bg-primary-50 px-3 py-1.5 rounded-lg border border-primary-200 transition-all flex items-center gap-1.5 shadow-sm"
+                                                >
+                                                    <Plus size={14} />
+                                                    Add Row
+                                                </button>
                                             </div>
                                         </div>
                                         <div className="p-6">
                                             {conversions.length === 0 ? (
-                                                <div className="text-center py-6">
+                                                <div className="text-center py-8">
                                                     <Box className="mx-auto text-gray-200 mb-2" size={32} />
                                                     <p className="text-sm text-gray-400">No conversions configured</p>
-                                                    <p className="text-xs text-gray-300 mt-1">Base UOM: {getUomCode(product.base_uom_id)}</p>
+                                                    <p className="text-xs text-gray-300 mt-1">Base UOM: {getUomCode(baseUomId)}</p>
+                                                    <button
+                                                        type="button"
+                                                        onClick={addConversionRow}
+                                                        className="mt-4 text-xs font-medium text-primary-600 hover:text-primary-700 hover:bg-primary-50 px-4 py-2 rounded-lg border border-dashed border-primary-300 transition-all inline-flex items-center gap-1.5"
+                                                    >
+                                                        <Plus size={14} />
+                                                        Add First Conversion
+                                                    </button>
                                                 </div>
                                             ) : (
                                                 <div className="space-y-3">
                                                     {conversions.map((conv, idx) => (
-                                                        <div key={conv.id} className="flex items-center gap-2.5 p-3 bg-gray-50 rounded-xl border border-gray-100 hover:border-gray-200 transition-colors">
-                                                            <span className="text-xs font-semibold text-gray-500 bg-white px-2.5 py-1 rounded-lg border border-gray-200 whitespace-nowrap">
-                                                                1 {getUomCode(conv.from_uom_id)}
-                                                            </span>
-                                                            <span className="text-gray-300">=</span>
+                                                        <div key={conv.id} className={`group relative flex items-center gap-2.5 p-3 rounded-xl border transition-all ${conv.isNew
+                                                            ? 'bg-primary-50/30 border-primary-200 hover:border-primary-300'
+                                                            : 'bg-gray-50 border-gray-100 hover:border-gray-200'
+                                                            }`}>
+                                                            {/* From UOM w/ "1" prefix */}
+                                                            <span className="text-xs font-semibold text-gray-400 shrink-0">1</span>
+                                                            {conv.isNew ? (
+                                                                <select
+                                                                    value={conv.from_uom_id}
+                                                                    onChange={(e) => updateConversion(conv.id, 'from_uom_id', e.target.value)}
+                                                                    className="w-full px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none"
+                                                                >
+                                                                    <option value="">From...</option>
+                                                                    {uoms.map(u => (
+                                                                        <option key={u.id} value={u.id}>{u.code}</option>
+                                                                    ))}
+                                                                </select>
+                                                            ) : (
+                                                                <span className="text-xs font-semibold text-gray-600 bg-white px-2.5 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
+                                                                    {getUomCode(conv.from_uom_id)}
+                                                                </span>
+                                                            )}
+
+                                                            <span className="text-gray-300 shrink-0">=</span>
+
+                                                            {/* Multiplier */}
                                                             <input
                                                                 type="number"
-                                                                value={conv.conversion_factor}
+                                                                value={conv.conversion_factor || ''}
                                                                 onChange={(e) => {
-                                                                    const newVal = parseFloat(e.target.value) || 0
-                                                                    const newConvs = [...conversions]
-                                                                    newConvs[idx].conversion_factor = newVal
-                                                                    setConversions(newConvs)
+                                                                    const val = parseFloat(e.target.value) || 0
+                                                                    updateConversion(conv.id, 'conversion_factor', val)
+                                                                    updateConversion(conv.id, 'multiplier', val)
                                                                 }}
-                                                                className="w-16 px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-center font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all outline-none"
+                                                                className="w-20 px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-center font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all outline-none"
+                                                                placeholder="0"
+                                                                min="0"
                                                             />
-                                                            <span className="text-xs font-semibold text-gray-500 bg-white px-2.5 py-1 rounded-lg border border-gray-200 whitespace-nowrap">
-                                                                {getUomCode(conv.to_uom_id)}
-                                                            </span>
+
+                                                            {/* To UOM */}
+                                                            {conv.isNew ? (
+                                                                <select
+                                                                    value={conv.to_uom_id}
+                                                                    onChange={(e) => updateConversion(conv.id, 'to_uom_id', e.target.value)}
+                                                                    className="w-full px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none"
+                                                                >
+                                                                    <option value="">To...</option>
+                                                                    {uoms.map(u => (
+                                                                        <option key={u.id} value={u.id}>{u.code}</option>
+                                                                    ))}
+                                                                </select>
+                                                            ) : (
+                                                                <span className="text-xs font-semibold text-gray-600 bg-white px-2.5 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
+                                                                    {getUomCode(conv.to_uom_id)}
+                                                                </span>
+                                                            )}
+
+                                                            {/* Delete Button */}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => removeConversion(conv)}
+                                                                className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all opacity-0 group-hover:opacity-100 shrink-0"
+                                                                title="Remove conversion"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+
+                                                            {/* New badge */}
+                                                            {conv.isNew && (
+                                                                <span className="absolute -top-1.5 -right-1.5 px-1.5 py-0.5 bg-primary-500 text-white text-[9px] font-bold rounded-full uppercase">
+                                                                    New
+                                                                </span>
+                                                            )}
                                                         </div>
                                                     ))}
                                                 </div>
@@ -546,6 +858,29 @@ export default function EditProductPage() {
                                     </div>
                                 </div>
                             </div>
+
+                            {/* ─── Sticky Save Bar (Mobile) ─── */}
+                            <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-lg border-t border-gray-200 p-4 z-30">
+                                <div className="flex items-center gap-3">
+                                    <button
+                                        onClick={() => router.push('/catalog/products')}
+                                        className="flex-1 px-4 py-2.5 text-sm text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-xl font-medium transition-all text-center"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        onClick={handleSave}
+                                        disabled={saving}
+                                        className="flex-[2] px-5 py-2.5 bg-gradient-to-r from-primary-600 to-primary-700 hover:from-primary-700 hover:to-primary-800 text-white rounded-xl shadow-lg shadow-primary-600/20 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-70 transition-all"
+                                    >
+                                        {saving ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
+                                        {saving ? 'Saving...' : 'Save Changes'}
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* spacer for mobile sticky bar */}
+                            <div className="lg:hidden h-20" />
                         </div>
                     )}
 

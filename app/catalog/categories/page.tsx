@@ -167,6 +167,34 @@ export default function ManageCategoriesPage() {
         }
     }
 
+    const handleDelete = async (categoryId: string, categoryName: string) => {
+        if (!window.confirm(`Are you sure you want to delete the category "${categoryName}"? This action cannot be undone.`)) {
+            return
+        }
+
+        try {
+            const { error } = await supabase
+                .from('product_categories')
+                .delete()
+                .eq('id', categoryId)
+
+            if (error) {
+                if (error.code === '23503') { // Foreign key constraint violation
+                    alert('Cannot delete this category because there are products associated with it.')
+                } else {
+                    throw error
+                }
+            } else {
+                await fetchCategories()
+                if (editingCategory?.id === categoryId) {
+                    closeModal()
+                }
+            }
+        } catch (error: any) {
+            alert(error.message || 'Failed to delete category')
+        }
+    }
+
     const openModal = (category?: Category) => {
         if (category) {
             setEditingCategory(category)
@@ -269,12 +297,21 @@ export default function ManageCategoriesPage() {
                                                 </p>
                                             </div>
                                         </div>
-                                        <button
-                                            onClick={() => openModal(cat)}
-                                            className="p-2 text-gray-400 hover:text-primary-600 :text-primary-400 rounded-lg hover:bg-gray-100 :bg-slate-700 transition-colors"
-                                        >
-                                            <Edit2 size={18} />
-                                        </button>
+                                        <div className="flex items-center">
+                                            <button
+                                                onClick={() => openModal(cat)}
+                                                className="p-2 text-gray-400 hover:text-primary-600 rounded-lg hover:bg-gray-100 transition-colors"
+                                            >
+                                                <Edit2 size={18} />
+                                            </button>
+                                            <button
+                                                onClick={() => handleDelete(cat.id, cat.name)}
+                                                className="p-2 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors ml-1"
+                                                title="Delete Category"
+                                            >
+                                                <Trash2 size={18} />
+                                            </button>
+                                        </div>
                                     </div>
                                 ))}
                             </div>
@@ -377,21 +414,33 @@ export default function ManageCategoriesPage() {
                                 <p className="text-sm text-gray-500 mb-2 mt-2 italic">No sub-categories added yet.</p>
                             )}
                         </div>
-                        <div className="px-6 py-4 bg-gray-50 flex justify-end gap-3">
-                            <button
-                                onClick={closeModal}
-                                className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 :bg-slate-700 rounded-lg"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                onClick={handleSave}
-                                disabled={saving}
-                                className="px-4 py-2 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 rounded-lg flex items-center gap-2 disabled:opacity-50"
-                            >
-                                {saving ? <Loader2 className="animate-spin" size={16} /> : <CheckCircle size={16} />}
-                                Save Category
-                            </button>
+                        <div className="px-6 py-4 bg-gray-50 flex justify-between items-center">
+                            {editingCategory ? (
+                                <button
+                                    onClick={() => handleDelete(editingCategory.id, editingCategory.name)}
+                                    className="px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 hover:text-red-700 rounded-lg flex items-center gap-2 transition-colors"
+                                >
+                                    <Trash2 size={16} /> Delete
+                                </button>
+                            ) : (
+                                <div></div>
+                            )}
+                            <div className="flex gap-3">
+                                <button
+                                    onClick={closeModal}
+                                    className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={handleSave}
+                                    disabled={saving}
+                                    className="px-4 py-2 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 rounded-lg flex items-center gap-2 disabled:opacity-50"
+                                >
+                                    {saving ? <Loader2 className="animate-spin" size={16} /> : <CheckCircle size={16} />}
+                                    Save Category
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
