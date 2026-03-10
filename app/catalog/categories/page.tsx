@@ -171,6 +171,7 @@ export default function ManageCategoriesPage() {
         if (!window.confirm(`Are you sure you want to delete the category "${categoryName}"? This action cannot be undone.`)) {
             return
         }
+        if (!supabase) return
 
         try {
             const { error } = await supabase
