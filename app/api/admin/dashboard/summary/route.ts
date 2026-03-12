@@ -9,7 +9,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
-export const revalidate = 60 // Cache globally for 60 seconds to drastically reduce database overhead across admins
+export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
     try {
@@ -26,6 +26,16 @@ export async function GET(request: Request) {
         const supabase = createClient(supabaseUrl, serviceRoleKey, {
             auth: { autoRefreshToken: false, persistSession: false }
         })
+
+        const authHeader = request.headers.get('authorization')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+        const accessToken = authHeader.substring(7)
+        const { data: userAuth, error: authError } = await supabase.auth.getUser(accessToken)
+        if (authError || !userAuth?.user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
 
         // Parse range param
         const url = new URL(request.url)

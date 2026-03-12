@@ -21,6 +21,16 @@ export async function DELETE(
         auth: { persistSession: false, autoRefreshToken: false }
     })
 
+    const authHeader = req.headers.get('authorization')
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    const accessToken = authHeader.substring(7)
+    const { data: userAuth, error: authError } = await supabaseAdmin.auth.getUser(accessToken)
+    if (authError || !userAuth?.user) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     try {
         // 1. Fetch customer details
         const { data: customer, error: fetchError } = await supabaseAdmin

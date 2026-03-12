@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(request: Request) {
     try {
         const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
         const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -15,6 +15,16 @@ export async function GET() {
         const supabase = createClient(supabaseUrl, serviceRoleKey, {
             auth: { autoRefreshToken: false, persistSession: false }
         })
+
+        const authHeader = request.headers.get('authorization')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+        const accessToken = authHeader.substring(7)
+        const { data: userAuth, error: authError } = await supabase.auth.getUser(accessToken)
+        if (authError || !userAuth?.user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
 
         // Fetch recent dispatch activities, order by recently updated or created
         const { data, error } = await supabase

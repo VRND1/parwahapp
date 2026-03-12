@@ -19,6 +19,16 @@ export async function GET(request: Request) {
             auth: { autoRefreshToken: false, persistSession: false }
         })
 
+        const authHeader = request.headers.get('authorization')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+        const accessToken = authHeader.substring(7)
+        const { data: userAuth, error: authError } = await supabase.auth.getUser(accessToken)
+        if (authError || !userAuth?.user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
         const [
             inventoryRes,
             productsRes,

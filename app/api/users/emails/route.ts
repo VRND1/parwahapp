@@ -22,6 +22,17 @@ export async function POST(request: Request) {
       serviceRoleKey
     )
 
+    // --- Validate Authorization ---
+    const authHeader = request.headers.get('authorization')
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    const accessToken = authHeader.substring(7)
+    const { data: userAuth, error: authError } = await supabaseAdmin.auth.getUser(accessToken)
+    if (authError || !userAuth?.user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     const emailMap: Record<string, string> = {}
 
     // Fetch emails for all user IDs

@@ -16,6 +16,16 @@ export async function GET(request: Request) {
             auth: { autoRefreshToken: false, persistSession: false }
         })
 
+        const authHeader = request.headers.get('authorization')
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+        const accessToken = authHeader.substring(7)
+        const { data: userAuth, error: authError } = await supabase.auth.getUser(accessToken)
+        if (authError || !userAuth?.user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
         const { data: rows, error } = await supabase
             .from('v_outstanding_invoices')
             .select('*')
@@ -27,11 +37,17 @@ export async function GET(request: Request) {
         let bucket60Plus = 0
         
         const customerMap = new Map<string, {name: string, amount: number, maxDays: number}>()
-        const now = new Date().getTime()
+        const nowLocal = new Date()
+        const todayAtMidnight = new Date(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate()).getTime()
 
         for (const row of (rows || [])) {
-            const invoiceDate = new Date(row.invoice_date).getTime()
-            const diffDays = Math.ceil((now - invoiceDate) / (1000 * 60 * 60 * 24))
+            // Force the invoice date string to be parsed in the local timezone (ignores UTC offset drift)
+            const dateStr = row.invoice_date.split('T')[0]
+            const [year, month, day] = dateStr.split('-').map(Number)
+            const invoiceMidnight = new Date(year, month - 1, day).getTime()
+            
+            // Calculate exact difference in days
+            const diffDays = Math.floor((todayAtMidnight - invoiceMidnight) / (1000 * 60 * 60 * 24))
             const amount = Number(row.balance_due) || 0
 
             if (diffDays <= 30) {
