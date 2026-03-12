@@ -21,6 +21,11 @@ const SalesPerformanceChart = dynamic(() => import('../components/dashboard/Sale
     </div>
   )
 })
+
+import ReceivablesPanel from '@/app/components/dashboard/ReceivablesPanel'
+import InventoryAlertsPanel from '@/app/components/dashboard/InventoryAlertsPanel'
+import DispatchStatusPanel from '@/app/components/dashboard/DispatchStatusPanel'
+import CustomerInsightsWidget from '@/app/components/dashboard/CustomerInsightsWidget'
 import {
   ShoppingCart,
   TrendingUp,
@@ -135,6 +140,10 @@ export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null)
   const [dataLoading, setDataLoading] = useState(true)
   const [dataError, setDataError] = useState<string | null>(null)
+  const [receivablesData, setReceivablesData] = useState<any>(null)
+  const [inventoryAlertsData, setInventoryAlertsData] = useState<any>(null)
+  const [dispatchStatusData, setDispatchStatusData] = useState<any>(null)
+  const [customerInsightsData, setCustomerInsightsData] = useState<any>(null)
   const [selectedRange, setSelectedRange] = useState<RangeType>('30d')
   const [chartMetric, setChartMetric] = useState<'revenue' | 'orders'>('revenue')
   const [refreshing, setRefreshing] = useState(false)
@@ -186,6 +195,26 @@ export default function DashboardPage() {
         cache: isRefresh ? 'no-store' : 'force-cache'
       })
 
+      const recRes = await fetch(`/api/admin/dashboard/receivables?_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
+      })
+
+      const invRes = await fetch(`/api/admin/dashboard/inventory-alerts?_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
+      })
+
+      const dispatchRes = await fetch(`/api/admin/dashboard/dispatch-status?_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
+      })
+
+      const customerRes = await fetch(`/api/admin/dashboard/customer-insights?_t=${Date.now()}`, {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {},
+        cache: 'no-store'
+      })
+
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: 'Unknown error' }))
         throw new Error(err.error || `HTTP ${res.status}`)
@@ -194,6 +223,26 @@ export default function DashboardPage() {
       const json = await res.json()
       setData(json)
       lastFetchRange.current = range
+
+      if (recRes.ok) {
+        const recJson = await recRes.json()
+        setReceivablesData(recJson)
+      }
+
+      if (invRes.ok) {
+        const invJson = await invRes.json()
+        setInventoryAlertsData(invJson)
+      }
+
+      if (dispatchRes.ok) {
+        const dispatchJson = await dispatchRes.json()
+        setDispatchStatusData(dispatchJson)
+      }
+
+      if (customerRes.ok) {
+        const customerJson = await customerRes.json()
+        setCustomerInsightsData(customerJson)
+      }
     } catch (err: any) {
       console.error('Dashboard fetch error:', err)
       setDataError(err.message || 'Failed to load dashboard data')
@@ -617,7 +666,15 @@ export default function DashboardPage() {
                 </div>
               )}
             </div>
+          </div>
 
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-6">
+            <ReceivablesPanel data={receivablesData} />
+            <InventoryAlertsPanel data={inventoryAlertsData} />
+            <DispatchStatusPanel data={dispatchStatusData} />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
             {/* ── Recent Orders (2/3 width) ──────────────────────── */}
             <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
               <div className="flex items-center justify-between mb-4">
@@ -654,7 +711,7 @@ export default function DashboardPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {recentOrders.map((order, idx) => (
+                      {recentOrders.slice(0, 5).map((order, idx) => (
                         <tr
                           key={idx}
                           className="border-b border-gray-50 last:border-0 hover:bg-gray-50/50 :bg-slate-700/20 transition-colors"
@@ -700,88 +757,8 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* ── Quick Actions (1/3 width) ──────────────────────── */}
-            <div className="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
-              <div className="flex items-center gap-2 mb-4">
-                <div className="w-8 h-8 rounded-lg bg-violet-100 flex items-center justify-center">
-                  <Zap size={16} className="text-violet-600" />
-                </div>
-                <h2 className="text-sm font-bold text-gray-900">Quick Actions</h2>
-              </div>
-
-              <div className="space-y-2">
-                {profile?.role === 'superadmin' && (
-                  <button
-                    onClick={() => router.push('/users')}
-                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-primary-50 :bg-primary-900/20 text-gray-700 hover:text-primary-700 :text-primary-300 transition-all duration-200 group"
-                  >
-                    <Users size={18} className="text-gray-400 group-hover:text-primary-500 transition-colors" />
-                    <span className="text-sm font-medium">Manage Users</span>
-                    <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                  </button>
-                )}
-
-                {['superadmin', 'operations_admin', 'finance_admin'].includes(profile?.role || '') && (
-                  <button
-                    onClick={() => router.push('/orders')}
-                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-blue-50 :bg-blue-900/20 text-gray-700 hover:text-blue-700 :text-blue-300 transition-all duration-200 group"
-                  >
-                    <ShoppingCart size={18} className="text-gray-400 group-hover:text-blue-500 transition-colors" />
-                    <span className="text-sm font-medium">
-                      {profile?.role === 'finance_admin' ? 'View Orders' : 'Manage Orders'}
-                    </span>
-                    <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                  </button>
-                )}
-
-                {['superadmin', 'operations_admin', 'finance_admin', 'readonly_admin'].includes(profile?.role || '') && (
-                  <>
-                    <button
-                      onClick={() => router.push('/inventory')}
-                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-emerald-50 :bg-emerald-900/20 text-gray-700 hover:text-emerald-700 :text-emerald-300 transition-all duration-200 group"
-                    >
-                      <Package size={18} className="text-gray-400 group-hover:text-emerald-500 transition-colors" />
-                      <span className="text-sm font-medium">
-                        {['finance_admin', 'readonly_admin'].includes(profile?.role || '') ? 'View Inventory' : 'Manage Inventory'}
-                      </span>
-                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-
-                    <button
-                      onClick={() => router.push('/reports/invoices')}
-                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-amber-50 :bg-amber-900/20 text-gray-700 hover:text-amber-700 :text-amber-300 transition-all duration-200 group"
-                    >
-                      <FileText size={18} className="text-gray-400 group-hover:text-amber-500 transition-colors" />
-                      <span className="text-sm font-medium">Invoice Register</span>
-                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-
-                    <button
-                      onClick={() => router.push('/reports/dispatch')}
-                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-purple-50 :bg-purple-900/20 text-gray-700 hover:text-purple-700 :text-purple-300 transition-all duration-200 group"
-                    >
-                      <Truck size={18} className="text-gray-400 group-hover:text-purple-500 transition-colors" />
-                      <span className="text-sm font-medium">Dispatch Register</span>
-                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-
-                    <button
-                      onClick={() => router.push('/reports/payments')}
-                      className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-gray-50 hover:bg-teal-50 :bg-teal-900/20 text-gray-700 hover:text-teal-700 :text-teal-300 transition-all duration-200 group"
-                    >
-                      <CreditCard size={18} className="text-gray-400 group-hover:text-teal-500 transition-colors" />
-                      <span className="text-sm font-medium">Payment Register</span>
-                      <ChevronRight size={14} className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-                  </>
-                )}
-
-                <div className="pt-3 mt-2 border-t border-gray-100">
-                  <p className="text-xs text-center text-gray-300 font-medium">
-                    ParWahFin ERP v1.0
-                  </p>
-                </div>
-              </div>
+            <div className="lg:col-span-1 flex flex-col">
+              <CustomerInsightsWidget data={customerInsightsData} />
             </div>
           </div>
         </main>
